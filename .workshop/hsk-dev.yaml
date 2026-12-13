@@ -1,0 +1,5 @@
+name: hsk-dev
+base: ubuntu@26.04
+sdks:
+  - name: openjdk
+  - name: agy
