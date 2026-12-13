@@ -11,6 +11,7 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 - **Example Phrases (`/phrases`):** 1,768 offline Tatoeba Mandarin–English sentences segmented into tap-to-define word tokens.
 - **Practice Quizzes (`/practice`):** Mixed, Hanzi → Meaning, Meaning → Hanzi, Sentence Cloze, Tone Identification, and Strict Handwriting prompts graded server-side.
 - **Progress Tracking (`/progress`):** HSK Level 1–3 mastery bars, daily streak, retention rate, handwriting strict-order accuracy, weak-item drill launcher, and JSON backup export/import.
+- **Offline GB-Standard Chinese Typography:** Self-hosted subsetted **LXGW WenKai GB** (`src/main/resources/static/fonts/LXGWWenKaiGB-Regular.woff2`, SIL OFL 1.1) with `lang="zh-Hans"` tagging so Simplified Chinese characters render cleanly in Mainland textbook style across iPad, iPhone, and desktop browsers (regenerated via `data-prep/build_font.py`).
 - **Security & Javadoc:** Strict CSP (`default-src 'self'`), CSRF cookie protection, parameterized SQLite queries, NGINX reverse-proxy compatibility (`Authorization` header ignored in passwordless mode), and 100% `public` + `private` Javadoc enforced via Checkstyle and `maven-javadoc-plugin`.
 
 ## Building & Running

@@ -24,9 +24,9 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
   - `application.yml`: Port `8080`, SQLite datasource (`HSK_DB_PATH`, default `/tmp/hsk-dev.db`), Hikari `maximum-pool-size: 1`, SQLite PRAGMAs (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`).
   - `db/migration/`: `V1__initial_schema.sql` (core vocab, strokes, phrases, SRS, handwriting, quizzes), `V2__lessons_schema.sql` (`lessons`, `lesson_entries`, `lesson_characters`, `lesson_phrases`, `lesson_progress`, `quiz_sessions.lesson_id`).
   - `data/`: Bundled offline datasets (`hsk-vocab-1-3.json`, `lessons-1-3.json`, `hanzi-strokes.json.gz`, `example-phrases.json.gz`, `cedict-simplified.tsv.gz`). **Note:** `.gitignore` has `data/`, so `src/main/resources/data/` files are untracked by git; regenerate lessons with `data-prep/build_lessons.py` if missing.
-  - `static/`: `index.html`, `styles.css`, `manifest.webmanifest`, `icon.svg`, and `js/` (`api.js`, `canvas.js`, `lessons.js`, `app.js`).
+  - `static/`: `index.html`, `styles.css`, `manifest.webmanifest`, `icon.svg`, `fonts/` (`LXGWWenKaiGB-Regular.woff2` + `OFL-LXGW-WenKai-GB.txt`), and `js/` (`api.js`, `canvas.js`, `lessons.js`, `app.js`).
 - `src/test/java/com/hsk/app/`: `HskApplicationTests` (MockMvc integration), `LessonServiceTest`, `StrictStrokeMatcherTest`, `Sm2SrsSchedulerTest`, `PinyinNormalizerTest`.
-- `data-prep/`: `build_offline_datasets.py`, `build_lessons.py`.
+- `data-prep/`: `build_offline_datasets.py`, `build_lessons.py`, `build_font.py`.
 - `config/checkstyle/checkstyle.xml`: Enforces Javadoc on all scopes down to `private`.
 - Deployment: `Dockerfile`, `compose.yaml`, `compose.test-nginx.yaml`, `nginx.conf.example`, `nginx.test.conf`.
 
@@ -47,6 +47,11 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
   python3 data-prep/build_lessons.py
   ```
   Produces `src/main/resources/data/lessons-1-3.json` (50 lessons covering all 1,000 HSK 1–3 entries).
+- **Regenerating bundled WOFF2 font subset (`LXGW WenKai GB`):**
+  ```bash
+  uv run --with fonttools --with brotli python3 data-prep/build_font.py
+  ```
+  Produces `src/main/resources/static/fonts/LXGWWenKaiGB-Regular.woff2` and `OFL-LXGW-WenKai-GB.txt`. Keep `lang="zh-Hans"` on Chinese UI elements so browsers use Simplified Chinese glyph forms.
 - **Docker / NGINX test stack:**
   - Production compose: `docker compose up -d --build` (`compose.yaml`).
   - Local HTTPS proxy test (`https://localhost:8443`): `docker compose -f compose.test-nginx.yaml up -d --build` (set `ENABLE_BASIC_AUTH=true` to test NGINX Basic Auth).

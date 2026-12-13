@@ -117,7 +117,7 @@ async function showWordLookupModal(word) {
       for (const entry of data.hskMatches) {
         const card = el('div', { className: 'card' }, [
           el('div', { className: 'entry-top' }, [
-            el('span', { className: 'hanzi-word' }, [entry.simplified]),
+            el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
             hskBadge(entry.hskLevel),
           ]),
           ...entry.readings.map((r) => el('p', {}, [
@@ -187,7 +187,7 @@ async function openEntryDetailModal(entryId) {
 
     const headerCard = el('div', { className: 'card' }, [
       el('div', { className: 'entry-top' }, [
-        el('span', { className: 'hanzi-hero' }, [detail.simplified]),
+        el('span', { className: 'hanzi-hero', lang: 'zh-Hans' }, [detail.simplified]),
         hskBadge(detail.hskLevel),
       ]),
       ...detail.readings.map((r) => el('p', {}, [
@@ -243,6 +243,7 @@ function renderPhraseElement(phrase) {
     }
     return el('button', {
       className: 'word-token',
+      lang: 'zh-Hans',
       onClick: () => showWordLookupModal(tok),
     }, [tok]);
   }));
@@ -327,7 +328,7 @@ async function loadHandwritingCharacters() {
       className: `char-tile ${item.passCount > 0 ? 'passed' : ''}`,
       onClick: () => selectHandwritingChar(item.character),
     }, [
-      el('span', { className: 'glyph' }, [item.character]),
+      el('span', { className: 'glyph', lang: 'zh-Hans' }, [item.character]),
       el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
     ]);
     grid.appendChild(tile);
@@ -503,7 +504,7 @@ async function renderCurrentFlashcard() {
   ]);
 
   if (card.cardType === 'recognition') {
-    wrapper.appendChild(el('div', { className: 'flashcard-front' }, [card.simplified]));
+    wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
   } else {
     wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, [primaryReading.fullDefinition]));
     wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [primaryReading.pinyinTone]));
@@ -567,7 +568,7 @@ async function renderCurrentFlashcard() {
   } else {
     wrapper.appendChild(el('hr', { style: 'margin: 16px 0; border: 0; border-top: 1px solid var(--border);' }));
     if (card.cardType !== 'recognition') {
-      wrapper.appendChild(el('div', { className: 'flashcard-front' }, [card.simplified]));
+      wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
     }
     for (const r of card.readings) {
       wrapper.appendChild(el('p', {}, [
@@ -580,6 +581,7 @@ async function renderCurrentFlashcard() {
       wrapper.appendChild(el('div', { className: 'stat-box', style: 'text-align: left; margin-top: 10px;' }, [
         el('div', { className: 'token-row' }, (p.tokens || []).map((t) => el('button', {
           className: 'word-token',
+          lang: 'zh-Hans',
           onClick: () => showWordLookupModal(t),
         }, [t]))),
         el('div', { className: 'pinyin-text' }, [p.pinyinTone]),
@@ -656,7 +658,7 @@ async function searchDictionary(offset = 0) {
       onClick: () => openEntryDetailModal(entry.id),
     }, [
       el('div', { className: 'entry-top' }, [
-        el('span', { className: 'hanzi-word' }, [entry.simplified]),
+        el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
         hskBadge(entry.hskLevel),
       ]),
       el('div', { className: 'pinyin-text' }, [primary.pinyinTone]),
@@ -671,7 +673,7 @@ async function searchDictionary(offset = 0) {
       onClick: () => showWordLookupModal(ce.simplified),
     }, [
       el('div', { className: 'entry-top' }, [
-        el('span', { className: 'hanzi-word' }, [ce.simplified]),
+        el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [ce.simplified]),
         hskBadge(null),
       ]),
       el('div', { className: 'pinyin-text' }, [ce.pinyinTone]),
@@ -795,7 +797,7 @@ function renderQuizQuestion() {
     el('span', { className: 'pill' }, [`Question ${quizState.currentIndex + 1} / ${questions.length}`]),
     el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
   ]));
-  stage.appendChild(el('h2', { style: 'margin: 14px 0 6px;' }, [q.promptText]));
+  stage.appendChild(el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]));
   if (q.hintText && q.questionType !== 'tone') {
     stage.appendChild(el('div', { className: 'muted' }, [q.hintText]));
   } else if (q.questionType === 'tone') {
@@ -833,6 +835,7 @@ function renderQuizQuestion() {
   } else {
     const optGrid = el('div', { className: 'quiz-options' }, q.options.map((opt) => el('button', {
       className: 'btn quiz-opt',
+      lang: 'zh-Hans',
       onClick: () => {
         quizState.answers.push({
           entryId: q.entryId,
@@ -969,7 +972,7 @@ async function loadProgress() {
         onClick: () => openEntryDetailModal(w.entryId),
       }, [
         el('div', { className: 'entry-top' }, [
-          el('span', { className: 'hanzi-word' }, [w.simplified]),
+          el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [w.simplified]),
           hskBadge(w.hskLevel),
         ]),
         el('div', { className: 'pinyin-text' }, [w.pinyinTone]),

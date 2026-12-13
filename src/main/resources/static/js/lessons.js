@@ -395,6 +395,7 @@ export function createLessonsController(deps) {
         const primary = entry.readings?.[0];
         return el('button', {
           className: 'word-chip',
+          lang: 'zh-Hans',
           onClick: () => openEntryDetailModal(entry.id),
         }, [
           entry.simplified,
@@ -433,7 +434,7 @@ export function createLessonsController(deps) {
 
       const card = el('div', { className: 'card lesson-vocab-card' }, [
         el('div', { className: 'entry-top' }, [
-          el('span', { className: 'hanzi-word' }, [entry.simplified]),
+          el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
           hskBadge(entry.hskLevel),
         ]),
         el('div', { className: 'lesson-vocab-readings' }, (entry.readings || []).map((r) => el('p', {
@@ -531,13 +532,14 @@ export function createLessonsController(deps) {
       className: 'card grammar-card',
     }, [
       el('h3', { className: 'grammar-title' }, [note.title]),
-      el('div', { className: 'grammar-pattern' }, [note.pattern]),
+      el('div', { className: 'grammar-pattern', lang: 'zh-Hans' }, [note.pattern]),
       el('p', { className: 'grammar-explanation' }, [note.explanation]),
       el('div', { className: 'grammar-examples' }, (note.examples || []).map((ex) => el('div', {
         className: 'grammar-example-item',
       }, [
         el('button', {
           className: 'grammar-example-cn',
+          lang: 'zh-Hans',
           onClick: () => showWordLookupModal(ex.chinese.slice(0, 32)),
         }, [ex.chinese]),
         el('div', { className: 'pinyin-text' }, [ex.pinyin]),
@@ -633,7 +635,7 @@ export function createLessonsController(deps) {
         className: cls,
         onClick: () => selectLessonChar(item.character),
       }, [
-        el('span', { className: 'glyph' }, [item.character]),
+        el('span', { className: 'glyph', lang: 'zh-Hans' }, [item.character]),
         el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
         item.isNewInLesson ? el('span', { className: 'new-tag' }, ['new']) : null,
       ]);
@@ -647,7 +649,7 @@ export function createLessonsController(deps) {
       charGrid,
     ]);
 
-    const heroChar = el('span', { className: 'hanzi-hero' }, [state.hwActiveChar || '—']);
+    const heroChar = el('span', { className: 'hanzi-hero', lang: 'zh-Hans' }, [state.hwActiveChar || '—']);
     const pinyinEl = el('div', { className: 'pinyin-lg' });
     const metaEl = el('div', { className: 'muted' });
     const feedbackEl = el('div', { className: 'feedback-banner', 'aria-live': 'polite' });
@@ -975,7 +977,7 @@ export function createLessonsController(deps) {
           el('span', { className: 'pill' }, [`Question ${state.quizIndex + 1} / ${questions.length}`]),
           el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
         ]),
-        el('h2', { className: 'lesson-quiz-prompt' }, [q.promptText]),
+        el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]),
         q.hintText ? el('div', { className: 'muted' }, [
           q.questionType === 'tone' ? `Meaning: ${q.hintText}` : q.hintText,
         ]) : null,
@@ -1015,6 +1017,7 @@ export function createLessonsController(deps) {
       } else {
         const optGrid = el('div', { className: 'quiz-options' }, (q.options || []).map((opt) => el('button', {
           className: 'btn quiz-opt',
+          lang: 'zh-Hans',
           onClick: async () => {
             state.quizAnswers.push({
               entryId: q.entryId,
