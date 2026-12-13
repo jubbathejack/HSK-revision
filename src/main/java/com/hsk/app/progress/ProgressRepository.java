@@ -1,0 +1,345 @@
+package com.hsk.app.progress;
+
+import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
+import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
+import com.hsk.app.progress.ProgressModels.WeakItemDto;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * JDBC repository aggregating HSK 3.0 progress analytics, streaks, weak items,
+ * and portable backup export/import queries.
+ */
+@Repository
+public class ProgressRepository {
+
+    /**
+     * JDBC template connected to SQLite.
+     */
+    private final JdbcTemplate jdbcTemplate;
+
+    /**
+     * Constructs the progress repository.
+     *
+     * @param jdbcTemplate JDBC template
+     */
+    public ProgressRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * Queries mastery breakdown per HSK level present in {@code hsk_entries}.
+     *
+     * @return ordered list of per-level mastery metrics
+     */
+    public List<LevelMasteryDto> loadLevelMastery() {
+        return jdbcTemplate.query(
+                "SELECT e.hsk_level, "
+                        + "COUNT(DISTINCT e.id) AS total_entries, "
+                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN e.id END) AS enrolled_entries, "
+                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL AND c.state != 'new' "
+                        + "  AND (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS mastered_entries, "
+                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL AND c.state != 'new' "
+                        + "  AND NOT (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS learning_entries "
+                        + "FROM hsk_entries e "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "GROUP BY e.hsk_level ORDER BY e.hsk_level ASC",
+                (rs, rowNum) -> {
+                    long total = rs.getLong("total_entries");
+                    long enrolled = rs.getLong("enrolled_entries");
+                    long mastered = rs.getLong("mastered_entries");
+                    long learning = rs.getLong("learning_entries");
+                    long unseen = Math.max(0L, total - learning - mastered);
+                    return new LevelMasteryDto(
+                            rs.getInt("hsk_level"),
+                            total,
+                            enrolled,
+                            learning,
+                            mastered,
+                            unseen);
+                });
+    }
+
+    /**
+     * Counts flashcard reviews recorded today (UTC date prefix).
+     *
+     * @param utcDatePrefix {@code YYYY-MM-DD} UTC date string
+     * @return review count today
+     */
+    public long countReviewsToday(String utcDatePrefix) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM review_logs WHERE reviewed_at LIKE ?",
+                Long.class,
+                utcDatePrefix + "%");
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts total cumulative flashcard reviews.
+     *
+     * @return total review count
+     */
+    public long countTotalReviews() {
+        Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM review_logs", Long.class);
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Computes overall retention rate (fraction of reviews with rating {@code >= 3}).
+     *
+     * @return retention rate in {@code [0.0, 1.0]}
+     */
+    public double computeRetentionRate() {
+        Double rate = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(AVG(CASE WHEN rating >= 3 THEN 1.0 ELSE 0.0 END), 0.0) FROM review_logs",
+                Double.class);
+        return rate == null ? 0.0 : roundThreeDecimals(rate);
+    }
+
+    /**
+     * Counts cards currently due for review.
+     *
+     * @param now current UTC timestamp
+     * @return due card count
+     */
+    public long countDueNow(Instant now) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM srs_cards WHERE state != 'new' AND due_at <= ?",
+                Long.class,
+                now.toString());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Computes consecutive UTC study streak ending today (or yesterday if no study yet today).
+     *
+     * @return streak length in days
+     */
+    public int computeCurrentStreakDays() {
+        Set<LocalDate> activeDates = new HashSet<>();
+        jdbcTemplate.query(
+                "SELECT DISTINCT substr(reviewed_at, 1, 10) AS d FROM review_logs "
+                        + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM handwriting_attempts "
+                        + "UNION SELECT DISTINCT substr(answered_at, 1, 10) AS d FROM quiz_answers",
+                rs -> {
+                    String day = rs.getString("d");
+                    if (day != null && day.length() == 10) {
+                        activeDates.add(LocalDate.parse(day));
+                    }
+                });
+
+        LocalDate today = LocalDate.now(ZoneOffset.UTC);
+        LocalDate cursor = activeDates.contains(today) ? today : today.minusDays(1);
+        int streak = 0;
+        while (activeDates.contains(cursor)) {
+            streak++;
+            cursor = cursor.minusDays(1);
+        }
+        return streak;
+    }
+
+    /**
+     * Loads aggregate handwriting statistics.
+     *
+     * @return internal handwriting metrics snapshot
+     */
+    public HandwritingStats loadHandwritingStats() {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) AS attempts, "
+                        + "COALESCE(AVG(CASE WHEN passed = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS pass_rate, "
+                        + "COALESCE(AVG(CASE WHEN order_matched = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS order_rate, "
+                        + "COUNT(DISTINCT char_utf8) AS chars_count "
+                        + "FROM handwriting_attempts",
+                (rs, rowNum) -> new HandwritingStats(
+                        rs.getLong("attempts"),
+                        roundThreeDecimals(rs.getDouble("pass_rate")),
+                        roundThreeDecimals(rs.getDouble("order_rate")),
+                        rs.getLong("chars_count")));
+    }
+
+    /**
+     * Loads aggregate quiz completion count and average accuracy.
+     *
+     * @return internal quiz metrics snapshot
+     */
+    public QuizStats loadQuizStats() {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) AS completed, "
+                        + "COALESCE(AVG(CASE WHEN total_questions > 0 "
+                        + "  THEN CAST(correct_count AS REAL) / total_questions ELSE 0.0 END), 0.0) AS avg_score "
+                        + "FROM quiz_sessions WHERE completed_at IS NOT NULL",
+                (rs, rowNum) -> new QuizStats(
+                        rs.getLong("completed"),
+                        roundThreeDecimals(rs.getDouble("avg_score"))));
+    }
+
+    /**
+     * Finds up to {@code limit} weak vocabulary entries ranked by SRS lapses, quiz misses,
+     * and failed handwriting attempts on constituent characters.
+     *
+     * @param limit max items to return
+     * @return list of weak items
+     */
+    public List<WeakItemDto> findWeakItems(int limit) {
+        return jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition, "
+                        + "COALESCE(SUM(c.lapses), 0) AS lapse_sum, "
+                        + "(SELECT COUNT(*) FROM quiz_answers qa WHERE qa.entry_id = e.id AND qa.is_correct = 0) AS quiz_misses, "
+                        + "(SELECT COUNT(*) FROM handwriting_attempts ha WHERE ha.passed = 0 "
+                        + "  AND instr(e.simplified, ha.char_utf8) > 0) AS hw_fails "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "GROUP BY e.id "
+                        + "HAVING lapse_sum > 0 OR quiz_misses > 0 OR hw_fails > 0 "
+                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails) DESC, e.hsk_level ASC LIMIT ?",
+                (rs, rowNum) -> new WeakItemDto(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("definition"),
+                        rs.getLong("lapse_sum"),
+                        rs.getLong("quiz_misses"),
+                        rs.getLong("hw_fails")),
+                limit);
+    }
+
+    /**
+     * Exports all saved SRS card schedules joined with their simplified word and level.
+     *
+     * @return list of portable SRS card backup records
+     */
+    public List<BackupSrsCard> exportSrsCards() {
+        return jdbcTemplate.query(
+                "SELECT e.simplified, e.hsk_level, c.card_type, c.state, c.ease_factor, "
+                        + "c.interval_days, c.repetitions, c.lapses, c.due_at, c.last_reviewed_at "
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id",
+                (rs, rowNum) -> new BackupSrsCard(
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("card_type"),
+                        rs.getString("state"),
+                        rs.getDouble("ease_factor"),
+                        rs.getInt("interval_days"),
+                        rs.getInt("repetitions"),
+                        rs.getInt("lapses"),
+                        rs.getString("due_at"),
+                        rs.getString("last_reviewed_at")));
+    }
+
+    /**
+     * Exports all saved handwriting attempts.
+     *
+     * @return list of portable handwriting attempt records
+     */
+    public List<BackupHandwritingAttempt> exportHandwritingAttempts() {
+        return jdbcTemplate.query(
+                "SELECT char_utf8, mode, stroke_count_expected, stroke_count_actual, "
+                        + "order_matched, score, passed, attempted_at FROM handwriting_attempts",
+                (rs, rowNum) -> new BackupHandwritingAttempt(
+                        rs.getString("char_utf8"),
+                        rs.getString("mode"),
+                        rs.getInt("stroke_count_expected"),
+                        rs.getInt("stroke_count_actual"),
+                        rs.getInt("order_matched") == 1,
+                        rs.getDouble("score"),
+                        rs.getInt("passed") == 1,
+                        rs.getString("attempted_at")));
+    }
+
+    /**
+     * Upserts a restored SRS card schedule matched by simplified word and HSK level.
+     *
+     * @param card backup card record
+     * @return number of affected rows
+     */
+    public int upsertBackupSrsCard(BackupSrsCard card) {
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                Long.class,
+                card.simplified(),
+                card.hskLevel());
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        long entryId = ids.get(0);
+        return jdbcTemplate.update(
+                "INSERT INTO srs_cards "
+                        + "(entry_id, card_type, state, ease_factor, interval_days, repetitions, "
+                        + "lapses, due_at, last_reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(entry_id, card_type) DO UPDATE SET "
+                        + "state = excluded.state, ease_factor = excluded.ease_factor, "
+                        + "interval_days = excluded.interval_days, repetitions = excluded.repetitions, "
+                        + "lapses = excluded.lapses, due_at = excluded.due_at, "
+                        + "last_reviewed_at = excluded.last_reviewed_at",
+                entryId,
+                card.cardType(),
+                card.state(),
+                Math.clamp(card.easeFactor(), 1.3, 3.0),
+                card.intervalDays(),
+                card.repetitions(),
+                card.lapses(),
+                card.dueAt(),
+                card.lastReviewedAt());
+    }
+
+    /**
+     * Inserts a restored handwriting attempt if the target character exists in {@code hanzi_characters}.
+     *
+     * @param attempt backup handwriting attempt
+     * @return number of inserted rows
+     */
+    public int insertBackupHandwritingAttempt(BackupHandwritingAttempt attempt) {
+        return jdbcTemplate.update(
+                "INSERT INTO handwriting_attempts "
+                        + "(char_utf8, mode, stroke_count_expected, stroke_count_actual, "
+                        + "order_matched, score, passed, attempted_at) "
+                        + "SELECT char_utf8, ?, ?, ?, ?, ?, ?, ? FROM hanzi_characters WHERE char_utf8 = ?",
+                attempt.mode(),
+                attempt.strokeCountExpected(),
+                attempt.strokeCountActual(),
+                attempt.orderMatched() ? 1 : 0,
+                attempt.score(),
+                attempt.passed() ? 1 : 0,
+                attempt.attemptedAt(),
+                attempt.charUtf8());
+    }
+
+    /**
+     * Rounds a floating-point metric to three decimal places.
+     *
+     * @param value raw ratio
+     * @return rounded value
+     */
+    private double roundThreeDecimals(double value) {
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    /**
+     * Internal handwriting statistics projection.
+     *
+     * @param attempts total attempt count
+     * @param passRate pass rate in {@code [0, 1]}
+     * @param orderRate strict stroke order match rate in {@code [0, 1]}
+     * @param charsCount distinct practiced characters
+     */
+    public record HandwritingStats(long attempts, double passRate, double orderRate, long charsCount) {
+    }
+
+    /**
+     * Internal quiz statistics projection.
+     *
+     * @param completed completed quiz count
+     * @param avgScore average quiz score in {@code [0, 1]}
+     */
+    public record QuizStats(long completed, double avgScore) {
+    }
+}

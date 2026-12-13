@@ -1,0 +1,265 @@
+package com.hsk.app.practice;
+
+import java.sql.PreparedStatement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
+import org.springframework.stereotype.Repository;
+
+/**
+ * JDBC repository supporting practice quiz question generation, answer verification,
+ * and quiz session persistence.
+ */
+@Repository
+public class PracticeRepository {
+
+    /**
+     * JDBC template connected to SQLite.
+     */
+    private final JdbcTemplate jdbcTemplate;
+
+    /**
+     * Constructs the practice repository.
+     *
+     * @param jdbcTemplate JDBC template
+     */
+    public PracticeRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * Loads candidate HSK entries with primary readings for quiz generation.
+     *
+     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param focusWeak whether to sort weak items first
+     * @param limit max candidate rows
+     * @return list of candidate entries
+     */
+    public List<QuizCandidate> findCandidates(int level, boolean focusWeak, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "WHERE 1=1");
+        List<Object> params = new ArrayList<>();
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" GROUP BY e.id ");
+        if (focusWeak) {
+            sql.append("ORDER BY COALESCE(SUM(c.lapses), 0) DESC, RANDOM() LIMIT ?");
+        } else {
+            sql.append("ORDER BY RANDOM() LIMIT ?");
+        }
+        params.add(limit);
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition")),
+                params.toArray());
+    }
+
+    /**
+     * Loads a specific candidate entry by ID for server-side answer grading.
+     *
+     * @param entryId HSK entry ID
+     * @return optional candidate projection
+     */
+    public Optional<QuizCandidate> findCandidateById(long entryId) {
+        List<QuizCandidate> rows = jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.id = ?",
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition")),
+                entryId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Loads random distractor entries distinct from {@code excludeId}.
+     *
+     * @param excludeId entry ID to exclude
+     * @param level HSK level filter ({@code 0} for all)
+     * @param limit number of distractors to return
+     * @return distractor candidates
+     */
+    public List<QuizCandidate> findDistractors(long excludeId, int level, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.id != ?");
+        List<Object> params = new ArrayList<>();
+        params.add(excludeId);
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" ORDER BY RANDOM() LIMIT ?");
+        params.add(limit);
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition")),
+                params.toArray());
+    }
+
+    /**
+     * Finds one example sentence containing the target entry's simplified word for cloze questions.
+     *
+     * @param entryId HSK entry ID
+     * @return optional phrase text and translation
+     */
+    public Optional<ClozePhrase> findClozePhraseForEntry(long entryId) {
+        List<ClozePhrase> rows = jdbcTemplate.query(
+                "SELECT p.chinese_text, p.english_translation FROM example_phrases p "
+                        + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
+                        + "WHERE ep.entry_id = ? ORDER BY RANDOM() LIMIT 1",
+                (rs, rowNum) -> new ClozePhrase(
+                        rs.getString("chinese_text"),
+                        rs.getString("english_translation")),
+                entryId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Creates a new {@code quiz_sessions} record and returns its generated ID.
+     *
+     * @param levelFilter HSK level filter
+     * @param quizMode quiz mode name
+     * @param totalQuestions total generated questions
+     * @return generated session ID
+     */
+    public long createSession(int levelFilter, String quizMode, int totalQuestions) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO quiz_sessions (hsk_level_filter, quiz_mode, total_questions, started_at) "
+                            + "VALUES (?, ?, ?, ?)",
+                    new String[]{"id"});
+            ps.setInt(1, levelFilter);
+            ps.setString(2, quizMode);
+            ps.setInt(3, totalQuestions);
+            ps.setString(4, Instant.now().toString());
+            return ps;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        return key == null ? 0L : key.longValue();
+    }
+
+    /**
+     * Checks whether a quiz session exists.
+     *
+     * @param sessionId session ID
+     * @return {@code true} if present
+     */
+    public boolean sessionExists(long sessionId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ?",
+                Integer.class,
+                sessionId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Records a graded quiz answer row.
+     *
+     * @param sessionId quiz session ID
+     * @param entryId entry ID
+     * @param questionType question format
+     * @param promptText question prompt
+     * @param expectedAnswer expected answer
+     * @param submittedAnswer submitted answer
+     * @param correct whether correct
+     */
+    public void saveAnswer(
+            long sessionId,
+            long entryId,
+            String questionType,
+            String promptText,
+            String expectedAnswer,
+            String submittedAnswer,
+            boolean correct) {
+        jdbcTemplate.update(
+                "INSERT INTO quiz_answers "
+                        + "(session_id, entry_id, question_type, prompt_text, expected_answer, "
+                        + "submitted_answer, is_correct, answered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                sessionId,
+                entryId,
+                questionType,
+                promptText,
+                expectedAnswer,
+                submittedAnswer,
+                correct ? 1 : 0,
+                Instant.now().toString());
+    }
+
+    /**
+     * Marks a quiz session completed with its final correct count.
+     *
+     * @param sessionId quiz session ID
+     * @param totalQuestions total questions graded
+     * @param correctCount total correct answers
+     */
+    public void completeSession(long sessionId, int totalQuestions, int correctCount) {
+        jdbcTemplate.update(
+                "UPDATE quiz_sessions SET total_questions = ?, correct_count = ?, completed_at = ? WHERE id = ?",
+                totalQuestions,
+                correctCount,
+                Instant.now().toString(),
+                sessionId);
+    }
+
+    /**
+     * Candidate vocabulary entry projection for quiz generation and grading.
+     *
+     * @param id entry ID
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK level
+     * @param pinyinTone tone-marked pinyin
+     * @param pinyinNumbered tone-numbered pinyin
+     * @param definition primary English definition
+     */
+    public record QuizCandidate(
+            long id,
+            String simplified,
+            int hskLevel,
+            String pinyinTone,
+            String pinyinNumbered,
+            String definition) {
+    }
+
+    /**
+     * Sentence and English translation pair used for cloze questions.
+     *
+     * @param chineseText Simplified Chinese sentence
+     * @param englishTranslation English translation
+     */
+    public record ClozePhrase(String chineseText, String englishTranslation) {
+    }
+}

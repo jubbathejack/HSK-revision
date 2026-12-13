@@ -1,0 +1,15 @@
+{
+  "name": "HSK 3.0 Offline Practice",
+  "short_name": "HSK 3.0",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f7f5f0",
+  "theme_color": "#b42b23",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

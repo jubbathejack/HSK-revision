@@ -1,0 +1,227 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#b42b23">
+  <title>HSK 3.0 Practice</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="top-bar">
+      <div class="brand">
+        <span class="seal">汉</span>
+        <div>
+          <h1>HSK 3.0 Practice</h1>
+          <p class="subtitle">Offline Levels 1–3 · Strict Stroke Order</p>
+        </div>
+      </div>
+      <nav class="desktop-nav" aria-label="Main navigation">
+        <button class="nav-btn active" data-tab="flashcards">Flashcards</button>
+        <button class="nav-btn" data-tab="handwriting">Handwriting</button>
+        <button class="nav-btn" data-tab="dictionary">Dictionary</button>
+        <button class="nav-btn" data-tab="phrases">Phrases</button>
+        <button class="nav-btn" data-tab="practice">Practice</button>
+        <button class="nav-btn" data-tab="progress">Progress</button>
+      </nav>
+    </header>
+
+    <main class="main-content">
+      <!-- FLASHCARDS TAB -->
+      <section id="tab-flashcards" class="tab-panel active">
+        <div class="toolbar card">
+          <div class="toolbar-group">
+            <label for="srs-level">Level</label>
+            <select id="srs-level">
+              <option value="0">All (L1–3)</option>
+              <option value="1" selected>HSK Level 1</option>
+              <option value="2">HSK Level 2</option>
+              <option value="3">HSK Level 3</option>
+            </select>
+          </div>
+          <div class="toolbar-group">
+            <label for="srs-type">Mode</label>
+            <select id="srs-type">
+              <option value="all">All Enrolled</option>
+              <option value="recognition">Recognition (Hanzi → Meaning)</option>
+              <option value="recall">Recall (Meaning → Hanzi)</option>
+              <option value="handwriting">Writing (Strict Stroke)</option>
+            </select>
+          </div>
+          <div class="toolbar-actions">
+            <button id="srs-enroll-btn" class="btn secondary">Enroll Level</button>
+            <button id="srs-refresh-btn" class="btn primary">Start / Refresh</button>
+          </div>
+          <div id="srs-counts" class="pill-row"></div>
+        </div>
+
+        <div id="srs-stage" class="srs-stage"></div>
+      </section>
+
+      <!-- HANDWRITING TAB -->
+      <section id="tab-handwriting" class="tab-panel">
+        <div class="handwriting-layout">
+          <div class="hw-sidebar card">
+            <div class="hw-controls-top">
+              <select id="hw-level-filter" aria-label="Filter character level">
+                <option value="1">HSK 1</option>
+                <option value="2">HSK 2</option>
+                <option value="3">HSK 3</option>
+                <option value="0">All L1–3</option>
+              </select>
+              <input id="hw-char-input" type="text" maxlength="4" placeholder="Char (e.g. 好)">
+              <button id="hw-load-char-btn" class="btn secondary">Load</button>
+            </div>
+            <div id="hw-char-grid" class="char-grid"></div>
+          </div>
+
+          <div class="hw-workspace card">
+            <div class="hw-header">
+              <div>
+                <div class="hw-title-row">
+                  <span id="hw-active-char" class="hanzi-hero">—</span>
+                  <div>
+                    <div id="hw-active-pinyin" class="pinyin-lg"></div>
+                    <div id="hw-active-meta" class="muted"></div>
+                  </div>
+                </div>
+              </div>
+              <div class="mode-toggle" role="group" aria-label="Handwriting mode">
+                <button id="hw-mode-guided" class="btn primary small">Guided Order</button>
+                <button id="hw-mode-freehand" class="btn secondary small">Freehand Recall</button>
+              </div>
+            </div>
+
+            <div class="canvas-stage">
+              <div class="canvas-frame">
+                <canvas id="hw-canvas" width="1024" height="1024"></canvas>
+              </div>
+            </div>
+
+            <div class="hw-actions">
+              <button id="hw-animate-btn" class="btn secondary">Animate Order</button>
+              <button id="hw-undo-btn" class="btn secondary">Undo</button>
+              <button id="hw-clear-btn" class="btn secondary">Clear</button>
+              <button id="hw-grid-btn" class="btn secondary">Grid: 米</button>
+              <button id="hw-submit-btn" class="btn primary">Check Strict Order</button>
+            </div>
+            <div id="hw-feedback" class="feedback-banner" aria-live="polite"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- DICTIONARY TAB -->
+      <section id="tab-dictionary" class="tab-panel">
+        <div class="toolbar card">
+          <input id="dict-query" class="search-input" type="search" placeholder="Search Hanzi, pinyin (nihao / ni3), or English...">
+          <select id="dict-level" aria-label="HSK level filter">
+            <option value="0">All HSK 1–3</option>
+            <option value="1">Level 1 (300)</option>
+            <option value="2">Level 2 (200)</option>
+            <option value="3">Level 3 (500)</option>
+          </select>
+          <select id="dict-type" aria-label="Entry type filter">
+            <option value="all">All Types</option>
+            <option value="character">Characters</option>
+            <option value="word">Words</option>
+          </select>
+          <label class="checkbox-label">
+            <input id="dict-cedict" type="checkbox" checked>
+            Include CC-CEDICT
+          </label>
+          <button id="dict-search-btn" class="btn primary">Search</button>
+        </div>
+
+        <div id="dict-summary" class="muted section-meta"></div>
+        <div id="dict-results" class="results-grid"></div>
+        <div id="dict-pagination" class="pagination-row"></div>
+      </section>
+
+      <!-- PHRASES TAB -->
+      <section id="tab-phrases" class="tab-panel">
+        <div class="toolbar card">
+          <input id="phrase-query" class="search-input" type="search" placeholder="Search phrases in Chinese, pinyin, or English...">
+          <select id="phrase-level" aria-label="Phrase HSK level">
+            <option value="0">All Levels</option>
+            <option value="1">Level 1</option>
+            <option value="2">Level 2</option>
+            <option value="3">Level 3</option>
+          </select>
+          <button id="phrase-search-btn" class="btn primary">Filter</button>
+        </div>
+        <p class="muted tip-line">Tip: Tap any Chinese word inside a phrase to inspect its offline dictionary entry and stroke order.</p>
+        <div id="phrase-list" class="phrase-stack"></div>
+        <div id="phrase-pagination" class="pagination-row"></div>
+      </section>
+
+      <!-- PRACTICE TAB -->
+      <section id="tab-practice" class="tab-panel">
+        <div class="toolbar card">
+          <select id="quiz-level" aria-label="Quiz level">
+            <option value="0">All HSK 1–3</option>
+            <option value="1">Level 1</option>
+            <option value="2">Level 2</option>
+            <option value="3">Level 3</option>
+          </select>
+          <select id="quiz-mode" aria-label="Quiz mode">
+            <option value="mixed">Mixed Practice</option>
+            <option value="hanzi_to_meaning">Hanzi → Meaning</option>
+            <option value="meaning_to_hanzi">Meaning → Hanzi</option>
+            <option value="cloze">Sentence Fill-in-the-Blank</option>
+            <option value="tone">Tone Identification</option>
+            <option value="handwriting">Strict Handwriting</option>
+          </select>
+          <select id="quiz-count" aria-label="Question count">
+            <option value="5">5 Questions</option>
+            <option value="10" selected>10 Questions</option>
+            <option value="15">15 Questions</option>
+            <option value="20">20 Questions</option>
+          </select>
+          <label class="checkbox-label">
+            <input id="quiz-weak" type="checkbox">
+            Focus Weak Items
+          </label>
+          <button id="quiz-start-btn" class="btn primary">Start Quiz</button>
+        </div>
+        <div id="quiz-stage" class="card quiz-stage">
+          <p class="muted">Configure your level and question style above, then tap <strong>Start Quiz</strong>.</p>
+        </div>
+      </section>
+
+      <!-- PROGRESS TAB -->
+      <section id="tab-progress" class="tab-panel">
+        <div id="progress-dashboard" class="progress-stack"></div>
+      </section>
+    </main>
+
+    <!-- MOBILE BOTTOM TAB BAR (iPhone / iPad portrait) -->
+    <nav class="mobile-nav" aria-label="Mobile navigation">
+      <button class="nav-btn active" data-tab="flashcards">Cards</button>
+      <button class="nav-btn" data-tab="handwriting">Write</button>
+      <button class="nav-btn" data-tab="dictionary">Dict</button>
+      <button class="nav-btn" data-tab="phrases">Phrases</button>
+      <button class="nav-btn" data-tab="practice">Quiz</button>
+      <button class="nav-btn" data-tab="progress">Stats</button>
+    </nav>
+  </div>
+
+  <!-- MODAL FOR DICTIONARY DETAIL / TAP-TO-DEFINE -->
+  <div id="detail-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modal-title">Word Detail</h2>
+        <button id="modal-close-btn" class="btn secondary small" aria-label="Close">Close</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+services:
+  hsk-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: hsk-revision
+    restart: unless-stopped
+    environment:
+      HSK_DB_PATH: /data/hsk.db
+    expose:
+      - "8080"
+    volumes:
+      - hsk_data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:exec,nosuid,nodev,size=64m
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy_net
+
+volumes:
+  hsk_data:
+
+networks:
+  proxy_net:
+    name: hsk_proxy_net
+    driver: bridge
