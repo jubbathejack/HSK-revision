@@ -250,6 +250,35 @@ public class DictionaryRepository {
     }
 
     /**
+     * Finds and hydrates multiple HSK entries preserving the caller's requested ID order.
+     *
+     * @param ids ordered list of entry primary keys
+     * @return hydrated HSK entry summaries in requested order
+     */
+    public List<HskEntrySummary> findHskByIdsOrdered(List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        List<HskRow> rows = jdbcTemplate.query(
+                "SELECT id, simplified, hsk_level, entry_type FROM hsk_entries WHERE id IN (" + placeholders + ")",
+                this::mapHskRow,
+                ids.toArray());
+        Map<Long, HskEntrySummary> byId = new LinkedHashMap<>();
+        for (HskEntrySummary summary : hydrateEntries(rows)) {
+            byId.put(summary.id(), summary);
+        }
+        List<HskEntrySummary> ordered = new ArrayList<>(ids.size());
+        for (Long id : ids) {
+            HskEntrySummary match = byId.get(id);
+            if (match != null) {
+                ordered.add(match);
+            }
+        }
+        return ordered;
+    }
+
+    /**
      * Finds all HSK entries matching an exact simplified Chinese word.
      *
      * @param simplified exact simplified Chinese word

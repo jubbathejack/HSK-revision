@@ -3,6 +3,7 @@ package com.hsk.app.practice;
 import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -69,6 +70,32 @@ public class PracticeRepository {
                         rs.getString("pinyin_numbered"),
                         rs.getString("definition")),
                 params.toArray());
+    }
+
+    /**
+     * Loads candidate HSK entries with primary readings restricted to an explicit entry ID list.
+     *
+     * @param entryIds non-empty list of HSK entry IDs
+     * @return matching candidate entries
+     */
+    public List<QuizCandidate> findCandidatesByIds(List<Long> entryIds) {
+        if (entryIds == null || entryIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(entryIds.size(), "?"));
+        return jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.id IN (" + placeholders + ") ORDER BY RANDOM()",
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition")),
+                entryIds.toArray());
     }
 
     /**
@@ -156,20 +183,54 @@ public class PracticeRepository {
      * @return generated session ID
      */
     public long createSession(int levelFilter, String quizMode, int totalQuestions) {
+        return createSession(levelFilter, quizMode, totalQuestions, null);
+    }
+
+    /**
+     * Creates a new {@code quiz_sessions} record optionally linked to a lesson and returns its generated ID.
+     *
+     * @param levelFilter HSK level filter
+     * @param quizMode quiz mode name
+     * @param totalQuestions total generated questions
+     * @param lessonId optional owning lesson ID, or {@code null} for standalone quizzes
+     * @return generated session ID
+     */
+    public long createSession(int levelFilter, String quizMode, int totalQuestions, Long lessonId) {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO quiz_sessions (hsk_level_filter, quiz_mode, total_questions, started_at) "
-                            + "VALUES (?, ?, ?, ?)",
+                    "INSERT INTO quiz_sessions (hsk_level_filter, quiz_mode, total_questions, started_at, lesson_id) "
+                            + "VALUES (?, ?, ?, ?, ?)",
                     new String[]{"id"});
             ps.setInt(1, levelFilter);
             ps.setString(2, quizMode);
             ps.setInt(3, totalQuestions);
             ps.setString(4, Instant.now().toString());
+            if (lessonId == null) {
+                ps.setNull(5, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(5, lessonId);
+            }
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
         return key == null ? 0L : key.longValue();
+    }
+
+    /**
+     * Checks whether a quiz session exists and belongs to a specific lesson.
+     *
+     * @param sessionId session ID
+     * @param lessonId owning lesson ID
+     * @return {@code true} if present and linked to {@code lessonId}
+     */
+    public boolean sessionBelongsToLesson(long sessionId, long lessonId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ? AND lesson_id = ?",
+                Integer.class,
+                sessionId,
+                lessonId);
+        return count != null && count > 0;
     }
 
     /**

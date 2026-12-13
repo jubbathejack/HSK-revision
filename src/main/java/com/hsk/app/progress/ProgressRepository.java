@@ -1,17 +1,23 @@
 package com.hsk.app.progress;
 
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
+import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
 import com.hsk.app.progress.ProgressModels.WeakItemDto;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * JDBC repository aggregating HSK 3.0 progress analytics, streaks, weak items,
@@ -26,12 +32,19 @@ public class ProgressRepository {
     private final JdbcTemplate jdbcTemplate;
 
     /**
+     * Jackson mapper used for serializing and deserializing lesson progress JSON fields.
+     */
+    private final ObjectMapper objectMapper;
+
+    /**
      * Constructs the progress repository.
      *
      * @param jdbcTemplate JDBC template
+     * @param objectMapper Jackson JSON object mapper
      */
-    public ProgressRepository(JdbcTemplate jdbcTemplate) {
+    public ProgressRepository(JdbcTemplate jdbcTemplate, ObjectMapper objectMapper) {
         this.jdbcTemplate = jdbcTemplate;
+        this.objectMapper = objectMapper;
     }
 
     /**
@@ -127,7 +140,8 @@ public class ProgressRepository {
         jdbcTemplate.query(
                 "SELECT DISTINCT substr(reviewed_at, 1, 10) AS d FROM review_logs "
                         + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM handwriting_attempts "
-                        + "UNION SELECT DISTINCT substr(answered_at, 1, 10) AS d FROM quiz_answers",
+                        + "UNION SELECT DISTINCT substr(answered_at, 1, 10) AS d FROM quiz_answers "
+                        + "UNION SELECT DISTINCT substr(updated_at, 1, 10) AS d FROM lesson_progress",
                 rs -> {
                     String day = rs.getString("d");
                     if (day != null && day.length() == 10) {
@@ -311,6 +325,107 @@ public class ProgressRepository {
                 attempt.passed() ? 1 : 0,
                 attempt.attemptedAt(),
                 attempt.charUtf8());
+    }
+
+    /**
+     * Queries lesson completion counts grouped by HSK level.
+     *
+     * @return ordered list of per-level lesson progress metrics
+     */
+    public List<LessonLevelProgressDto> loadLessonProgressByLevel() {
+        return jdbcTemplate.query(
+                "SELECT l.hsk_level, "
+                        + "COUNT(l.id) AS total_lessons, "
+                        + "COUNT(CASE WHEN p.status = 'completed' THEN 1 END) AS completed_lessons, "
+                        + "COUNT(CASE WHEN p.status = 'in_progress' THEN 1 END) AS in_progress_lessons "
+                        + "FROM lessons l "
+                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id "
+                        + "GROUP BY l.hsk_level ORDER BY l.hsk_level ASC",
+                (rs, rowNum) -> new LessonLevelProgressDto(
+                        rs.getInt("hsk_level"),
+                        rs.getLong("total_lessons"),
+                        rs.getLong("completed_lessons"),
+                        rs.getLong("in_progress_lessons")));
+    }
+
+    /**
+     * Exports all saved lesson progress rows keyed by portable lesson slug.
+     *
+     * @return list of portable lesson progress backup records
+     */
+    public List<BackupLessonProgress> exportLessonProgress() {
+        return jdbcTemplate.query(
+                "SELECT l.slug, p.status, p.current_step, p.vocab_reviewed, p.grammar_reviewed, "
+                        + "p.handwriting_passed_json, p.best_quiz_score, p.attempts_count, "
+                        + "p.started_at, p.completed_at, p.updated_at "
+                        + "FROM lesson_progress p "
+                        + "INNER JOIN lessons l ON l.id = p.lesson_id "
+                        + "ORDER BY l.hsk_level ASC, l.lesson_number ASC",
+                (rs, rowNum) -> {
+                    List<String> chars = objectMapper.readValue(
+                            rs.getString("handwriting_passed_json"), new TypeReference<>() {
+                            });
+                    return new BackupLessonProgress(
+                            rs.getString("slug"),
+                            rs.getString("status"),
+                            rs.getInt("current_step"),
+                            rs.getInt("vocab_reviewed") == 1,
+                            rs.getInt("grammar_reviewed") == 1,
+                            new ArrayList<>(new LinkedHashSet<>(chars)),
+                            rs.getDouble("best_quiz_score"),
+                            rs.getInt("attempts_count"),
+                            rs.getString("started_at"),
+                            rs.getString("completed_at"),
+                            rs.getString("updated_at"));
+                });
+    }
+
+    /**
+     * Upserts a restored lesson progress record matched by its portable lesson slug.
+     *
+     * @param item backup lesson progress record
+     * @return number of affected rows ({@code 0} if slug is unknown)
+     */
+    public int upsertBackupLessonProgress(BackupLessonProgress item) {
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM lessons WHERE slug = ? LIMIT 1",
+                Long.class,
+                item.slug());
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        long lessonId = ids.get(0);
+        String passedJson = objectMapper.writeValueAsString(
+                new ArrayList<>(new LinkedHashSet<>(item.handwritingPassedChars())));
+        double clampedScore = Math.clamp(item.bestQuizScore(), 0.0, 1.0);
+        return jdbcTemplate.update(
+                "INSERT INTO lesson_progress "
+                        + "(lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
+                        + "handwriting_passed_json, best_quiz_score, attempts_count, "
+                        + "started_at, completed_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(lesson_id) DO UPDATE SET "
+                        + "status = excluded.status, "
+                        + "current_step = excluded.current_step, "
+                        + "vocab_reviewed = excluded.vocab_reviewed, "
+                        + "grammar_reviewed = excluded.grammar_reviewed, "
+                        + "handwriting_passed_json = excluded.handwriting_passed_json, "
+                        + "best_quiz_score = excluded.best_quiz_score, "
+                        + "attempts_count = excluded.attempts_count, "
+                        + "started_at = COALESCE(excluded.started_at, lesson_progress.started_at), "
+                        + "completed_at = excluded.completed_at, "
+                        + "updated_at = excluded.updated_at",
+                lessonId,
+                item.status(),
+                item.currentStep(),
+                item.vocabReviewed() ? 1 : 0,
+                item.grammarReviewed() ? 1 : 0,
+                passedJson,
+                clampedScore,
+                item.attemptsCount(),
+                item.startedAt(),
+                item.completedAt(),
+                item.updatedAt());
     }
 
     /**

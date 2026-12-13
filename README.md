@@ -4,6 +4,7 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 
 ## Implemented Features
 
+- **Guided Lessons (`/lessons`):** 50 offline thematic lessons across HSK Levels 1–3 (15 Level 1, 10 Level 2, 25 Level 3) covering all 1,000 vocabulary entries, with a 5-step guided flow (Overview, Vocabulary, Grammar & Phrases, Strict Stroke-Order Drill, and Lesson Checkpoint Quiz), opt-in SRS flashcard enrollment, and lesson progress backup/restore.
 - **Strict Stroke-Order Handwriting Practice (`/handwriting`):** HTML5 Pointer-Events `<canvas>` (`touch-action: none`, Apple Pencil pressure, Mǐzìgé / Tiánzìgé grids, stroke-order animation) backed by `StrictStrokeMatcher` enforcing strict sequential stroke order (`0..N-1`), stroke count, direction, and path similarity using bundled Make Me a Hanzi data.
 - **Offline Dictionary (`/dictionary`):** Indexes all **1,000 entries** from `HSK1-Vocabulary-3.0.pdf` (300), `HSK2-Vocabulary-3.0.pdf` (200), and `HSK3-Vocabulary-3.0.pdf` (500), including `also:` alternate pronunciations, homographs, and **125,576 CC-CEDICT** secondary entries via SQLite FTS5.
 - **Spaced-Repetition Flashcards (`/flashcards`):** SM-2 scheduler supporting Recognition, Recall (with inline scratchpad), and Strict Handwriting cards.

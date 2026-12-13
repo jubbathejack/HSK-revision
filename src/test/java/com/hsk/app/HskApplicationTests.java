@@ -1,5 +1,8 @@
 package com.hsk.app;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -10,6 +13,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,6 +63,11 @@ class HskApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/lessons.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
     }
 
     @Test
@@ -63,6 +75,11 @@ class HskApplicationTests {
         mockMvc.perform(post("/api/flashcards/enroll")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"level\":1,\"cardType\":\"recognition\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/lessons/1/progress")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"currentStep\":1}"))
                 .andExpect(status().isForbidden());
     }
 
@@ -208,5 +225,219 @@ class HskApplicationTests {
                         .content(backupRes.getResponse().getContentAsString()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.importedCards").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
+    }
+
+    @Test
+    void lessonsEndToEndFlow() throws Exception {
+        mockMvc.perform(get("/api/lessons"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(50))
+                .andExpect(jsonPath("$.completedLessons").value(0))
+                .andExpect(jsonPath("$.nextRecommendedLessonId").isNumber());
+
+        mockMvc.perform(get("/api/lessons").param("level", "1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(15));
+
+        MvcResult l2Res = mockMvc.perform(get("/api/lessons").param("level", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(10))
+                .andReturn();
+
+        mockMvc.perform(get("/api/lessons").param("level", "3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(25));
+
+        mockMvc.perform(get("/api/lessons/99999"))
+                .andExpect(status().isNotFound());
+
+        JsonNode l2Json = objectMapper.readTree(l2Res.getResponse().getContentAsString());
+        long lessonId = l2Json.get("lessons").get(0).get("id").asLong();
+        String lessonSlug = l2Json.get("lessons").get(0).get("slug").asString();
+        long otherLessonId = l2Json.get("lessons").get(1).get("id").asLong();
+
+        MvcResult detailRes = mockMvc.perform(get("/api/lessons/" + lessonId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.objectives.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.grammarNotes.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.entries.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.characters.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.phrases.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.progress.status").value("not_started"))
+                .andReturn();
+
+        JsonNode detailJson = objectMapper.readTree(detailRes.getResponse().getContentAsString());
+        String firstChar = detailJson.get("characters").get(0).get("character").asString();
+
+        Map<Long, JsonNode> entryById = new HashMap<>();
+        for (JsonNode entry : detailJson.get("entries")) {
+            entryById.put(entry.get("id").asLong(), entry);
+        }
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/progress")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "currentStep", 2,
+                                "vocabReviewed", true,
+                                "grammarReviewed", true,
+                                "passedHandwritingChar", firstChar))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("in_progress"))
+                .andExpect(jsonPath("$.currentStep").value(2))
+                .andExpect(jsonPath("$.vocabReviewed").value(true))
+                .andExpect(jsonPath("$.grammarReviewed").value(true))
+                .andExpect(jsonPath("$.handwritingPassedChars[0]").value(firstChar));
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/progress")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "passedHandwritingChar", "龙"))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.handwritingPassedChars.length()").value(1));
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/enroll-srs")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardTypes\":[\"recall\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enrolledCount").value(org.hamcrest.Matchers.greaterThan(0)));
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/enroll-srs")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardTypes\":[\"recall\"]}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enrolledCount").value(0));
+
+        MvcResult failQuizStart = mockMvc.perform(post("/api/lessons/" + lessonId + "/quiz/start")
+                        .with(csrf()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizMode").value("lesson_checkpoint"))
+                .andExpect(jsonPath("$.questions.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andReturn();
+
+        JsonNode failQuizJson = objectMapper.readTree(failQuizStart.getResponse().getContentAsString());
+        long failSessionId = failQuizJson.get("sessionId").asLong();
+        for (JsonNode q : failQuizJson.get("questions")) {
+            assertTrue(entryById.containsKey(q.get("entryId").asLong()));
+        }
+
+        JsonNode fq0 = failQuizJson.get("questions").get(0);
+        String wrongSubmit = objectMapper.writeValueAsString(Map.of(
+                "sessionId", failSessionId,
+                "answers", List.of(Map.of(
+                        "entryId", fq0.get("entryId").asLong(),
+                        "questionType", fq0.get("questionType").asString(),
+                        "promptText", fq0.get("promptText").asString(),
+                        "submittedAnswer", "__wrong_answer__"))));
+
+        mockMvc.perform(post("/api/lessons/" + otherLessonId + "/quiz/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(wrongSubmit))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/quiz/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(wrongSubmit))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.passedCheckpoint").value(false))
+                .andExpect(jsonPath("$.updatedProgress.status").value("in_progress"))
+                .andExpect(jsonPath("$.updatedProgress.attemptsCount").value(1));
+
+        MvcResult passQuizStart = mockMvc.perform(post("/api/lessons/" + lessonId + "/quiz/start")
+                        .with(csrf()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode passQuizJson = objectMapper.readTree(passQuizStart.getResponse().getContentAsString());
+        long passSessionId = passQuizJson.get("sessionId").asLong();
+
+        List<Map<String, Object>> correctAnswers = new ArrayList<>();
+        for (JsonNode q : passQuizJson.get("questions")) {
+            long eid = q.get("entryId").asLong();
+            String qType = q.get("questionType").asString();
+            JsonNode entry = entryById.get(eid);
+            JsonNode primary = entry.get("readings").get(0);
+
+            Map<String, Object> ans = new HashMap<>();
+            ans.put("entryId", eid);
+            ans.put("questionType", qType);
+            ans.put("promptText", q.get("promptText").asString());
+
+            if ("handwriting".equals(qType)) {
+                String targetChar = q.get("targetCharacter").asString();
+                MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
+                                .param("char", targetChar))
+                        .andExpect(status().isOk())
+                        .andReturn();
+                JsonNode medians = objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians");
+                ans.put("submittedAnswer", "handwriting");
+                ans.put("targetCharacter", targetChar);
+                ans.put("strokes", medians);
+            } else {
+                String expected = switch (qType) {
+                    case "meaning_to_hanzi", "cloze" -> entry.get("simplified").asString();
+                    case "tone" -> primary.get("pinyinTone").asString();
+                    default -> primary.get("definition").asString();
+                };
+                ans.put("submittedAnswer", expected);
+            }
+            correctAnswers.add(ans);
+        }
+
+        mockMvc.perform(post("/api/lessons/" + lessonId + "/quiz/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sessionId", passSessionId,
+                                "answers", correctAnswers))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.passedCheckpoint").value(true))
+                .andExpect(jsonPath("$.quizResult.score").value(1.0))
+                .andExpect(jsonPath("$.updatedProgress.status").value("completed"))
+                .andExpect(jsonPath("$.updatedProgress.completedAt").isNotEmpty());
+
+        mockMvc.perform(get("/api/progress/summary"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(50))
+                .andExpect(jsonPath("$.completedLessons").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andExpect(jsonPath("$.lessonProgressByLevel.length()").value(3));
+
+        MvcResult exportRes = mockMvc.perform(get("/api/progress/export"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.lessonProgress.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andReturn();
+        JsonNode exportJson = objectMapper.readTree(exportRes.getResponse().getContentAsString());
+        boolean foundLessonSlug = false;
+        for (JsonNode lp : exportJson.get("lessonProgress")) {
+            if (lessonSlug.equals(lp.get("slug").asString())) {
+                assertEquals("completed", lp.get("status").asString());
+                foundLessonSlug = true;
+            }
+        }
+        assertTrue(foundLessonSlug);
+        assertFalse(exportJson.get("exportedAt").asString().isBlank());
+
+        mockMvc.perform(post("/api/progress/import")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(exportRes.getResponse().getContentAsString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.importedLessons").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
+
+        String legacyV1Backup = objectMapper.writeValueAsString(Map.of(
+                "schemaVersion", 1,
+                "exportedAt", "2026-12-13T10:00:00Z",
+                "srsCards", List.of(),
+                "handwritingAttempts", List.of()));
+        mockMvc.perform(post("/api/progress/import")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(legacyV1Backup))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.importedLessons").value(0));
     }
 }

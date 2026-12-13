@@ -1,0 +1,1084 @@
+import { apiRequest } from './api.js';
+import { HanziCanvas } from './canvas.js';
+
+const STEP_LABELS = [
+  '1. Overview',
+  '2. Vocabulary',
+  '3. Grammar & Phrases',
+  '4. Writing Drill',
+  '5. Checkpoint Quiz',
+];
+
+/**
+ * Creates the controller managing the Lessons curriculum directory and 5-step guided player.
+ * @param {{
+ *   el: Function,
+ *   clearNode: Function,
+ *   hskBadge: Function,
+ *   renderPhraseElement: Function,
+ *   openEntryDetailModal: Function,
+ *   showWordLookupModal: Function,
+ *   openModal: Function,
+ *   enrollEntry: Function
+ * }} deps
+ * @returns {{ init: Function, onTabActivated: Function, openLesson: Function }}
+ */
+export function createLessonsController(deps) {
+  const {
+    el,
+    clearNode,
+    hskBadge,
+    renderPhraseElement,
+    openEntryDetailModal,
+    showWordLookupModal,
+    openModal,
+    enrollEntry,
+  } = deps;
+
+  const state = {
+    loadedOnce: false,
+    levelFilter: '0',
+    statusFilter: 'all',
+    directoryData: null,
+    activeLesson: null,
+    activeStep: 0,
+    hwFilter: 'new',
+    hwMode: 'guided',
+    hwActiveChar: null,
+    hwActiveCharData: null,
+    hwCanvas: null,
+    hwTileEls: new Map(),
+    hwStatsPill: null,
+    hwFeedbackEl: null,
+    quizSession: null,
+    quizIndex: 0,
+    quizAnswers: [],
+    quizResult: null,
+    quizCanvas: null,
+    enrollFeedbackText: '',
+    enrollFeedbackOk: true,
+  };
+
+  function getRoot() {
+    return document.getElementById('lessons-root');
+  }
+
+  function stopAnimations() {
+    if (state.hwCanvas) {
+      state.hwCanvas.stopAnimation();
+    }
+    if (state.quizCanvas) {
+      state.quizCanvas.stopAnimation();
+    }
+  }
+
+  function statusLabel(status) {
+    if (status === 'completed') return 'Completed';
+    if (status === 'in_progress') return 'In Progress';
+    return 'Not Started';
+  }
+
+  function statusClass(status) {
+    if (status === 'completed') return 'status-completed';
+    if (status === 'in_progress') return 'status-in-progress';
+    return 'status-not-started';
+  }
+
+  async function loadDirectory() {
+    state.loadedOnce = true;
+    const data = await apiRequest(`/api/lessons?level=${encodeURIComponent(state.levelFilter)}`);
+    state.directoryData = data;
+    if (!state.activeLesson) {
+      renderDirectory();
+    }
+  }
+
+  async function openLesson(lessonId) {
+    stopAnimations();
+    state.hwCanvas = null;
+    state.quizCanvas = null;
+    state.quizSession = null;
+    state.quizIndex = 0;
+    state.quizAnswers = [];
+    state.quizResult = null;
+    state.enrollFeedbackText = '';
+
+    const lesson = await apiRequest(`/api/lessons/${lessonId}`);
+    state.activeLesson = lesson;
+    const step = lesson.progress?.currentStep ?? 0;
+    state.activeStep = Math.max(0, Math.min(4, step));
+
+    const hasNewChars = (lesson.characters || []).some((ch) => ch.isNewInLesson);
+    state.hwFilter = hasNewChars ? 'new' : 'all';
+    state.hwActiveChar = null;
+    state.hwActiveCharData = null;
+
+    renderPlayer();
+  }
+
+  async function backToDirectory() {
+    stopAnimations();
+    state.activeLesson = null;
+    state.hwCanvas = null;
+    state.quizCanvas = null;
+    await loadDirectory();
+    renderDirectory();
+  }
+
+  async function persistProgress(payload) {
+    if (!state.activeLesson) return null;
+    const updated = await apiRequest(`/api/lessons/${state.activeLesson.id}/progress`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    state.activeLesson.progress = updated;
+    if (payload.passedHandwritingChar) {
+      const ch = (state.activeLesson.characters || []).find(
+        (item) => item.character === payload.passedHandwritingChar,
+      );
+      if (ch) {
+        ch.passedInLesson = true;
+      }
+    }
+    return updated;
+  }
+
+  async function goToStep(stepIndex, extraPayload = {}) {
+    stopAnimations();
+    state.activeStep = stepIndex;
+    await persistProgress({ currentStep: stepIndex, ...extraPayload });
+    renderPlayer();
+  }
+
+  function renderDirectory() {
+    const root = getRoot();
+    if (!root) return;
+    clearNode(root);
+
+    const stack = el('div', { className: 'lesson-directory-stack' });
+    const data = state.directoryData;
+    if (!data) {
+      stack.appendChild(el('p', { className: 'muted' }, ['Loading HSK 3.0 lessons...']));
+      root.appendChild(stack);
+      return;
+    }
+
+    const levelSelect = el('select', { 'aria-label': 'Filter lessons by HSK level' }, [
+      el('option', { value: '0' }, ['All Levels (50)']),
+      el('option', { value: '1' }, ['HSK Level 1 (15)']),
+      el('option', { value: '2' }, ['HSK Level 2 (10)']),
+      el('option', { value: '3' }, ['HSK Level 3 (25)']),
+    ]);
+    levelSelect.value = state.levelFilter;
+    levelSelect.addEventListener('change', async () => {
+      state.levelFilter = levelSelect.value;
+      await loadDirectory();
+    });
+
+    const statusSelect = el('select', { 'aria-label': 'Filter lessons by completion status' }, [
+      el('option', { value: 'all' }, ['All Statuses']),
+      el('option', { value: 'in_progress' }, ['In Progress']),
+      el('option', { value: 'not_started' }, ['Not Started']),
+      el('option', { value: 'completed' }, ['Completed']),
+    ]);
+    statusSelect.value = state.statusFilter;
+    statusSelect.addEventListener('change', () => {
+      state.statusFilter = statusSelect.value;
+      renderDirectory();
+    });
+
+    const toolbarActions = el('div', { className: 'toolbar-actions' });
+    if (data.nextRecommendedLessonId) {
+      const recLesson = (data.lessons || []).find((l) => l.id === data.nextRecommendedLessonId);
+      const recLabel = recLesson && recLesson.progress?.status === 'in_progress'
+        ? `Continue Lesson ${recLesson.hskLevel}.${recLesson.lessonNumber}`
+        : 'Start Recommended Lesson';
+      toolbarActions.appendChild(el('button', {
+        className: 'btn primary',
+        onClick: () => openLesson(data.nextRecommendedLessonId),
+      }, [recLabel]));
+    }
+
+    const toolbar = el('div', { className: 'card toolbar' }, [
+      el('div', { className: 'toolbar-group' }, [
+        el('label', {}, ['Level']),
+        levelSelect,
+      ]),
+      el('div', { className: 'toolbar-group' }, [
+        el('label', {}, ['Status']),
+        statusSelect,
+      ]),
+      toolbarActions,
+      el('div', { className: 'pill-row' }, [
+        el('span', { className: 'pill status-completed' }, [
+          `Completed: ${data.completedLessons} / ${data.totalLessons}`,
+        ]),
+      ]),
+    ]);
+    stack.appendChild(toolbar);
+
+    const filtered = (data.lessons || []).filter((lesson) => (
+      state.statusFilter === 'all' || lesson.progress?.status === state.statusFilter
+    ));
+
+    if (filtered.length === 0) {
+      stack.appendChild(el('div', { className: 'card' }, [
+        el('p', { className: 'muted' }, ['No lessons match the current filter.']),
+      ]));
+      root.appendChild(stack);
+      return;
+    }
+
+    const grid = el('div', { className: 'lesson-grid' });
+    for (const lesson of filtered) {
+      const prog = lesson.progress || { status: 'not_started', currentStep: 0, attemptsCount: 0, bestQuizScore: 0 };
+      const dots = el('div', { className: 'lesson-step-dots' });
+      for (let i = 0; i < 5; i++) {
+        let dotCls = 'step-dot';
+        if (prog.status === 'completed' || i < prog.currentStep) {
+          dotCls += ' done';
+        } else if (prog.status === 'in_progress' && i === prog.currentStep) {
+          dotCls += ' current';
+        }
+        dots.appendChild(el('span', { className: dotCls }));
+      }
+
+      const metaRight = prog.attemptsCount > 0
+        ? `Best: ${Math.round(prog.bestQuizScore * 100)}%`
+        : `~${lesson.estimatedMinutes} min`;
+
+      const card = el('article', {
+        className: 'card lesson-card',
+        tabIndex: 0,
+        onClick: () => openLesson(lesson.id),
+      }, [
+        el('div', { className: 'lesson-card-header' }, [
+          el('div', { className: 'lesson-card-badges' }, [
+            hskBadge(lesson.hskLevel),
+            el('span', { className: 'pill' }, [`Unit ${lesson.lessonNumber}`]),
+          ]),
+          el('span', { className: `pill ${statusClass(prog.status)}` }, [statusLabel(prog.status)]),
+        ]),
+        el('h3', { className: 'lesson-card-title' }, [lesson.title]),
+        el('p', { className: 'lesson-card-summary' }, [lesson.summary]),
+        dots,
+        el('div', { className: 'lesson-card-meta' }, [
+          el('span', {}, [`${lesson.wordCount} words · ${lesson.newCharCount} new chars`]),
+          el('span', {}, [metaRight]),
+        ]),
+      ]);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openLesson(lesson.id);
+        }
+      });
+      grid.appendChild(card);
+    }
+
+    stack.appendChild(grid);
+    root.appendChild(stack);
+  }
+
+  function renderPlayer() {
+    const root = getRoot();
+    if (!root || !state.activeLesson) return;
+    clearNode(root);
+
+    const lesson = state.activeLesson;
+    const prog = lesson.progress || {
+      status: 'not_started',
+      currentStep: 0,
+      vocabReviewed: false,
+      grammarReviewed: false,
+      handwritingPassedChars: [],
+      bestQuizScore: 0,
+      attemptsCount: 0,
+    };
+
+    const player = el('div', { className: 'lesson-player' });
+
+    const stepper = el('div', { className: 'lesson-stepper', role: 'tablist' });
+    STEP_LABELS.forEach((label, idx) => {
+      const isDone = (idx === 0 && prog.status !== 'not_started')
+        || (idx === 1 && prog.vocabReviewed)
+        || (idx === 2 && prog.grammarReviewed)
+        || (idx === 3 && areAllNewCharsPassed(lesson))
+        || (idx === 4 && prog.status === 'completed');
+      let btnCls = 'stepper-btn';
+      if (state.activeStep === idx) {
+        btnCls += ' active';
+      } else if (isDone) {
+        btnCls += ' done';
+      }
+      stepper.appendChild(el('button', {
+        className: btnCls,
+        onClick: () => goToStep(idx),
+      }, [label]));
+    });
+
+    const headerCard = el('div', { className: 'card' }, [
+      el('div', { className: 'lesson-player-top' }, [
+        el('div', {}, [
+          el('div', { className: 'lesson-card-badges' }, [
+            el('button', {
+              className: 'btn secondary small',
+              onClick: backToDirectory,
+            }, ['← All Lessons']),
+            hskBadge(lesson.hskLevel),
+            el('span', { className: 'pill' }, [`Lesson ${lesson.lessonNumber}`]),
+            el('span', { className: `pill ${statusClass(prog.status)}` }, [statusLabel(prog.status)]),
+            el('span', { className: 'pill' }, [`~${lesson.estimatedMinutes} min`]),
+          ]),
+          el('h2', { className: 'lesson-player-heading' }, [lesson.title]),
+          el('p', { className: 'lesson-card-summary' }, [lesson.summary]),
+        ]),
+      ]),
+      stepper,
+    ]);
+    player.appendChild(headerCard);
+
+    if (state.activeStep === 0) {
+      player.appendChild(renderOverviewStep(lesson));
+    } else if (state.activeStep === 1) {
+      player.appendChild(renderVocabularyStep(lesson));
+    } else if (state.activeStep === 2) {
+      player.appendChild(renderGrammarPhrasesStep(lesson));
+    } else if (state.activeStep === 3) {
+      player.appendChild(renderWritingDrillStep(lesson));
+    } else {
+      player.appendChild(renderCheckpointStep(lesson));
+    }
+
+    root.appendChild(player);
+  }
+
+  function areAllNewCharsPassed(lesson) {
+    const newChars = (lesson.characters || []).filter((c) => c.isNewInLesson);
+    return newChars.length > 0 && newChars.every((c) => c.passedInLesson);
+  }
+
+  function renderOverviewStep(lesson) {
+    const newCharsCount = (lesson.characters || []).filter((c) => c.isNewInLesson).length;
+    const container = el('div', { className: 'progress-stack' });
+
+    const statsCard = el('div', { className: 'card' }, [
+      el('h3', { className: 'lesson-section-heading' }, ['Lesson Objectives']),
+      el('ul', { className: 'objectives-list' }, (lesson.objectives || []).map((obj) => el('li', {}, [obj]))),
+      el('div', { className: 'stats-grid lesson-quiz-actions' }, [
+        el('div', { className: 'stat-box' }, [
+          el('div', { className: 'muted' }, ['Vocabulary']),
+          el('div', { className: 'stat-value' }, [`${(lesson.entries || []).length} words`]),
+        ]),
+        el('div', { className: 'stat-box' }, [
+          el('div', { className: 'muted' }, ['Characters']),
+          el('div', { className: 'stat-value' }, [`${newCharsCount} new / ${(lesson.characters || []).length}`]),
+        ]),
+        el('div', { className: 'stat-box' }, [
+          el('div', { className: 'muted' }, ['Grammar & Phrases']),
+          el('div', { className: 'stat-value' }, [
+            `${(lesson.grammarNotes || []).length} / ${(lesson.phrases || []).length}`,
+          ]),
+        ]),
+        el('div', { className: 'stat-box' }, [
+          el('div', { className: 'muted' }, ['Pass Target']),
+          el('div', { className: 'stat-value' }, ['80%']),
+        ]),
+      ]),
+    ]);
+    container.appendChild(statsCard);
+
+    const previewCard = el('div', { className: 'card' }, [
+      el('h3', { className: 'lesson-section-heading' }, ['Lesson Vocabulary Preview']),
+      el('p', { className: 'muted' }, ['Tap any word to preview its readings, character breakdown, and phrases.']),
+      el('div', { className: 'lesson-chip-grid' }, (lesson.entries || []).map((entry) => {
+        const primary = entry.readings?.[0];
+        return el('button', {
+          className: 'word-chip',
+          onClick: () => openEntryDetailModal(entry.id),
+        }, [
+          entry.simplified,
+          primary ? el('span', { className: 'word-chip-pinyin' }, [primary.pinyinTone]) : null,
+        ]);
+      })),
+    ]);
+    container.appendChild(previewCard);
+
+    container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
+      el('button', { className: 'btn secondary', onClick: backToDirectory }, ['← All Lessons']),
+      el('button', {
+        className: 'btn primary',
+        onClick: () => goToStep(1),
+      }, ['Start Vocabulary →']),
+    ]));
+
+    return container;
+  }
+
+  function renderVocabularyStep(lesson) {
+    const container = el('div', { className: 'progress-stack' });
+    const entries = lesson.entries || [];
+
+    const grid = el('div', { className: 'lesson-vocab-grid' });
+    for (const entry of entries) {
+      const enrollBtn = el('button', {
+        className: 'btn secondary small',
+      }, [entry.enrolledInSrs ? 'In Flashcards ✓' : '+ Flashcards']);
+
+      enrollBtn.addEventListener('click', async () => {
+        await enrollEntry(entry.id, 'recognition');
+        entry.enrolledInSrs = true;
+        enrollBtn.textContent = 'In Flashcards ✓';
+      });
+
+      const card = el('div', { className: 'card lesson-vocab-card' }, [
+        el('div', { className: 'entry-top' }, [
+          el('span', { className: 'hanzi-word' }, [entry.simplified]),
+          hskBadge(entry.hskLevel),
+        ]),
+        el('div', { className: 'lesson-vocab-readings' }, (entry.readings || []).map((r) => el('p', {
+          className: 'lesson-vocab-reading',
+        }, [
+          r.primary ? '' : 'also: ',
+          el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
+          ` — ${r.fullDefinition}`,
+        ]))),
+        el('div', { className: 'toolbar-actions' }, [
+          el('button', {
+            className: 'btn secondary small',
+            onClick: () => openEntryDetailModal(entry.id),
+          }, ['Details']),
+          enrollBtn,
+        ]),
+      ]);
+      grid.appendChild(card);
+    }
+    container.appendChild(grid);
+
+    const recCb = el('input', { type: 'checkbox' });
+    recCb.checked = true;
+    const recallCb = el('input', { type: 'checkbox' });
+    const hwCb = el('input', { type: 'checkbox' });
+
+    const enrollFeedback = el('div', {
+      className: state.enrollFeedbackText
+        ? `feedback-banner ${state.enrollFeedbackOk ? 'ok' : 'bad'}`
+        : 'feedback-banner',
+    }, state.enrollFeedbackText ? [state.enrollFeedbackText] : []);
+
+    const enrollBox = el('div', { className: 'card lesson-enroll-box' }, [
+      el('h3', { className: 'lesson-section-heading' }, ['Opt-In Flashcard Enrollment']),
+      el('p', { className: 'muted' }, [
+        `Add all ${entries.length} vocabulary items from this lesson to your SM-2 flashcard queue.`,
+      ]),
+      el('div', { className: 'enroll-checkbox-row' }, [
+        el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
+        el('label', { className: 'checkbox-label' }, [recallCb, 'Recall (Meaning → Hanzi)']),
+        el('label', { className: 'checkbox-label' }, [hwCb, 'Writing (Strict Stroke)']),
+      ]),
+      el('div', { className: 'toolbar-actions' }, [
+        el('button', {
+          className: 'btn secondary',
+          onClick: async () => {
+            const cardTypes = [];
+            if (recCb.checked) cardTypes.push('recognition');
+            if (recallCb.checked) cardTypes.push('recall');
+            if (hwCb.checked) cardTypes.push('handwriting');
+            if (cardTypes.length === 0) {
+              state.enrollFeedbackOk = false;
+              state.enrollFeedbackText = 'Select at least one flashcard mode.';
+              enrollFeedback.className = 'feedback-banner bad';
+              enrollFeedback.textContent = state.enrollFeedbackText;
+              return;
+            }
+            try {
+              const res = await apiRequest(`/api/lessons/${lesson.id}/enroll-srs`, {
+                method: 'POST',
+                body: JSON.stringify({ cardTypes }),
+              });
+              state.enrollFeedbackOk = true;
+              state.enrollFeedbackText = `Enrolled ${res.enrolledCount} new flashcard(s) across ${cardTypes.join(', ')}.`;
+              enrollFeedback.className = 'feedback-banner ok';
+              enrollFeedback.textContent = state.enrollFeedbackText;
+            } catch (err) {
+              state.enrollFeedbackOk = false;
+              state.enrollFeedbackText = err.message;
+              enrollFeedback.className = 'feedback-banner bad';
+              enrollFeedback.textContent = state.enrollFeedbackText;
+            }
+          },
+        }, [`Enroll All ${entries.length} Words in Flashcards`]),
+      ]),
+      enrollFeedback,
+    ]);
+    container.appendChild(enrollBox);
+
+    container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
+      el('button', { className: 'btn secondary', onClick: () => goToStep(0) }, ['← Overview']),
+      el('button', {
+        className: 'btn primary',
+        onClick: () => goToStep(2, { vocabReviewed: true }),
+      }, ['Mark Vocabulary Reviewed & Continue →']),
+    ]));
+
+    return container;
+  }
+
+  function renderGrammarPhrasesStep(lesson) {
+    const container = el('div', { className: 'progress-stack' });
+
+    const grammarStack = el('div', { className: 'grammar-stack' }, (lesson.grammarNotes || []).map((note) => el('div', {
+      className: 'card grammar-card',
+    }, [
+      el('h3', { className: 'grammar-title' }, [note.title]),
+      el('div', { className: 'grammar-pattern' }, [note.pattern]),
+      el('p', { className: 'grammar-explanation' }, [note.explanation]),
+      el('div', { className: 'grammar-examples' }, (note.examples || []).map((ex) => el('div', {
+        className: 'grammar-example-item',
+      }, [
+        el('button', {
+          className: 'grammar-example-cn',
+          onClick: () => showWordLookupModal(ex.chinese.slice(0, 32)),
+        }, [ex.chinese]),
+        el('div', { className: 'pinyin-text' }, [ex.pinyin]),
+        el('div', { className: 'muted' }, [ex.english]),
+      ]))),
+    ])));
+    container.appendChild(grammarStack);
+
+    const phrasesCard = el('div', { className: 'card progress-stack' }, [
+      el('h3', { className: 'lesson-section-heading' }, ['Contextual Example Phrases']),
+      el('p', { className: 'muted' }, ['Tap any segmented word to open its dictionary definition and character stroke order.']),
+      ...(lesson.phrases || []).map((p) => renderPhraseElement(p)),
+    ]);
+    container.appendChild(phrasesCard);
+
+    container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
+      el('button', { className: 'btn secondary', onClick: () => goToStep(1) }, ['← Vocabulary']),
+      el('button', {
+        className: 'btn primary',
+        onClick: () => goToStep(3, { grammarReviewed: true }),
+      }, ['Mark Grammar Reviewed & Continue →']),
+    ]));
+
+    return container;
+  }
+
+  function getFilteredLessonChars(lesson) {
+    const chars = lesson.characters || [];
+    if (state.hwFilter === 'new') {
+      const onlyNew = chars.filter((c) => c.isNewInLesson);
+      if (onlyNew.length > 0) return onlyNew;
+    }
+    return chars;
+  }
+
+  function updateHwStatsAndTile(ch, passed) {
+    if (!state.activeLesson) return;
+    const tile = state.hwTileEls.get(ch);
+    if (tile && passed) {
+      tile.classList.add('passed');
+    }
+    if (state.hwStatsPill) {
+      const newChars = (state.activeLesson.characters || []).filter((c) => c.isNewInLesson);
+      const passedNew = newChars.filter((c) => c.passedInLesson).length;
+      state.hwStatsPill.textContent = newChars.length > 0
+        ? `Passed ${passedNew} / ${newChars.length} new chars`
+        : `Passed ${(state.activeLesson.characters || []).filter((c) => c.passedInLesson).length} / ${(state.activeLesson.characters || []).length} chars`;
+    }
+  }
+
+  function renderWritingDrillStep(lesson) {
+    const container = el('div', { className: 'progress-stack' });
+    const allChars = lesson.characters || [];
+    const newChars = allChars.filter((c) => c.isNewInLesson);
+    const visibleChars = getFilteredLessonChars(lesson);
+
+    if (!state.hwActiveChar || !visibleChars.some((c) => c.character === state.hwActiveChar)) {
+      const firstUnpassed = visibleChars.find((c) => !c.passedInLesson) || visibleChars[0];
+      state.hwActiveChar = firstUnpassed ? firstUnpassed.character : null;
+    }
+
+    const statsPill = el('span', { className: 'pill' });
+    state.hwStatsPill = statsPill;
+
+    const newFilterBtn = el('button', {
+      className: `btn small ${state.hwFilter === 'new' ? 'primary' : 'secondary'}`,
+      disabled: newChars.length === 0,
+      onClick: () => {
+        state.hwFilter = 'new';
+        state.hwActiveChar = null;
+        renderPlayer();
+      },
+    }, [`New in Lesson (${newChars.length})`]);
+
+    const allFilterBtn = el('button', {
+      className: `btn small ${state.hwFilter === 'all' ? 'primary' : 'secondary'}`,
+      onClick: () => {
+        state.hwFilter = 'all';
+        state.hwActiveChar = null;
+        renderPlayer();
+      },
+    }, [`All Characters (${allChars.length})`]);
+
+    state.hwTileEls = new Map();
+    const charGrid = el('div', { className: 'lesson-char-grid' });
+    for (const item of visibleChars) {
+      let cls = 'char-tile';
+      if (item.isNewInLesson) cls += ' is-new';
+      if (item.passedInLesson) cls += ' passed';
+      if (item.character === state.hwActiveChar) cls += ' active';
+
+      const tile = el('button', {
+        className: cls,
+        onClick: () => selectLessonChar(item.character),
+      }, [
+        el('span', { className: 'glyph' }, [item.character]),
+        el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
+        item.isNewInLesson ? el('span', { className: 'new-tag' }, ['new']) : null,
+      ]);
+      state.hwTileEls.set(item.character, tile);
+      charGrid.appendChild(tile);
+    }
+
+    const sidebar = el('div', { className: 'card lesson-hw-chars' }, [
+      el('div', { className: 'lesson-hw-filter-row' }, [newFilterBtn, allFilterBtn]),
+      statsPill,
+      charGrid,
+    ]);
+
+    const heroChar = el('span', { className: 'hanzi-hero' }, [state.hwActiveChar || '—']);
+    const pinyinEl = el('div', { className: 'pinyin-lg' });
+    const metaEl = el('div', { className: 'muted' });
+    const feedbackEl = el('div', { className: 'feedback-banner', 'aria-live': 'polite' });
+    state.hwFeedbackEl = feedbackEl;
+
+    const guidedBtn = el('button', {
+      className: `btn small ${state.hwMode === 'guided' ? 'primary' : 'secondary'}`,
+    }, ['Guided Order']);
+    const freehandBtn = el('button', {
+      className: `btn small ${state.hwMode === 'freehand' ? 'primary' : 'secondary'}`,
+    }, ['Freehand Recall']);
+
+    const canvasEl = el('canvas', { width: 1024, height: 1024 });
+    const canvasFrame = el('div', { className: 'canvas-frame' }, [canvasEl]);
+    const canvasStage = el('div', { className: 'canvas-stage' }, [canvasFrame]);
+
+    const setFeedback = (type, msg) => {
+      feedbackEl.className = `feedback-banner ${type}`;
+      feedbackEl.textContent = msg;
+    };
+
+    const evaluateLessonCanvas = async () => {
+      if (!state.hwActiveCharData) return;
+      const strokes = canvas.getCanonicalStrokes();
+      if (strokes.length === 0) {
+        setFeedback('bad', 'Draw the character first.');
+        return;
+      }
+      try {
+        const res = await apiRequest('/api/handwriting/evaluate', {
+          method: 'POST',
+          body: JSON.stringify({
+            character: state.hwActiveCharData.character,
+            mode: state.hwMode,
+            strokes,
+          }),
+        });
+        for (const fb of res.strokeResults) {
+          canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
+        }
+        if (res.passed) {
+          await persistProgress({
+            currentStep: 3,
+            passedHandwritingChar: state.hwActiveCharData.character,
+          });
+          updateHwStatsAndTile(state.hwActiveCharData.character, true);
+        }
+        setFeedback(
+          res.passed ? 'ok' : 'bad',
+          `${res.feedbackSummary} (Score: ${Math.round(res.overallScore * 100)}%)`,
+        );
+      } catch (err) {
+        setFeedback('bad', err.message);
+      }
+    };
+
+    const canvas = new HanziCanvas(canvasEl, {
+      onStrokeComplete: async (strokeIndex, points) => {
+        if (state.hwMode !== 'guided' || !state.hwActiveCharData) {
+          return;
+        }
+        try {
+          const res = await apiRequest('/api/handwriting/check-stroke', {
+            method: 'POST',
+            body: JSON.stringify({
+              character: state.hwActiveCharData.character,
+              strokeIndex,
+              points,
+            }),
+          });
+          if (res.accepted) {
+            canvas.setStrokeStatus(strokeIndex, 'ok');
+            if (canvas.getStrokeCount() === state.hwActiveCharData.strokeCount) {
+              await evaluateLessonCanvas();
+            } else {
+              setFeedback('ok', `${res.message} Draw stroke ${strokeIndex + 2}.`);
+            }
+          } else {
+            canvas.rejectLastStroke();
+            setFeedback('bad', res.message);
+          }
+        } catch (err) {
+          setFeedback('bad', err.message);
+        }
+      },
+    });
+    state.hwCanvas = canvas;
+
+    const selectLessonChar = async (ch) => {
+      if (!ch) return;
+      state.hwActiveChar = ch;
+      for (const [key, tile] of state.hwTileEls.entries()) {
+        tile.classList.toggle('active', key === ch);
+      }
+      try {
+        const data = await apiRequest(`/api/handwriting/character?char=${encodeURIComponent(ch)}`);
+        state.hwActiveCharData = data;
+        heroChar.textContent = data.character;
+        pinyinEl.textContent = (data.pinyin || []).join(', ');
+        metaEl.textContent = `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · Decomposition: ${data.decomposition || '—'}`;
+        canvas.setShowGuide(state.hwMode === 'guided');
+        canvas.setCharacter(data);
+        setFeedback(
+          'info',
+          state.hwMode === 'guided'
+            ? `Guided strict order: draw stroke 1 of ${data.strokeCount}.`
+            : `Freehand recall: write '${data.character}' in strict stroke order (${data.strokeCount} strokes), then tap Check.`,
+        );
+      } catch (err) {
+        setFeedback('bad', `Character '${ch}' not found in stroke dataset.`);
+      }
+    };
+
+    guidedBtn.addEventListener('click', () => {
+      state.hwMode = 'guided';
+      guidedBtn.className = 'btn small primary';
+      freehandBtn.className = 'btn small secondary';
+      canvas.setShowGuide(true);
+      canvas.clear();
+      if (state.hwActiveCharData) {
+        setFeedback('info', `Guided strict order: draw stroke 1 of ${state.hwActiveCharData.strokeCount}.`);
+      }
+    });
+
+    freehandBtn.addEventListener('click', () => {
+      state.hwMode = 'freehand';
+      freehandBtn.className = 'btn small primary';
+      guidedBtn.className = 'btn small secondary';
+      canvas.setShowGuide(false);
+      canvas.clear();
+      if (state.hwActiveCharData) {
+        setFeedback('info', `Freehand recall: write '${state.hwActiveCharData.character}' in strict stroke order, then tap Check.`);
+      }
+    });
+
+    const gridBtn = el('button', { className: 'btn secondary' }, ['Grid: 米']);
+    gridBtn.addEventListener('click', () => {
+      const style = canvas.cycleGrid();
+      gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+    });
+
+    const nextUnpassedBtn = el('button', {
+      className: 'btn secondary',
+      onClick: () => {
+        const list = getFilteredLessonChars(lesson);
+        const currentIdx = list.findIndex((c) => c.character === state.hwActiveChar);
+        const ordered = currentIdx >= 0
+          ? [...list.slice(currentIdx + 1), ...list.slice(0, currentIdx + 1)]
+          : list;
+        const nextChar = ordered.find((c) => !c.passedInLesson) || ordered[0];
+        if (nextChar) {
+          selectLessonChar(nextChar.character);
+        }
+      },
+    }, ['Next Unpassed →']);
+
+    const workspace = el('div', { className: 'card lesson-hw-canvas-col' }, [
+      el('div', { className: 'hw-header' }, [
+        el('div', { className: 'hw-title-row' }, [
+          heroChar,
+          el('div', {}, [pinyinEl, metaEl]),
+        ]),
+        el('div', { className: 'mode-toggle', role: 'group', 'aria-label': 'Drill mode' }, [
+          guidedBtn,
+          freehandBtn,
+        ]),
+      ]),
+      canvasStage,
+      el('div', { className: 'hw-actions' }, [
+        el('button', { className: 'btn secondary', onClick: () => canvas.playStrokeOrderAnimation() }, ['Animate Order']),
+        el('button', { className: 'btn secondary', onClick: () => canvas.undo() }, ['Undo']),
+        el('button', {
+          className: 'btn secondary',
+          onClick: () => {
+            canvas.clear();
+            if (state.hwActiveCharData) {
+              setFeedback('info', `Cleared. Ready for '${state.hwActiveCharData.character}'.`);
+            }
+          },
+        }, ['Clear']),
+        gridBtn,
+        el('button', { className: 'btn primary', onClick: evaluateLessonCanvas }, ['Check Strict Order']),
+        nextUnpassedBtn,
+      ]),
+      feedbackEl,
+    ]);
+
+    updateHwStatsAndTile(null, false);
+    if (state.hwActiveChar) {
+      selectLessonChar(state.hwActiveChar);
+    }
+
+    container.appendChild(el('div', { className: 'lesson-hw-layout' }, [sidebar, workspace]));
+    container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
+      el('button', { className: 'btn secondary', onClick: () => goToStep(2) }, ['← Grammar & Phrases']),
+      el('button', { className: 'btn primary', onClick: () => goToStep(4) }, ['Continue to Checkpoint Quiz →']),
+    ]));
+
+    return container;
+  }
+
+  function findNextLessonInCurriculum(currentLesson) {
+    const list = state.directoryData?.lessons || [];
+    const idx = list.findIndex((l) => l.id === currentLesson.id);
+    if (idx >= 0 && idx + 1 < list.length) {
+      return list[idx + 1];
+    }
+    return null;
+  }
+
+  async function startCheckpointQuiz(lesson) {
+    try {
+      state.quizResult = null;
+      state.quizAnswers = [];
+      state.quizIndex = 0;
+      state.quizSession = await apiRequest(`/api/lessons/${lesson.id}/quiz/start`, {
+        method: 'POST',
+      });
+      renderPlayer();
+    } catch (err) {
+      openModal('Quiz Error', el('p', { className: 'muted' }, [err.message]));
+    }
+  }
+
+  async function submitCheckpointQuiz(lesson) {
+    try {
+      const res = await apiRequest(`/api/lessons/${lesson.id}/quiz/submit`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: state.quizSession.sessionId,
+          answers: state.quizAnswers,
+        }),
+      });
+      state.quizResult = res;
+      state.quizSession = null;
+      state.activeLesson.progress = res.updatedProgress;
+      if (res.passedCheckpoint) {
+        loadDirectory().catch(() => {});
+      }
+      renderPlayer();
+    } catch (err) {
+      openModal('Quiz Submission Error', el('p', { className: 'muted' }, [err.message]));
+    }
+  }
+
+  function renderCheckpointStep(lesson) {
+    const container = el('div', { className: 'progress-stack' });
+    const prog = lesson.progress || { attemptsCount: 0, bestQuizScore: 0, status: 'not_started' };
+
+    if (state.quizResult) {
+      const res = state.quizResult;
+      const qr = res.quizResult;
+      const pct = Math.round(qr.score * 100);
+      const threshPct = Math.round(res.passThreshold * 100);
+
+      const banner = el('div', {
+        className: `feedback-banner ${res.passedCheckpoint ? 'ok' : 'bad'}`,
+      }, [
+        res.passedCheckpoint
+          ? `✓ Lesson Completed! Score: ${qr.correctCount} / ${qr.totalQuestions} (${pct}%)`
+          : `Score: ${qr.correctCount} / ${qr.totalQuestions} (${pct}%) — Need ${threshPct}% to complete this lesson.`,
+      ]);
+
+      const enrollBanner = el('div', { className: 'feedback-banner' });
+      const resultsList = el('div', { className: 'progress-stack lesson-quiz-results' }, (qr.results || []).map((r) => el('div', {
+        className: `feedback-banner ${r.correct ? 'ok' : 'bad'}`,
+      }, [
+        `${r.correct ? '✓' : '✗'} ${r.explanation} (Your answer: ${r.submittedAnswer})`,
+      ])));
+
+      const actions = el('div', { className: 'toolbar-actions lesson-quiz-actions' }, [
+        el('button', {
+          className: 'btn primary',
+          onClick: () => startCheckpointQuiz(lesson),
+        }, ['Retake Checkpoint Quiz']),
+        el('button', {
+          className: 'btn secondary',
+          onClick: async () => {
+            try {
+              const enrollRes = await apiRequest(`/api/lessons/${lesson.id}/enroll-srs`, {
+                method: 'POST',
+                body: JSON.stringify({ cardTypes: ['recognition'] }),
+              });
+              enrollBanner.className = 'feedback-banner ok';
+              enrollBanner.textContent = `Enrolled ${enrollRes.enrolledCount} new recognition flashcard(s) from this lesson.`;
+            } catch (err) {
+              enrollBanner.className = 'feedback-banner bad';
+              enrollBanner.textContent = err.message;
+            }
+          },
+        }, ['Enroll Lesson in Flashcards']),
+        el('button', { className: 'btn secondary', onClick: backToDirectory }, ['← Back to All Lessons']),
+      ]);
+
+      const nextLesson = findNextLessonInCurriculum(lesson);
+      if (nextLesson) {
+        actions.appendChild(el('button', {
+          className: 'btn good',
+          onClick: () => openLesson(nextLesson.id),
+        }, [`Next Lesson: ${nextLesson.title} →`]));
+      }
+
+      container.appendChild(el('div', { className: 'card' }, [
+        el('h3', { className: 'lesson-section-heading' }, ['Checkpoint Results']),
+        banner,
+        actions,
+        enrollBanner,
+        resultsList,
+      ]));
+      return container;
+    }
+
+    if (state.quizSession) {
+      const questions = state.quizSession.questions || [];
+      if (questions.length === 0) {
+        container.appendChild(el('div', { className: 'card' }, [
+          el('p', { className: 'muted' }, ['No checkpoint questions could be generated for this lesson.']),
+        ]));
+        return container;
+      }
+
+      const q = questions[state.quizIndex];
+      const stage = el('div', { className: 'card quiz-stage' }, [
+        el('div', { className: 'entry-top' }, [
+          el('span', { className: 'pill' }, [`Question ${state.quizIndex + 1} / ${questions.length}`]),
+          el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
+        ]),
+        el('h2', { className: 'lesson-quiz-prompt' }, [q.promptText]),
+        q.hintText ? el('div', { className: 'muted' }, [
+          q.questionType === 'tone' ? `Meaning: ${q.hintText}` : q.hintText,
+        ]) : null,
+      ]);
+
+      if (q.questionType === 'handwriting') {
+        const cEl = el('canvas', { width: 1024, height: 1024 });
+        const frame = el('div', { className: 'canvas-frame lesson-quiz-canvas-frame' }, [cEl]);
+        stage.appendChild(frame);
+
+        const canvas = new HanziCanvas(cEl);
+        canvas.setShowGuide(false);
+        state.quizCanvas = canvas;
+
+        stage.appendChild(el('div', { className: 'hw-actions' }, [
+          el('button', { className: 'btn secondary', onClick: () => canvas.clear() }, ['Clear']),
+          el('button', {
+            className: 'btn primary',
+            onClick: async () => {
+              state.quizAnswers.push({
+                entryId: q.entryId,
+                questionType: q.questionType,
+                promptText: q.promptText,
+                submittedAnswer: 'handwriting',
+                strokes: canvas.getCanonicalStrokes(),
+                targetCharacter: q.targetCharacter,
+              });
+              state.quizIndex += 1;
+              if (state.quizIndex >= questions.length) {
+                await submitCheckpointQuiz(lesson);
+              } else {
+                renderPlayer();
+              }
+            },
+          }, ['Submit Character']),
+        ]));
+      } else {
+        const optGrid = el('div', { className: 'quiz-options' }, (q.options || []).map((opt) => el('button', {
+          className: 'btn quiz-opt',
+          onClick: async () => {
+            state.quizAnswers.push({
+              entryId: q.entryId,
+              questionType: q.questionType,
+              promptText: q.promptText,
+              submittedAnswer: opt,
+              strokes: null,
+              targetCharacter: null,
+            });
+            state.quizIndex += 1;
+            if (state.quizIndex >= questions.length) {
+              await submitCheckpointQuiz(lesson);
+            } else {
+              renderPlayer();
+            }
+          },
+        }, [opt])));
+        stage.appendChild(optGrid);
+      }
+
+      container.appendChild(stage);
+      return container;
+    }
+
+    const introCard = el('div', { className: 'card' }, [
+      el('h3', { className: 'lesson-section-heading' }, ['Lesson Checkpoint Quiz']),
+      el('p', {}, [
+        `Test your mastery of all ${(lesson.entries || []).length} words in "${lesson.title}" with a 10-question mixed checkpoint (meaning, cloze, tones, and strict handwriting). Score 80% or higher to complete the lesson.`,
+      ]),
+      prog.attemptsCount > 0 ? el('p', { className: 'muted' }, [
+        `Previous attempts: ${prog.attemptsCount} · Best score: ${Math.round(prog.bestQuizScore * 100)}%`,
+      ]) : null,
+      el('div', { className: 'toolbar-actions lesson-quiz-actions' }, [
+        el('button', {
+          className: 'btn primary',
+          onClick: () => startCheckpointQuiz(lesson),
+        }, [prog.attemptsCount > 0 ? 'Retake Checkpoint Quiz' : 'Start Checkpoint Quiz']),
+      ]),
+    ]);
+    container.appendChild(introCard);
+
+    container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
+      el('button', { className: 'btn secondary', onClick: () => goToStep(3) }, ['← Writing Drill']),
+      el('button', { className: 'btn secondary', onClick: backToDirectory }, ['← All Lessons']),
+    ]));
+
+    return container;
+  }
+
+  return {
+    init: () => loadDirectory().catch((err) => {
+      const root = getRoot();
+      if (root) {
+        clearNode(root);
+        root.appendChild(el('p', { className: 'muted' }, [err.message]));
+      }
+    }),
+    onTabActivated: () => {
+      if (!state.loadedOnce) {
+        loadDirectory();
+      } else if (!state.activeLesson) {
+        loadDirectory();
+      }
+    },
+    openLesson,
+  };
+}

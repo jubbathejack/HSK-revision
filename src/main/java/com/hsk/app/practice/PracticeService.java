@@ -94,6 +94,51 @@ public class PracticeService {
     }
 
     /**
+     * Starts a lesson-scoped checkpoint quiz drawing questions exclusively from the lesson's
+     * vocabulary entries while sourcing level-appropriate distractors.
+     *
+     * @param lessonId owning lesson ID
+     * @param hskLevel HSK level of the lesson
+     * @param entryIds lesson vocabulary entry IDs
+     * @param count requested question count (clamped to {@code 1..15})
+     * @return created lesson checkpoint session and questions
+     */
+    @Transactional
+    public QuizSessionDto startLessonQuiz(long lessonId, int hskLevel, List<Long> entryIds, int count) {
+        int boundedCount = Math.clamp(count, 1, 15);
+        List<QuizCandidate> candidates = new ArrayList<>(repository.findCandidatesByIds(entryIds));
+        Collections.shuffle(candidates, ThreadLocalRandom.current());
+
+        List<QuizQuestionDto> questions = new ArrayList<>(boundedCount);
+        int idx = 0;
+        for (QuizCandidate candidate : candidates) {
+            if (questions.size() >= boundedCount) {
+                break;
+            }
+            String qType = MIXED_TYPES.get(idx % MIXED_TYPES.size());
+            QuizQuestionDto q = buildQuestion(candidate, qType, hskLevel);
+            if (q != null) {
+                questions.add(q);
+                idx++;
+            }
+        }
+
+        long sessionId = repository.createSession(hskLevel, "lesson_checkpoint", questions.size(), lessonId);
+        return new QuizSessionDto(sessionId, hskLevel, "lesson_checkpoint", questions);
+    }
+
+    /**
+     * Checks whether a quiz session ID belongs to the specified lesson.
+     *
+     * @param sessionId quiz session ID
+     * @param lessonId lesson ID
+     * @return {@code true} if the session is owned by the lesson
+     */
+    public boolean isLessonQuizSession(long sessionId, long lessonId) {
+        return repository.sessionBelongsToLesson(sessionId, lessonId);
+    }
+
+    /**
      * Grades all submitted answers for a quiz session and persists the completed session.
      *
      * @param request batch answer submission

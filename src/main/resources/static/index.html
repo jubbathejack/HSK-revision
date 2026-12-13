@@ -22,7 +22,8 @@
         </div>
       </div>
       <nav class="desktop-nav" aria-label="Main navigation">
-        <button class="nav-btn active" data-tab="flashcards">Flashcards</button>
+        <button class="nav-btn active" data-tab="lessons">Lessons</button>
+        <button class="nav-btn" data-tab="flashcards">Flashcards</button>
         <button class="nav-btn" data-tab="handwriting">Handwriting</button>
         <button class="nav-btn" data-tab="dictionary">Dictionary</button>
         <button class="nav-btn" data-tab="phrases">Phrases</button>
@@ -32,8 +33,13 @@
     </header>
 
     <main class="main-content">
+      <!-- LESSONS TAB -->
+      <section id="tab-lessons" class="tab-panel active">
+        <div id="lessons-root"></div>
+      </section>
+
       <!-- FLASHCARDS TAB -->
-      <section id="tab-flashcards" class="tab-panel active">
+      <section id="tab-flashcards" class="tab-panel">
         <div class="toolbar card">
           <div class="toolbar-group">
             <label for="srs-level">Level</label>
@@ -201,7 +207,8 @@
 
     <!-- MOBILE BOTTOM TAB BAR (iPhone / iPad portrait) -->
     <nav class="mobile-nav" aria-label="Mobile navigation">
-      <button class="nav-btn active" data-tab="flashcards">Cards</button>
+      <button class="nav-btn active" data-tab="lessons">Learn</button>
+      <button class="nav-btn" data-tab="flashcards">Cards</button>
       <button class="nav-btn" data-tab="handwriting">Write</button>
       <button class="nav-btn" data-tab="dictionary">Dict</button>
       <button class="nav-btn" data-tab="phrases">Phrases</button>

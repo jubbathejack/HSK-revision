@@ -1,5 +1,6 @@
 import { apiRequest } from './api.js';
 import { HanziCanvas } from './canvas.js';
+import { createLessonsController } from './lessons.js';
 
 /**
  * Safe DOM element builder avoiding raw innerHTML injection.
@@ -80,7 +81,15 @@ function switchTab(tabName) {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
   });
 
-  if (tabName === 'handwriting' && !hwState.loadedOnce) {
+  if (tabName === 'lessons') {
+    lessonsController.onTabActivated();
+  } else if (tabName === 'flashcards' && !srsState.loadedOnce) {
+    loadFlashcardSession().catch((err) => {
+      const stage = document.getElementById('srs-stage');
+      clearNode(stage);
+      stage.appendChild(el('p', { className: 'muted' }, [err.message]));
+    });
+  } else if (tabName === 'handwriting' && !hwState.loadedOnce) {
     loadHandwritingCharacters();
   } else if (tabName === 'dictionary' && !dictState.loadedOnce) {
     searchDictionary(0);
@@ -437,6 +446,7 @@ document.getElementById('hw-submit-btn').addEventListener('click', evaluateFullH
 // =========================================================================
 
 const srsState = {
+  loadedOnce: false,
   queue: [],
   index: 0,
   revealed: false,
@@ -447,6 +457,7 @@ const srsState = {
 };
 
 async function loadFlashcardSession() {
+  srsState.loadedOnce = true;
   const level = document.getElementById('srs-level').value;
   const cardType = document.getElementById('srs-type').value;
   const session = await apiRequest(
@@ -887,8 +898,36 @@ async function loadProgress() {
       statBox('Strict Order Match', `${Math.round(summary.handwritingOrderMatchRate * 100)}%`),
       statBox('Quizzes Done', summary.completedQuizzes),
       statBox('Quiz Avg', `${Math.round(summary.averageQuizScore * 100)}%`),
+      statBox('Lessons Done', `${summary.completedLessons} / ${summary.totalLessons}`),
     ]),
   ]));
+
+  const lessonsCard = el('div', { className: 'card' }, [
+    el('div', { className: 'entry-top' }, [
+      el('h2', { className: 'lesson-section-heading' }, ['Lesson Curriculum Progress']),
+      el('button', {
+        className: 'btn secondary small',
+        onClick: () => switchTab('lessons'),
+      }, ['Open Lessons']),
+    ]),
+  ]);
+  for (const lvl of (summary.lessonProgressByLevel || [])) {
+    const bar = el('progress', {
+      className: 'curriculum-progress',
+      value: String(lvl.completedLessons),
+      max: String(Math.max(1, lvl.totalLessons)),
+    });
+    lessonsCard.appendChild(el('div', { className: 'progress-level-block' }, [
+      el('div', { className: 'entry-top' }, [
+        el('strong', {}, [`HSK Level ${lvl.hskLevel}`]),
+        el('span', { className: 'muted' }, [
+          `${lvl.completedLessons} completed · ${lvl.inProgressLessons} in progress (of ${lvl.totalLessons} lessons)`,
+        ]),
+      ]),
+      bar,
+    ]));
+  }
+  root.appendChild(lessonsCard);
 
   const masteryCard = el('div', { className: 'card' }, [
     el('h2', { style: 'margin-top: 0;' }, ['HSK 3.0 Level Mastery']),
@@ -955,7 +994,7 @@ async function loadProgress() {
       });
       await loadProgress();
       openModal('Backup Restored', el('p', {}, [
-        `Restored ${res.importedCards} SRS card(s) and ${res.importedHandwritingAttempts} handwriting attempt(s).`,
+        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), and ${res.importedLessons} lesson progress record(s).`,
       ]));
     } catch (err) {
       openModal('Import Failed', el('p', { className: 'muted' }, [err.message]));
@@ -994,8 +1033,16 @@ function statBox(label, value) {
   ]);
 }
 
-// Initial boot: load Flashcards session
-loadFlashcardSession().catch((err) => {
-  const stage = document.getElementById('srs-stage');
-  stage.appendChild(el('p', { className: 'muted' }, [err.message]));
+const lessonsController = createLessonsController({
+  el,
+  clearNode,
+  hskBadge,
+  renderPhraseElement,
+  openEntryDetailModal,
+  showWordLookupModal,
+  openModal,
+  enrollEntry,
 });
+
+// Initial boot: load Lessons curriculum directory
+lessonsController.init();

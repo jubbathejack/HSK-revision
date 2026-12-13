@@ -5,6 +5,7 @@ import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
 
@@ -63,6 +64,21 @@ public final class ProgressModels {
     }
 
     /**
+     * Lesson completion breakdown for a single HSK 3.0 level.
+     *
+     * @param hskLevel HSK level number (1–9)
+     * @param totalLessons total lessons available in this level
+     * @param completedLessons lessons marked completed in this level
+     * @param inProgressLessons lessons currently in progress in this level
+     */
+    public record LessonLevelProgressDto(
+            int hskLevel,
+            long totalLessons,
+            long completedLessons,
+            long inProgressLessons) {
+    }
+
+    /**
      * Complete learner progress overview rendered by the Progress Dashboard.
      *
      * @param levelMastery per-level mastery breakdowns
@@ -78,6 +94,10 @@ public final class ProgressModels {
      * @param completedQuizzes completed practice quiz sessions
      * @param averageQuizScore average quiz score ({@code 0.0..1.0})
      * @param weakItems top weak items needing focused review
+     * @param totalLessons total available lessons across HSK levels
+     * @param completedLessons total completed lessons
+     * @param inProgressLessons total lessons currently in progress
+     * @param lessonProgressByLevel per-level lesson completion breakdowns
      */
     public record ProgressSummaryResponse(
             List<LevelMasteryDto> levelMastery,
@@ -92,7 +112,11 @@ public final class ProgressModels {
             long practicedCharactersCount,
             long completedQuizzes,
             double averageQuizScore,
-            List<WeakItemDto> weakItems) {
+            List<WeakItemDto> weakItems,
+            long totalLessons,
+            long completedLessons,
+            long inProgressLessons,
+            List<LessonLevelProgressDto> lessonProgressByLevel) {
     }
 
     /**
@@ -146,18 +170,49 @@ public final class ProgressModels {
     }
 
     /**
-     * Complete portable JSON backup of learner progress across SRS and handwriting.
+     * Portable lesson progress record for JSON progress backups.
+     *
+     * @param slug stable portable lesson identifier
+     * @param status lesson completion status ({@code not_started}, {@code in_progress}, or {@code completed})
+     * @param currentStep zero-based stepper index ({@code 0..4})
+     * @param vocabReviewed whether vocabulary step has been reviewed
+     * @param grammarReviewed whether grammar step has been reviewed
+     * @param handwritingPassedChars list of passed handwriting characters
+     * @param bestQuizScore best checkpoint score in {@code [0.0, 1.0]}
+     * @param attemptsCount total checkpoint quiz attempts
+     * @param startedAt ISO-8601 start timestamp, or {@code null}
+     * @param completedAt ISO-8601 completion timestamp, or {@code null}
+     * @param updatedAt ISO-8601 last updated timestamp
+     */
+    public record BackupLessonProgress(
+            @NotBlank @Size(max = 80) String slug,
+            @NotBlank @Pattern(regexp = "not_started|in_progress|completed") String status,
+            @Min(0) @Max(4) int currentStep,
+            boolean vocabReviewed,
+            boolean grammarReviewed,
+            @NotNull @Size(max = 200) List<@NotBlank @Size(max = 4) String> handwritingPassedChars,
+            double bestQuizScore,
+            @Min(0) int attemptsCount,
+            @Size(max = 64) String startedAt,
+            @Size(max = 64) String completedAt,
+            @NotBlank @Size(max = 64) String updatedAt) {
+    }
+
+    /**
+     * Complete portable JSON backup of learner progress across SRS, handwriting, and lessons.
      *
      * @param schemaVersion backup format version ({@code 1})
      * @param exportedAt ISO-8601 export timestamp
      * @param srsCards saved SRS card schedules
      * @param handwritingAttempts saved handwriting attempts
+     * @param lessonProgress optional saved lesson progress records (nullable for v1 compatibility)
      */
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
             @NotBlank @Size(max = 64) String exportedAt,
             @NotNull @Size(max = 20000) List<@Valid BackupSrsCard> srsCards,
-            @NotNull @Size(max = 50000) List<@Valid BackupHandwritingAttempt> handwritingAttempts) {
+            @NotNull @Size(max = 50000) List<@Valid BackupHandwritingAttempt> handwritingAttempts,
+            @Size(max = 500) List<@Valid BackupLessonProgress> lessonProgress) {
     }
 
     /**
@@ -165,7 +220,11 @@ public final class ProgressModels {
      *
      * @param importedCards number of SRS cards restored
      * @param importedHandwritingAttempts number of handwriting attempts restored
+     * @param importedLessons number of lesson progress records restored
      */
-    public record ProgressImportResult(int importedCards, int importedHandwritingAttempts) {
+    public record ProgressImportResult(
+            int importedCards,
+            int importedHandwritingAttempts,
+            int importedLessons) {
     }
 }
