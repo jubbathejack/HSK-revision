@@ -20,10 +20,24 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 mvn clean verify
 ```
 
-### Docker Deployment (Behind NGINX HTTPS Proxy)
+### Docker Deployment (Behind Your NGINX HTTPS Proxy)
 
 ```bash
 docker compose up -d --build
 ```
 
 See [compose.yaml](file:///project/compose.yaml) and [nginx.conf.example](file:///project/nginx.conf.example) for wiring the container (`hsk-revision:8080`) behind your NGINX HTTPS proxy (with optional HTTP Basic Auth).
+
+### Testing With a Self-Signed NGINX HTTPS Proxy
+
+Use [compose.test-nginx.yaml](file:///project/compose.test-nginx.yaml) and [nginx.test.conf](file:///project/nginx.test.conf) to spin up both `hsk-app` and a local test NGINX proxy on `https://localhost:8443` (with automatic self-signed TLS cert generation):
+
+```bash
+docker compose -f compose.test-nginx.yaml up -d --build
+```
+
+To also test HTTP Basic Auth in NGINX (defaults to `hsk` / `hsktest`):
+
+```bash
+ENABLE_BASIC_AUTH=true docker compose -f compose.test-nginx.yaml up -d --force-recreate nginx-proxy
+```
