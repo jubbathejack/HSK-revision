@@ -2,6 +2,7 @@ package com.hsk.app.progress;
 
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
+import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
@@ -141,7 +142,8 @@ public class ProgressRepository {
                 "SELECT DISTINCT substr(reviewed_at, 1, 10) AS d FROM review_logs "
                         + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM handwriting_attempts "
                         + "UNION SELECT DISTINCT substr(answered_at, 1, 10) AS d FROM quiz_answers "
-                        + "UNION SELECT DISTINCT substr(updated_at, 1, 10) AS d FROM lesson_progress",
+                        + "UNION SELECT DISTINCT substr(updated_at, 1, 10) AS d FROM lesson_progress "
+                        + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM speech_attempts",
                 rs -> {
                     String day = rs.getString("d");
                     if (day != null && day.length() == 10) {
@@ -195,8 +197,27 @@ public class ProgressRepository {
     }
 
     /**
+     * Loads aggregate offline speech evaluation statistics.
+     *
+     * @return internal speech metrics snapshot
+     */
+    public SpeechStats loadSpeechStats() {
+        return jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) AS attempts, "
+                        + "COALESCE(AVG(CASE WHEN passed = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS pass_rate, "
+                        + "COALESCE(AVG(overall_score), 0.0) AS avg_overall, "
+                        + "COALESCE(AVG(tone_score), 0.0) AS avg_tone "
+                        + "FROM speech_attempts",
+                (rs, rowNum) -> new SpeechStats(
+                        rs.getLong("attempts"),
+                        roundThreeDecimals(rs.getDouble("pass_rate")),
+                        roundThreeDecimals(rs.getDouble("avg_overall")),
+                        roundThreeDecimals(rs.getDouble("avg_tone"))));
+    }
+
+    /**
      * Finds up to {@code limit} weak vocabulary entries ranked by SRS lapses, quiz misses,
-     * and failed handwriting attempts on constituent characters.
+     * failed handwriting attempts, and failed speech attempts.
      *
      * @param limit max items to return
      * @return list of weak items
@@ -207,13 +228,14 @@ public class ProgressRepository {
                         + "COALESCE(SUM(c.lapses), 0) AS lapse_sum, "
                         + "(SELECT COUNT(*) FROM quiz_answers qa WHERE qa.entry_id = e.id AND qa.is_correct = 0) AS quiz_misses, "
                         + "(SELECT COUNT(*) FROM handwriting_attempts ha WHERE ha.passed = 0 "
-                        + "  AND instr(e.simplified, ha.char_utf8) > 0) AS hw_fails "
+                        + "  AND instr(e.simplified, ha.char_utf8) > 0) AS hw_fails, "
+                        + "(SELECT COUNT(*) FROM speech_attempts sa WHERE sa.entry_id = e.id AND sa.passed = 0) AS speech_fails "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
                         + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
                         + "GROUP BY e.id "
-                        + "HAVING lapse_sum > 0 OR quiz_misses > 0 OR hw_fails > 0 "
-                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails) DESC, e.hsk_level ASC LIMIT ?",
+                        + "HAVING lapse_sum > 0 OR quiz_misses > 0 OR hw_fails > 0 OR speech_fails > 0 "
+                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails + speech_fails * 2) DESC, e.hsk_level ASC LIMIT ?",
                 (rs, rowNum) -> new WeakItemDto(
                         rs.getLong("id"),
                         rs.getString("simplified"),
@@ -222,7 +244,8 @@ public class ProgressRepository {
                         rs.getString("definition"),
                         rs.getLong("lapse_sum"),
                         rs.getLong("quiz_misses"),
-                        rs.getLong("hw_fails")),
+                        rs.getLong("hw_fails"),
+                        rs.getLong("speech_fails")),
                 limit);
     }
 
@@ -429,6 +452,102 @@ public class ProgressRepository {
     }
 
     /**
+     * Exports all saved speech evaluation attempts with portable natural keys for entries and phrases.
+     *
+     * @return list of portable speech attempt backup records
+     */
+    public List<BackupSpeechAttempt> exportSpeechAttempts() {
+        return jdbcTemplate.query(
+                "SELECT sa.target_type, e.simplified, e.hsk_level, p.chinese_text AS phrase_text, "
+                        + "sa.expected_text, sa.expected_pinyin, sa.recognized_text, sa.recognized_pinyin, "
+                        + "sa.overall_score, sa.segmental_score, sa.tone_score, sa.passed, "
+                        + "sa.syllable_details_json, sa.attempted_at "
+                        + "FROM speech_attempts sa "
+                        + "LEFT JOIN hsk_entries e ON e.id = sa.entry_id "
+                        + "LEFT JOIN example_phrases p ON p.id = sa.phrase_id "
+                        + "ORDER BY sa.id ASC",
+                (rs, rowNum) -> {
+                    int rawLevel = rs.getInt("hsk_level");
+                    Integer hskLevel = rs.wasNull() ? null : rawLevel;
+                    return new BackupSpeechAttempt(
+                            rs.getString("target_type"),
+                            rs.getString("simplified"),
+                            hskLevel,
+                            rs.getString("phrase_text"),
+                            rs.getString("expected_text"),
+                            rs.getString("expected_pinyin"),
+                            rs.getString("recognized_text"),
+                            rs.getString("recognized_pinyin"),
+                            rs.getDouble("overall_score"),
+                            rs.getDouble("segmental_score"),
+                            rs.getDouble("tone_score"),
+                            rs.getInt("passed") == 1,
+                            rs.getString("syllable_details_json"),
+                            rs.getString("attempted_at"));
+                });
+    }
+
+    /**
+     * Idempotently inserts a restored speech evaluation attempt if no matching record exists for
+     * the same target type, expected text, and timestamp.
+     *
+     * @param attempt backup speech attempt record
+     * @return number of inserted rows ({@code 0} if already present)
+     */
+    public int insertBackupSpeechAttempt(BackupSpeechAttempt attempt) {
+        Long existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM speech_attempts "
+                        + "WHERE target_type = ? AND expected_text = ? AND attempted_at = ?",
+                Long.class,
+                attempt.targetType(),
+                attempt.expectedText(),
+                attempt.attemptedAt());
+        if (existing != null && existing > 0) {
+            return 0;
+        }
+        Long entryId = null;
+        if (attempt.simplified() != null && !attempt.simplified().isBlank() && attempt.hskLevel() != null) {
+            List<Long> ids = jdbcTemplate.queryForList(
+                    "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                    Long.class,
+                    attempt.simplified(),
+                    attempt.hskLevel());
+            if (!ids.isEmpty()) {
+                entryId = ids.get(0);
+            }
+        }
+        Long phraseId = null;
+        if (attempt.phraseText() != null && !attempt.phraseText().isBlank()) {
+            List<Long> ids = jdbcTemplate.queryForList(
+                    "SELECT id FROM example_phrases WHERE chinese_text = ? ORDER BY id ASC LIMIT 1",
+                    Long.class,
+                    attempt.phraseText());
+            if (!ids.isEmpty()) {
+                phraseId = ids.get(0);
+            }
+        }
+        return jdbcTemplate.update(
+                "INSERT INTO speech_attempts "
+                        + "(target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
+                        + "recognized_text, recognized_pinyin, overall_score, segmental_score, tone_score, "
+                        + "passed, syllable_details_json, attempted_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                attempt.targetType(),
+                entryId,
+                phraseId,
+                attempt.expectedText(),
+                attempt.expectedPinyin(),
+                attempt.recognizedText(),
+                attempt.recognizedPinyin(),
+                Math.clamp(attempt.overallScore(), 0.0, 1.0),
+                Math.clamp(attempt.segmentalScore(), 0.0, 1.0),
+                Math.clamp(attempt.toneScore(), 0.0, 1.0),
+                attempt.passed() ? 1 : 0,
+                attempt.syllableDetailsJson(),
+                attempt.attemptedAt());
+    }
+
+    /**
      * Rounds a floating-point metric to three decimal places.
      *
      * @param value raw ratio
@@ -456,5 +575,16 @@ public class ProgressRepository {
      * @param avgScore average quiz score in {@code [0, 1]}
      */
     public record QuizStats(long completed, double avgScore) {
+    }
+
+    /**
+     * Internal speech evaluation statistics projection.
+     *
+     * @param attempts total speech attempt count
+     * @param passRate pass rate in {@code [0, 1]}
+     * @param avgOverallScore average overall pronunciation score in {@code [0, 1]}
+     * @param avgToneScore average tone accuracy score in {@code [0, 1]}
+     */
+    public record SpeechStats(long attempts, double passRate, double avgOverallScore, double avgToneScore) {
     }
 }

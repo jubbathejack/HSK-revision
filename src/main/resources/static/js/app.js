@@ -1,6 +1,76 @@
 import { apiRequest } from './api.js';
+import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
 import { createLessonsController } from './lessons.js';
+import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
+
+const activeSpeechWidgets = {
+  modal: new Set(),
+  main: new Set(),
+  lessons: new Set(),
+};
+
+function registerSpeechWidget(scope, widget) {
+  const bucket = activeSpeechWidgets[scope] || activeSpeechWidgets.main;
+  bucket.add(widget);
+  return widget;
+}
+
+function disposeSpeechWidgets(scope = null) {
+  const keys = scope ? [scope] : Object.keys(activeSpeechWidgets);
+  for (const key of keys) {
+    const bucket = activeSpeechWidgets[key];
+    if (!bucket) continue;
+    for (const widget of bucket) {
+      try {
+        widget.dispose();
+      } catch {
+        // Ignore cleanup errors on detached nodes.
+      }
+    }
+    bucket.clear();
+  }
+}
+
+function createSpeakToggle(speechOpts, { scope = 'main', compact = false, label = 'Speak' } = {}) {
+  const button = el('button', {
+    type: 'button',
+    className: `btn-speak-toggle hidden${compact ? ' btn-speak-compact' : ''}`,
+    'aria-expanded': 'false',
+    'aria-label': `Practice speaking ${speechOpts.expectedText}`,
+  }, [`● ${label}`]);
+  const slot = el('div', { className: 'speech-toggle-slot hidden' });
+  let mountedWidget = null;
+
+  button.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    const open = slot.classList.contains('hidden');
+    if (open) {
+      if (!mountedWidget) {
+        mountedWidget = createSpeechPracticeWidget(el, speechOpts);
+        registerSpeechWidget(scope, mountedWidget);
+        slot.appendChild(mountedWidget.element);
+      }
+      slot.classList.remove('hidden');
+      button.classList.add('active');
+      button.setAttribute('aria-expanded', 'true');
+    } else {
+      slot.classList.add('hidden');
+      button.classList.remove('active');
+      button.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  getSpeechCapabilities()
+    .then((caps) => {
+      if (caps && caps.enabled && caps.modelLoaded) {
+        button.classList.remove('hidden');
+      }
+    })
+    .catch(() => {});
+
+  return { button, slot };
+}
 
 /**
  * Safe DOM element builder avoiding raw innerHTML injection.
@@ -60,6 +130,7 @@ const modalTitle = document.getElementById('modal-title');
 const modalBody = document.getElementById('modal-body');
 
 function openModal(title, contentNode) {
+  disposeSpeechWidgets('modal');
   modalTitle.textContent = title;
   clearNode(modalBody);
   modalBody.appendChild(contentNode);
@@ -67,6 +138,8 @@ function openModal(title, contentNode) {
 }
 
 function closeModal() {
+  disposeSpeechWidgets('modal');
+  audioPlayer.stop();
   modal.classList.add('hidden');
 }
 
@@ -74,6 +147,9 @@ document.getElementById('modal-close-btn').addEventListener('click', closeModal)
 document.getElementById('modal-backdrop').addEventListener('click', closeModal);
 
 function switchTab(tabName) {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
+  lessonsController.stopAnimations();
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
@@ -120,9 +196,12 @@ async function showWordLookupModal(word) {
             el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
             hskBadge(entry.hskLevel),
           ]),
-          ...entry.readings.map((r) => el('p', {}, [
+          ...entry.readings.map((r) => el('p', { className: 'reading-audio-row' }, [
             el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
             ` — ${r.fullDefinition}`,
+            createAudioControls(el, r.audioClipKey, {
+              label: `Play ${entry.simplified} (${r.pinyinTone})`,
+            }),
           ])),
           el('div', { className: 'toolbar-actions' }, [
             el('button', {
@@ -190,10 +269,13 @@ async function openEntryDetailModal(entryId) {
         el('span', { className: 'hanzi-hero', lang: 'zh-Hans' }, [detail.simplified]),
         hskBadge(detail.hskLevel),
       ]),
-      ...detail.readings.map((r) => el('p', {}, [
+      ...detail.readings.map((r) => el('p', { className: 'reading-audio-row' }, [
         r.primary ? '' : 'also: ',
         el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
         ` — ${r.fullDefinition}`,
+        createAudioControls(el, r.audioClipKey, {
+          label: `Play ${detail.simplified} (${r.pinyinTone})`,
+        }),
       ])),
       el('div', { className: 'toolbar-actions' }, [
         el('button', {
@@ -203,9 +285,56 @@ async function openEntryDetailModal(entryId) {
             await enrollEntry(detail.id, 'recall');
           },
         }, [detail.enrolledInSrs ? 'Enrolled in Flashcards ✓' : '+ Add to Flashcards']),
+        el('button', {
+          className: 'btn secondary small',
+          onClick: async (ev) => {
+            await enrollEntry(detail.id, 'speaking');
+            ev.currentTarget.textContent = 'Speaking Card Enrolled ✓';
+          },
+        }, ['+ Speaking Card']),
       ]),
     ]);
+
+    const speechHost = el('div', { className: 'modal-speech-box hidden' });
+    headerCard.appendChild(speechHost);
     container.appendChild(headerCard);
+
+    if (detail.readings?.length) {
+      getSpeechCapabilities()
+        .then((caps) => {
+          if (!caps || !caps.enabled || !caps.modelLoaded) {
+            return;
+          }
+          speechHost.classList.remove('hidden');
+          const mountReadingWidget = (reading) => {
+            disposeSpeechWidgets('modal');
+            clearNode(speechHost);
+            speechHost.appendChild(el('strong', {}, ['Pronunciation Practice']));
+            if (detail.readings.length > 1) {
+              const picker = el('div', { className: 'reading-picker-row' });
+              for (const r of detail.readings) {
+                picker.appendChild(el('button', {
+                  type: 'button',
+                  className: `reading-pill-btn${r.id === reading.id ? ' active' : ''}`,
+                  onClick: () => mountReadingWidget(r),
+                }, [`${r.pinyinTone}`]));
+              }
+              speechHost.appendChild(picker);
+            }
+            const widget = createSpeechPracticeWidget(el, {
+              targetType: 'entry',
+              entryId: detail.id,
+              expectedText: detail.simplified,
+              expectedPinyin: reading.pinyinNumbered || reading.pinyinTone,
+            });
+            registerSpeechWidget('modal', widget);
+            speechHost.appendChild(widget.element);
+          };
+          const initialReading = detail.readings.find((r) => r.primary) || detail.readings[0];
+          mountReadingWidget(initialReading);
+        })
+        .catch(() => {});
+    }
 
     if (detail.characters?.length) {
       container.appendChild(el('div', { className: 'card' }, [
@@ -235,7 +364,7 @@ async function openEntryDetailModal(entryId) {
   }
 }
 
-function renderPhraseElement(phrase) {
+function renderPhraseElement(phrase, opts = {}) {
   const tokenButtons = el('div', { className: 'token-row' }, (phrase.tokens || []).map((tok) => {
     const isPunc = /^[，。！？；：、“”‘’（）\s,.!?;:'"()]+$/.test(tok);
     if (isPunc) {
@@ -248,13 +377,27 @@ function renderPhraseElement(phrase) {
     }, [tok]);
   }));
 
+  const speakToggle = createSpeakToggle({
+    targetType: 'phrase',
+    phraseId: phrase.id ?? null,
+    expectedText: phrase.chineseText,
+    expectedPinyin: phrase.pinyinTone,
+  }, { scope: opts.scope || 'main', compact: true, label: 'Speak' });
+
   return el('div', { className: 'card' }, [
     el('div', { className: 'entry-top' }, [
       tokenButtons,
-      hskBadge(phrase.hskLevel),
+      el('div', { className: 'phrase-meta-actions' }, [
+        createAudioControls(el, phrase.audioClipKey, {
+          label: `Play phrase ${phrase.chineseText}`,
+        }),
+        speakToggle.button,
+        hskBadge(phrase.hskLevel),
+      ]),
     ]),
     el('div', { className: 'pinyin-text' }, [phrase.pinyinTone]),
     el('div', { className: 'muted' }, [phrase.englishTranslation]),
+    speakToggle.slot,
   ]);
 }
 
@@ -350,6 +493,16 @@ async function selectHandwritingChar(ch) {
     document.getElementById('hw-active-pinyin').textContent = (data.pinyin || []).join(', ');
     document.getElementById('hw-active-meta').textContent =
       `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · HSK ${data.firstHskLevel || 'Ext'}`;
+    const hwAudioSlot = document.getElementById('hw-active-audio');
+    if (hwAudioSlot) {
+      clearNode(hwAudioSlot);
+      const audioCtrl = createAudioControls(el, data.audioClipKey, {
+        label: `Play pronunciation for ${data.character}`,
+      });
+      if (audioCtrl) {
+        hwAudioSlot.appendChild(audioCtrl);
+      }
+    }
     document.getElementById('hw-char-input').value = data.character;
 
     hwState.canvas.setShowGuide(hwState.mode === 'guided');
@@ -455,9 +608,12 @@ const srsState = {
   hwCanvas: null,
   hwCharData: null,
   hwPassed: false,
+  suggestedRating: null,
 };
 
 async function loadFlashcardSession() {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
   srsState.loadedOnce = true;
   const level = document.getElementById('srs-level').value;
   const cardType = document.getElementById('srs-type').value;
@@ -478,6 +634,8 @@ async function loadFlashcardSession() {
 }
 
 async function renderCurrentFlashcard() {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
   const stage = document.getElementById('srs-stage');
   clearNode(stage);
 
@@ -494,6 +652,7 @@ async function renderCurrentFlashcard() {
   srsState.cardStartedAt = Date.now();
   srsState.hwPassed = false;
   srsState.hwCharData = null;
+  srsState.suggestedRating = null;
 
   const primaryReading = card.readings[0] || { pinyinTone: '', fullDefinition: '' };
   const wrapper = el('div', { className: 'card flashcard' }, [
@@ -505,6 +664,65 @@ async function renderCurrentFlashcard() {
 
   if (card.cardType === 'recognition') {
     wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
+    const frontAudio = createAudioControls(el, primaryReading.audioClipKey, {
+      label: `Play ${card.simplified}`,
+    });
+    if (frontAudio) {
+      wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [frontAudio]));
+    }
+  } else if (card.cardType === 'listening') {
+    wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, ['Listen and recall the word & meaning']));
+    const listenAudio = createAudioControls(el, primaryReading.audioClipKey, {
+      label: 'Play flashcard audio',
+    });
+    wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [
+      listenAudio || el('span', { className: 'muted' }, ['Audio unavailable for this entry']),
+    ]));
+  } else if (card.cardType === 'speaking') {
+    wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
+    wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [primaryReading.pinyinTone]));
+    wrapper.appendChild(el('div', { className: 'muted' }, [primaryReading.fullDefinition]));
+    const refAudio = createAudioControls(el, primaryReading.audioClipKey, {
+      label: `Play ${card.simplified}`,
+    });
+    if (refAudio) {
+      wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [refAudio]));
+    }
+    const suggestionBanner = el('div', { className: 'feedback-banner speech-suggestion-banner hidden' });
+    const updateSuggestedHighlight = () => {
+      const buttons = wrapper.querySelectorAll('.rating-row button[data-rating]');
+      for (const b of buttons) {
+        b.classList.toggle('suggested-rating', Number(b.dataset.rating) === srsState.suggestedRating);
+      }
+    };
+    const widget = createSpeechPracticeWidget(el, {
+      targetType: 'entry',
+      entryId: card.entryId,
+      expectedText: card.simplified,
+      expectedPinyin: primaryReading.pinyinNumbered || primaryReading.pinyinTone,
+      onEvaluated: (res) => {
+        const pct = Math.round((res.overallScore || 0) * 100);
+        let recRating = 1;
+        let recLabel = 'Again';
+        if (res.passed && res.overallScore >= 0.90) {
+          recRating = 4;
+          recLabel = 'Easy';
+        } else if (res.passed) {
+          recRating = 3;
+          recLabel = 'Good';
+        } else if (res.overallScore >= 0.55) {
+          recRating = 2;
+          recLabel = 'Hard';
+        }
+        srsState.suggestedRating = recRating;
+        suggestionBanner.className = `feedback-banner speech-suggestion-banner ${res.passed ? 'ok' : 'bad'}`;
+        suggestionBanner.textContent = `Score ${pct}% — suggested SM-2 rating: ${recLabel}`;
+        updateSuggestedHighlight();
+      },
+    });
+    registerSpeechWidget('main', widget);
+    wrapper.appendChild(widget.element);
+    wrapper.appendChild(suggestionBanner);
   } else {
     wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, [primaryReading.fullDefinition]));
     wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [primaryReading.pinyinTone]));
@@ -555,7 +773,8 @@ async function renderCurrentFlashcard() {
     }
   }
 
-  if (!srsState.revealed) {
+  const showBack = srsState.revealed || card.cardType === 'speaking';
+  if (!showBack) {
     wrapper.appendChild(el('div', { style: 'margin-top: 18px;' }, [
       el('button', {
         className: 'btn primary',
@@ -567,33 +786,57 @@ async function renderCurrentFlashcard() {
     ]));
   } else {
     wrapper.appendChild(el('hr', { style: 'margin: 16px 0; border: 0; border-top: 1px solid var(--border);' }));
-    if (card.cardType !== 'recognition') {
+    if (card.cardType !== 'recognition' && card.cardType !== 'speaking') {
       wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
     }
     for (const r of card.readings) {
-      wrapper.appendChild(el('p', {}, [
+      wrapper.appendChild(el('p', { className: 'reading-audio-row' }, [
         el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
         ` — ${r.fullDefinition}`,
+        createAudioControls(el, r.audioClipKey, {
+          label: `Play ${card.simplified} (${r.pinyinTone})`,
+        }),
       ]));
     }
     if (card.phrases?.length) {
       const p = card.phrases[0];
       wrapper.appendChild(el('div', { className: 'stat-box', style: 'text-align: left; margin-top: 10px;' }, [
-        el('div', { className: 'token-row' }, (p.tokens || []).map((t) => el('button', {
-          className: 'word-token',
-          lang: 'zh-Hans',
-          onClick: () => showWordLookupModal(t),
-        }, [t]))),
+        el('div', { className: 'entry-top' }, [
+          el('div', { className: 'token-row' }, (p.tokens || []).map((t) => el('button', {
+            className: 'word-token',
+            lang: 'zh-Hans',
+            onClick: () => showWordLookupModal(t),
+          }, [t]))),
+          createAudioControls(el, p.audioClipKey, {
+            label: `Play phrase ${p.chineseText}`,
+          }),
+        ]),
         el('div', { className: 'pinyin-text' }, [p.pinyinTone]),
         el('div', { className: 'muted' }, [p.englishTranslation]),
       ]));
     }
 
     wrapper.appendChild(el('div', { className: 'rating-row' }, [
-      el('button', { className: 'btn again', onClick: () => submitCardReview(card.cardId, 1) }, ['Again']),
-      el('button', { className: 'btn hard', onClick: () => submitCardReview(card.cardId, 2) }, ['Hard']),
-      el('button', { className: 'btn good', onClick: () => submitCardReview(card.cardId, 3) }, ['Good']),
-      el('button', { className: 'btn primary', onClick: () => submitCardReview(card.cardId, 4) }, ['Easy']),
+      el('button', {
+        className: `btn again${srsState.suggestedRating === 1 ? ' suggested-rating' : ''}`,
+        'data-rating': '1',
+        onClick: () => submitCardReview(card.cardId, 1),
+      }, ['Again']),
+      el('button', {
+        className: `btn hard${srsState.suggestedRating === 2 ? ' suggested-rating' : ''}`,
+        'data-rating': '2',
+        onClick: () => submitCardReview(card.cardId, 2),
+      }, ['Hard']),
+      el('button', {
+        className: `btn good${srsState.suggestedRating === 3 ? ' suggested-rating' : ''}`,
+        'data-rating': '3',
+        onClick: () => submitCardReview(card.cardId, 3),
+      }, ['Good']),
+      el('button', {
+        className: `btn primary${srsState.suggestedRating === 4 ? ' suggested-rating' : ''}`,
+        'data-rating': '4',
+        onClick: () => submitCardReview(card.cardId, 4),
+      }, ['Easy']),
     ]));
   }
 
@@ -659,7 +902,14 @@ async function searchDictionary(offset = 0) {
     }, [
       el('div', { className: 'entry-top' }, [
         el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
-        hskBadge(entry.hskLevel),
+        el('div', { className: 'phrase-meta-actions' }, [
+          createAudioControls(el, primary.audioClipKey, {
+            showSlow: false,
+            compact: true,
+            label: `Play ${entry.simplified}`,
+          }),
+          hskBadge(entry.hskLevel),
+        ]),
       ]),
       el('div', { className: 'pinyin-text' }, [primary.pinyinTone]),
       el('div', { className: 'muted' }, [primary.fullDefinition]),
@@ -712,6 +962,7 @@ document.getElementById('dict-type').addEventListener('change', () => searchDict
 const phraseState = { loadedOnce: false, offset: 0, limit: 15 };
 
 async function searchPhrases(offset = 0) {
+  disposeSpeechWidgets('main');
   phraseState.loadedOnce = true;
   phraseState.offset = offset;
   const q = document.getElementById('phrase-query').value.trim();
@@ -778,6 +1029,8 @@ async function startQuiz() {
 }
 
 function renderQuizQuestion() {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
   const stage = document.getElementById('quiz-stage');
   clearNode(stage);
 
@@ -798,6 +1051,14 @@ function renderQuizQuestion() {
     el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
   ]));
   stage.appendChild(el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]));
+  if (q.audioClipKey) {
+    const qAudio = createAudioControls(el, q.audioClipKey, {
+      label: 'Play question audio',
+    });
+    if (qAudio) {
+      stage.appendChild(el('div', { className: 'audio-prompt-box' }, [qAudio]));
+    }
+  }
   if (q.hintText && q.questionType !== 'tone') {
     stage.appendChild(el('div', { className: 'muted' }, [q.hintText]));
   } else if (q.questionType === 'tone') {
@@ -826,11 +1087,72 @@ function renderQuizQuestion() {
             submittedAnswer: 'handwriting',
             strokes: canvas.getCanonicalStrokes(),
             targetCharacter: q.targetCharacter,
+            speechAttemptId: null,
           });
           quizState.currentIndex += 1;
           renderQuizQuestion();
         },
       }, ['Submit Character']),
+    ]));
+  } else if (q.questionType === 'speaking') {
+    let latestAttemptId = null;
+    const hintParts = (q.hintText || '').split(' — ');
+    const expectedPinyin = hintParts[0] || '';
+    const submitSpeechBtn = el('button', {
+      type: 'button',
+      className: 'btn primary',
+      disabled: true,
+      onClick: () => {
+        quizState.answers.push({
+          entryId: q.entryId,
+          questionType: q.questionType,
+          promptText: q.promptText,
+          submittedAnswer: 'speaking',
+          strokes: null,
+          targetCharacter: null,
+          speechAttemptId: latestAttemptId,
+        });
+        quizState.currentIndex += 1;
+        renderQuizQuestion();
+      },
+    }, ['Submit Pronunciation']);
+
+    const widget = createSpeechPracticeWidget(el, {
+      targetType: 'quiz',
+      entryId: q.entryId,
+      expectedText: q.promptText,
+      expectedPinyin,
+      onEvaluated: (res) => {
+        if (res && res.attemptId) {
+          latestAttemptId = res.attemptId;
+          submitSpeechBtn.disabled = false;
+        }
+      },
+    });
+    registerSpeechWidget('main', widget);
+
+    stage.appendChild(el('div', { className: 'speech-quiz-box' }, [
+      widget.element,
+      el('div', { className: 'hw-actions' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onClick: () => {
+            quizState.answers.push({
+              entryId: q.entryId,
+              questionType: q.questionType,
+              promptText: q.promptText,
+              submittedAnswer: 'skipped',
+              strokes: null,
+              targetCharacter: null,
+              speechAttemptId: null,
+            });
+            quizState.currentIndex += 1;
+            renderQuizQuestion();
+          },
+        }, ['Skip / Cannot Speak']),
+        submitSpeechBtn,
+      ]),
     ]));
   } else {
     const optGrid = el('div', { className: 'quiz-options' }, q.options.map((opt) => el('button', {
@@ -844,6 +1166,7 @@ function renderQuizQuestion() {
           submittedAnswer: opt,
           strokes: null,
           targetCharacter: null,
+          speechAttemptId: null,
         });
         quizState.currentIndex += 1;
         renderQuizQuestion();
@@ -854,6 +1177,8 @@ function renderQuizQuestion() {
 }
 
 async function submitQuizAnswers() {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
   const stage = document.getElementById('quiz-stage');
   clearNode(stage);
   stage.appendChild(el('p', { className: 'muted' }, ['Grading quiz...']));
@@ -902,6 +1227,9 @@ async function loadProgress() {
       statBox('Quizzes Done', summary.completedQuizzes),
       statBox('Quiz Avg', `${Math.round(summary.averageQuizScore * 100)}%`),
       statBox('Lessons Done', `${summary.completedLessons} / ${summary.totalLessons}`),
+      statBox('Speech Attempts', summary.speechAttempts ?? 0),
+      statBox('Speech Pass', `${Math.round((summary.speechPassRate || 0) * 100)}%`),
+      statBox('Speech Tone Avg', `${Math.round((summary.averageToneScore || 0) * 100)}%`),
     ]),
   ]));
 
@@ -978,7 +1306,7 @@ async function loadProgress() {
         el('div', { className: 'pinyin-text' }, [w.pinyinTone]),
         el('div', { className: 'muted' }, [w.definition]),
         el('div', { className: 'muted' }, [
-          `Lapses: ${w.lapses} · Quiz misses: ${w.quizMisses} · Stroke fails: ${w.handwritingFails}`,
+          `Lapses: ${w.lapses} · Quiz misses: ${w.quizMisses} · Stroke fails: ${w.handwritingFails} · Speech fails: ${w.speechFails ?? 0}`,
         ]),
       ]))),
     ]);
@@ -997,7 +1325,7 @@ async function loadProgress() {
       });
       await loadProgress();
       openModal('Backup Restored', el('p', {}, [
-        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), and ${res.importedLessons} lesson progress record(s).`,
+        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), ${res.importedLessons} lesson progress record(s), and ${res.importedSpeechAttempts ?? 0} speech attempt(s).`,
       ]));
     } catch (err) {
       openModal('Import Failed', el('p', { className: 'muted' }, [err.message]));
@@ -1045,6 +1373,10 @@ const lessonsController = createLessonsController({
   showWordLookupModal,
   openModal,
   enrollEntry,
+  audioPlayer,
+  createAudioControls,
+  createSpeakToggle,
+  disposeSpeechWidgets,
 });
 
 // Initial boot: load Lessons curriculum directory

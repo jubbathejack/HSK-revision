@@ -96,6 +96,12 @@ public class DictionaryService {
         return repository.findHskById(entryId).map(summary -> {
             List<CharacterSummary> chars = repository.findCharacterSummaries(summary.simplified());
             List<PhraseDto> phrases = repository.findPhrasesForEntry(entryId, 8);
+            String primaryClipKey = summary.readings().stream()
+                    .map(DictionaryModels.ReadingDto::audioClipKey)
+                    .filter(k -> k != null && !k.isBlank())
+                    .findFirst()
+                    .orElse(null);
+            String audioUrl = primaryClipKey != null ? "/api/audio/" + primaryClipKey : null;
             return new HskEntryDetail(
                     summary.id(),
                     summary.simplified(),
@@ -105,7 +111,7 @@ public class DictionaryService {
                     chars,
                     phrases,
                     summary.enrolledInSrs(),
-                    null);
+                    audioUrl);
         });
     }
 

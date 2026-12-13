@@ -1,0 +1,17 @@
+FROM python:3.12-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ffmpeg curl bzip2 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir sherpa-onnx soundfile numpy
+
+WORKDIR /models/tts
+RUN curl -fsSL -o matcha-icefall-zh-baker.tar.bz2 \
+      https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/matcha-icefall-zh-baker.tar.bz2 \
+    && tar -xjf matcha-icefall-zh-baker.tar.bz2 \
+    && rm -f matcha-icefall-zh-baker.tar.bz2 \
+    && curl -fsSL -o vocos-22khz-univ.onnx \
+      https://github.com/k2-fsa/sherpa-onnx/releases/download/vocoder-models/vocos-22khz-univ.onnx
+
+WORKDIR /workspace

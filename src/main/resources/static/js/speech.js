@@ -1,0 +1,516 @@
+import { apiRequest, apiUpload } from './api.js';
+
+const TARGET_SAMPLE_RATE = 16000;
+let cachedCapabilities = null;
+
+/**
+ * Fetches and caches backend offline speech recognition capabilities.
+ * @param {boolean} [forceRefresh]
+ * @returns {Promise<{enabled: boolean, modelLoaded: boolean, modelName: string, sampleRateHz: number, maxDurationSeconds: number, maxAudioBytes: number, passThreshold: number}>}
+ */
+export async function getSpeechCapabilities(forceRefresh = false) {
+  if (cachedCapabilities && !forceRefresh) {
+    return cachedCapabilities;
+  }
+  try {
+    cachedCapabilities = await apiRequest('/api/speech/capabilities');
+  } catch (_err) {
+    cachedCapabilities = {
+      enabled: false,
+      modelLoaded: false,
+      modelName: 'unavailable',
+      sampleRateHz: TARGET_SAMPLE_RATE,
+      maxDurationSeconds: 15,
+      maxAudioBytes: 1572864,
+      passThreshold: 0.75,
+    };
+  }
+  return cachedCapabilities;
+}
+
+/**
+ * Concatenates Float32 PCM chunks, linearly resamples to 16 kHz mono, and encodes a 44-byte RIFF/WAVE
+ * 16-bit signed little-endian PCM Blob.
+ * @param {Float32Array[]} chunks
+ * @param {number} sourceSampleRate
+ * @returns {Blob}
+ */
+export function encodeWav16kMono(chunks, sourceSampleRate) {
+  let totalLen = 0;
+  for (const chunk of chunks) {
+    totalLen += chunk.length;
+  }
+  const merged = new Float32Array(totalLen);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.length;
+  }
+
+  let resampled;
+  if (!sourceSampleRate || sourceSampleRate === TARGET_SAMPLE_RATE || totalLen === 0) {
+    resampled = merged;
+  } else {
+    const ratio = sourceSampleRate / TARGET_SAMPLE_RATE;
+    const outLen = Math.max(1, Math.round(totalLen / ratio));
+    resampled = new Float32Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const srcPos = i * ratio;
+      const idx0 = Math.floor(srcPos);
+      const idx1 = Math.min(totalLen - 1, idx0 + 1);
+      const frac = srcPos - idx0;
+      resampled[i] = merged[idx0] * (1 - frac) + merged[idx1] * frac;
+    }
+  }
+
+  const dataByteLen = resampled.length * 2;
+  const buffer = new ArrayBuffer(44 + dataByteLen);
+  const view = new DataView(buffer);
+
+  writeAscii(view, 0, 'RIFF');
+  view.setUint32(4, 36 + dataByteLen, true);
+  writeAscii(view, 8, 'WAVE');
+  writeAscii(view, 12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, TARGET_SAMPLE_RATE, true);
+  view.setUint32(28, TARGET_SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeAscii(view, 36, 'data');
+  view.setUint32(40, dataByteLen, true);
+
+  let pos = 44;
+  for (let i = 0; i < resampled.length; i++) {
+    const s = Math.max(-1, Math.min(1, resampled[i]));
+    view.setInt16(pos, s < 0 ? Math.round(s * 32768) : Math.round(s * 32767), true);
+    pos += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+function writeAscii(view, offset, text) {
+  for (let i = 0; i < text.length; i++) {
+    view.setUint8(offset + i, text.charCodeAt(i));
+  }
+}
+
+/**
+ * Browser microphone recorder capturing 16 kHz mono WAV via AudioWorklet (with ScriptProcessorNode
+ * fallback for older Safari/WebKit releases).
+ */
+export class SpeechRecorder {
+  constructor({ maxDurationSeconds = 15, onLevel = null, onAutoStop = null } = {}) {
+    this.maxDurationSeconds = maxDurationSeconds;
+    this.onLevel = onLevel;
+    this.onAutoStop = onAutoStop;
+    this.stream = null;
+    this.audioCtx = null;
+    this.sourceNode = null;
+    this.workletNode = null;
+    this.scriptNode = null;
+    this.muteGain = null;
+    this.chunks = [];
+    this.recording = false;
+    this.autoStopTimer = null;
+  }
+
+  async start() {
+    if (this.recording) return;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Microphone capture requires HTTPS and a supported browser.');
+    }
+
+    this.chunks = [];
+    this.stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    this.audioCtx = new AudioCtx();
+    if (this.audioCtx.state === 'suspended') {
+      await this.audioCtx.resume();
+    }
+
+    this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
+    this.muteGain = this.audioCtx.createGain();
+    this.muteGain.gain.value = 0;
+    this.muteGain.connect(this.audioCtx.destination);
+
+    const handleChunk = (samples) => {
+      if (!this.recording) return;
+      this.chunks.push(samples);
+      if (this.onLevel) {
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i++) {
+          sumSq += samples[i] * samples[i];
+        }
+        const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+        this.onLevel(Math.min(1, rms * 5));
+      }
+    };
+
+    if (this.audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+      await this.audioCtx.audioWorklet.addModule('/js/pcm-worklet.js');
+      this.workletNode = new AudioWorkletNode(this.audioCtx, 'hsk-pcm-processor');
+      this.workletNode.port.onmessage = (ev) => handleChunk(ev.data);
+      this.sourceNode.connect(this.workletNode);
+      this.workletNode.connect(this.muteGain);
+    } else {
+      this.scriptNode = this.audioCtx.createScriptProcessor(2048, 1, 1);
+      this.scriptNode.onaudioprocess = (ev) => {
+        const input = ev.inputBuffer.getChannelData(0);
+        handleChunk(new Float32Array(input));
+      };
+      this.sourceNode.connect(this.scriptNode);
+      this.scriptNode.connect(this.muteGain);
+    }
+
+    this.recording = true;
+    this.autoStopTimer = window.setTimeout(() => {
+      if (this.recording && this.onAutoStop) {
+        this.onAutoStop();
+      }
+    }, this.maxDurationSeconds * 1000);
+  }
+
+  async stop() {
+    if (!this.recording) {
+      return null;
+    }
+    this.recording = false;
+    const sampleRate = this.audioCtx ? this.audioCtx.sampleRate : TARGET_SAMPLE_RATE;
+    const captured = this.chunks.slice();
+    this.cleanupNodes();
+    return encodeWav16kMono(captured, sampleRate);
+  }
+
+  abort() {
+    this.recording = false;
+    this.chunks = [];
+    this.cleanupNodes();
+  }
+
+  cleanupNodes() {
+    if (this.autoStopTimer) {
+      clearTimeout(this.autoStopTimer);
+      this.autoStopTimer = null;
+    }
+    if (this.workletNode) {
+      this.workletNode.port.onmessage = null;
+      this.workletNode.disconnect();
+      this.workletNode = null;
+    }
+    if (this.scriptNode) {
+      this.scriptNode.onaudioprocess = null;
+      this.scriptNode.disconnect();
+      this.scriptNode = null;
+    }
+    if (this.sourceNode) {
+      this.sourceNode.disconnect();
+      this.sourceNode = null;
+    }
+    if (this.muteGain) {
+      this.muteGain.disconnect();
+      this.muteGain = null;
+    }
+    if (this.stream) {
+      for (const track of this.stream.getTracks()) {
+        track.stop();
+      }
+      this.stream = null;
+    }
+    if (this.audioCtx) {
+      this.audioCtx.close().catch(() => {});
+      this.audioCtx = null;
+    }
+    if (this.onLevel) {
+      this.onLevel(0);
+    }
+  }
+}
+
+/**
+ * Creates a reusable, CSP-safe speaking practice widget that records 16 kHz mono WAV audio,
+ * lets the learner replay their own take, evaluates pronunciation via `/api/speech/evaluate`,
+ * and renders per-syllable scores + Chao pitch contours.
+ * @param {Function} el
+ * @param {{
+ *   targetType?: string,
+ *   entryId?: number | null,
+ *   phraseId?: number | null,
+ *   expectedText: string,
+ *   expectedPinyin?: string,
+ *   onEvaluated?: Function
+ * }} opts
+ * @returns {{ element: HTMLElement, dispose: Function }}
+ */
+export function createSpeechPracticeWidget(el, opts) {
+  const root = el('div', { className: 'speech-widget' });
+  const controlsRow = el('div', { className: 'speech-controls-row' });
+  const recordBtn = el('button', {
+    type: 'button',
+    className: 'btn-record',
+  }, ['● Speak & Check']);
+  const replayBtn = el('button', {
+    type: 'button',
+    className: 'btn secondary small hidden',
+  }, ['▶ My Recording']);
+  const levelBar = el('progress', {
+    className: 'mic-level',
+    value: '0',
+    max: '1',
+    'aria-label': 'Microphone input level',
+  });
+
+  controlsRow.appendChild(recordBtn);
+  controlsRow.appendChild(replayBtn);
+  controlsRow.appendChild(levelBar);
+
+  const statusLine = el('div', { className: 'muted speech-status' }, ['Tap Speak & Check to record your pronunciation.']);
+  const resultBox = el('div', { className: 'speech-result hidden' });
+
+  root.appendChild(controlsRow);
+  root.appendChild(statusLine);
+  root.appendChild(resultBox);
+
+  let recorder = null;
+  let localAudio = null;
+  let localBlobUrl = null;
+  let busy = false;
+
+  const stopLocalPlayback = () => {
+    if (localAudio) {
+      localAudio.pause();
+      localAudio = null;
+    }
+  };
+
+  const clearLocalBlob = () => {
+    stopLocalPlayback();
+    if (localBlobUrl) {
+      URL.revokeObjectURL(localBlobUrl);
+      localBlobUrl = null;
+    }
+    replayBtn.classList.add('hidden');
+  };
+
+  replayBtn.addEventListener('click', () => {
+    if (!localBlobUrl) return;
+    stopLocalPlayback();
+    localAudio = new Audio(localBlobUrl);
+    localAudio.play().catch(() => {});
+  });
+
+  const finishRecording = async () => {
+    if (!recorder || busy) return;
+    busy = true;
+    recordBtn.disabled = true;
+    recordBtn.classList.remove('is-recording');
+    recordBtn.textContent = 'Analyzing...';
+    statusLine.textContent = 'Evaluating pronunciation and Mandarin tones...';
+
+    try {
+      const wavBlob = await recorder.stop();
+      recorder = null;
+      if (!wavBlob) {
+        statusLine.textContent = 'No audio captured.';
+        return;
+      }
+
+      clearLocalBlob();
+      localBlobUrl = URL.createObjectURL(wavBlob);
+      replayBtn.classList.remove('hidden');
+
+      const form = new FormData();
+      form.append('audio', wavBlob, 'utterance.wav');
+      form.append('targetType', opts.targetType || 'entry');
+      if (opts.entryId) form.append('entryId', String(opts.entryId));
+      if (opts.phraseId) form.append('phraseId', String(opts.phraseId));
+      form.append('expectedText', opts.expectedText);
+      if (opts.expectedPinyin) form.append('expectedPinyin', opts.expectedPinyin);
+
+      const res = await apiUpload('/api/speech/evaluate', form);
+      renderEvaluationResult(el, resultBox, res);
+      statusLine.textContent = res.feedbackSummary;
+      if (opts.onEvaluated) {
+        opts.onEvaluated(res);
+      }
+    } catch (err) {
+      statusLine.textContent = err.message || 'Speech evaluation failed.';
+    } finally {
+      busy = false;
+      recordBtn.disabled = false;
+      recordBtn.textContent = '● Speak & Check';
+    }
+  };
+
+  recordBtn.addEventListener('click', async () => {
+    if (busy) return;
+    if (recorder && recorder.recording) {
+      await finishRecording();
+      return;
+    }
+
+    stopLocalPlayback();
+    const caps = await getSpeechCapabilities();
+    if (!caps.enabled || !caps.modelLoaded) {
+      statusLine.textContent = 'Offline speech recognition model is not available on this server.';
+      return;
+    }
+
+    recorder = new SpeechRecorder({
+      maxDurationSeconds: caps.maxDurationSeconds || 15,
+      onLevel: (lvl) => {
+        levelBar.value = lvl;
+      },
+      onAutoStop: () => {
+        finishRecording();
+      },
+    });
+
+    try {
+      await recorder.start();
+      recordBtn.classList.add('is-recording');
+      recordBtn.textContent = '■ Stop & Score';
+      statusLine.textContent = 'Listening... Tap Stop & Score when finished.';
+    } catch (err) {
+      recorder.abort();
+      recorder = null;
+      statusLine.textContent = err.message || 'Microphone access denied.';
+    }
+  });
+
+  return {
+    element: root,
+    dispose: () => {
+      if (recorder) {
+        recorder.abort();
+        recorder = null;
+      }
+      clearLocalBlob();
+    },
+  };
+}
+
+function renderEvaluationResult(el, container, res) {
+  while (container.firstChild) {
+    container.removeChild(container.firstChild);
+  }
+  container.classList.remove('hidden');
+
+  const overallPct = Math.round((res.overallScore || 0) * 100);
+  const segPct = Math.round((res.segmentalScore || 0) * 100);
+  const tonePct = Math.round((res.toneScore || 0) * 100);
+
+  container.appendChild(el('div', {
+    className: `feedback-banner ${res.passed ? 'ok' : 'bad'}`,
+  }, [
+    `${res.passed ? '✓ Passed' : 'Keep Practicing'} · Overall ${overallPct}% (Sounds ${segPct}% · Tones ${tonePct}%)`,
+  ]));
+
+  container.appendChild(el('div', { className: 'speech-transcript-row' }, [
+    el('span', { className: 'muted' }, ['Heard: ']),
+    el('strong', { lang: 'zh-Hans' }, [res.recognizedText || '(nothing recognized)']),
+    res.recognizedPinyin ? el('span', { className: 'pinyin-text' }, [` (${res.recognizedPinyin})`]) : null,
+  ]));
+
+  if (res.spokenExpectedPinyin && res.spokenExpectedPinyin !== res.expectedPinyin) {
+    container.appendChild(el('div', { className: 'muted' }, [
+      `Natural spoken sandhi target: ${res.spokenExpectedPinyin}`,
+    ]));
+  }
+
+  for (const warn of (res.audioWarnings || [])) {
+    container.appendChild(el('div', { className: 'feedback-banner info' }, [warn]));
+  }
+
+  if (res.syllables?.length) {
+    const chipRow = el('div', { className: 'syllable-chip-row' });
+    const tips = [];
+    for (const syl of res.syllables) {
+      let cls = 'syllable-chip bad';
+      if (syl.syllableScore >= 0.8) {
+        cls = 'syllable-chip ok';
+      } else if (syl.syllableScore >= 0.55) {
+        cls = 'syllable-chip warn';
+      }
+      const toneLabel = syl.detectedTone ? `T${syl.detectedTone}` : '—';
+      chipRow.appendChild(el('div', { className: cls }, [
+        el('span', { className: 'syllable-char', lang: 'zh-Hans' }, [syl.character || '?']),
+        el('span', { className: 'syllable-meta' }, [
+          `${syl.expectedSyllable} (spoken T${syl.spokenExpectedTone} · heard ${toneLabel})`,
+        ]),
+      ]));
+      if (syl.sandhiNote) tips.push(`${syl.character}: ${syl.sandhiNote}`);
+      if (syl.feedbackNote) tips.push(`${syl.character}: ${syl.feedbackNote}`);
+    }
+    container.appendChild(chipRow);
+
+    if (tips.length > 0) {
+      const tipList = el('ul', { className: 'speech-tips-list' }, tips.map((t) => el('li', {}, [t])));
+      container.appendChild(tipList);
+    }
+
+    const pitchCanvas = el('canvas', {
+      className: 'pitch-canvas',
+      width: 360,
+      height: 110,
+      'aria-label': 'Chao 1 to 5 Mandarin tone pitch contour chart',
+    });
+    container.appendChild(pitchCanvas);
+    drawPitchContours(pitchCanvas, res.syllables);
+  }
+}
+
+function drawPitchContours(canvas, syllables) {
+  const ctx = canvas.getContext('2d');
+  if (!ctx || !syllables.length) return;
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+
+  const padX = 24;
+  const padY = 12;
+  const plotW = w - padX * 2;
+  const plotH = h - padY * 2;
+
+  ctx.strokeStyle = '#e5ded5';
+  ctx.lineWidth = 1;
+  ctx.font = '10px sans-serif';
+  ctx.fillStyle = '#6f665d';
+  for (let chao = 1; chao <= 5; chao++) {
+    const y = padY + plotH - ((chao - 1) / 4) * plotH;
+    ctx.beginPath();
+    ctx.moveTo(padX, y);
+    ctx.lineTo(w - padX, y);
+    ctx.stroke();
+    ctx.fillText(String(chao), 6, y + 3);
+  }
+
+  const slotW = plotW / syllables.length;
+  syllables.forEach((syl, idx) => {
+    const x0 = padX + idx * slotW + 6;
+    const xSpan = Math.max(12, slotW - 12);
+    const pts = syl.pitchContour || [];
+    if (pts.length < 2) return;
+
+    ctx.strokeStyle = syl.toneCorrect ? '#216e43' : '#b42b23';
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    pts.forEach((pt, pIdx) => {
+      const px = x0 + pt.timeFraction * xSpan;
+      const py = padY + plotH - ((pt.chaoValue - 1) / 4) * plotH;
+      if (pIdx === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  });
+}

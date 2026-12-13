@@ -48,7 +48,7 @@ public class SrsRepository {
      * Enrolls a single HSK entry into the specified card type if not already present.
      *
      * @param entryId HSK entry primary key
-     * @param cardType card mode ({@code recognition}, {@code recall}, or {@code handwriting})
+     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, or {@code listening})
      * @param now current UTC timestamp
      * @return number of inserted rows ({@code 0} or {@code 1})
      */
@@ -264,7 +264,9 @@ public class SrsRepository {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
         }
-        if ("recognition".equals(cardType) || "recall".equals(cardType) || "handwriting".equals(cardType)) {
+        if ("recognition".equals(cardType) || "recall".equals(cardType)
+                || "handwriting".equals(cardType) || "listening".equals(cardType)
+                || "speaking".equals(cardType)) {
             sql.append(" AND c.card_type = ?");
             params.add(cardType);
         }
@@ -285,7 +287,8 @@ public class SrsRepository {
         Map<Long, List<ReadingDto>> readingsByEntry = new LinkedHashMap<>();
 
         jdbcTemplate.query(
-                "SELECT id, entry_id, is_primary, pinyin_tone, pinyin_numbered, pos_tags, definition, full_definition "
+                "SELECT id, entry_id, is_primary, pinyin_tone, pinyin_numbered, pos_tags, "
+                        + "definition, full_definition, audio_clip_key "
                         + "FROM hsk_entry_readings WHERE entry_id IN (" + placeholders + ") "
                         + "ORDER BY is_primary DESC, id ASC",
                 rs -> {
@@ -298,7 +301,8 @@ public class SrsRepository {
                                     rs.getString("pinyin_numbered"),
                                     rs.getString("pos_tags"),
                                     rs.getString("definition"),
-                                    rs.getString("full_definition")));
+                                    rs.getString("full_definition"),
+                                    rs.getString("audio_clip_key")));
                 },
                 entryIds.toArray());
 

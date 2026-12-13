@@ -7,10 +7,12 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 - **Guided Lessons (`/lessons`):** 50 offline thematic lessons across HSK Levels 1–3 (15 Level 1, 10 Level 2, 25 Level 3) covering all 1,000 vocabulary entries, with a 5-step guided flow (Overview, Vocabulary, Grammar & Phrases, Strict Stroke-Order Drill, and Lesson Checkpoint Quiz), opt-in SRS flashcard enrollment, and lesson progress backup/restore.
 - **Strict Stroke-Order Handwriting Practice (`/handwriting`):** HTML5 Pointer-Events `<canvas>` (`touch-action: none`, Apple Pencil pressure, Mǐzìgé / Tiánzìgé grids, stroke-order animation) backed by `StrictStrokeMatcher` enforcing strict sequential stroke order (`0..N-1`), stroke count, direction, and path similarity using bundled Make Me a Hanzi data.
 - **Offline Dictionary (`/dictionary`):** Indexes all **1,000 entries** from `HSK1-Vocabulary-3.0.pdf` (300), `HSK2-Vocabulary-3.0.pdf` (200), and `HSK3-Vocabulary-3.0.pdf` (500), including `also:` alternate pronunciations, homographs, and **125,576 CC-CEDICT** secondary entries via SQLite FTS5.
-- **Spaced-Repetition Flashcards (`/flashcards`):** SM-2 scheduler supporting Recognition, Recall (with inline scratchpad), and Strict Handwriting cards.
-- **Example Phrases (`/phrases`):** 1,768 offline Tatoeba Mandarin–English sentences segmented into tap-to-define word tokens.
-- **Practice Quizzes (`/practice`):** Mixed, Hanzi → Meaning, Meaning → Hanzi, Sentence Cloze, Tone Identification, and Strict Handwriting prompts graded server-side.
-- **Progress Tracking (`/progress`):** HSK Level 1–3 mastery bars, daily streak, retention rate, handwriting strict-order accuracy, weak-item drill launcher, and JSON backup export/import.
+- **Spaced-Repetition Flashcards (`/flashcards`):** SM-2 scheduler supporting Recognition, Recall (with inline scratchpad), Strict Handwriting, Listening (Audio → Meaning), and Speaking (Pronunciation & Tone evaluation with SM-2 rating suggestions) cards.
+- **Example Phrases (`/phrases`):** 1,768 offline Tatoeba Mandarin–English sentences segmented into tap-to-define word tokens with spoken playback and pronunciation practice toggles.
+- **Practice Quizzes (`/practice`):** Mixed, Hanzi → Meaning, Meaning → Hanzi, Sentence Cloze, Tone Identification, Listening Comprehension, Strict Handwriting, and Speaking & Tones prompts graded server-side (`speechAttemptId` verification).
+- **Offline Pronunciation Audio (`/api/audio/**`):** 2,841 pre-generated offline MP3 clips (`data/audio/`) covering all HSK 1–3 vocabulary readings (including polyphones), example phrases, and lesson grammar examples with normal (`1.0×`) and slow (`0.75×`) playback and HTTP `Range` (`206 Partial Content`) streaming for iOS/iPadOS Safari.
+- **Offline Speech Recognition & Tone Evaluation (`/api/speech/**`):** In-browser `AudioWorklet` 16 kHz mono WAV capture paired with in-process `sherpa-onnx` SenseVoice int8 Mandarin ASR, Mandarin tone sandhi normalization (`3+3→2+3`, `一`, `不`), and pure-Java YIN F0 pitch-contour evaluation integrated across Dictionary detail modals, Phrases, Lessons, Flashcards, and Practice quizzes.
+- **Progress Tracking (`/progress`):** HSK Level 1–3 mastery bars, daily streak (including speech attempts), retention rate, handwriting strict-order accuracy, speaking pass rate & tone averages, weak-item drill launcher, and backward-compatible JSON backup export/import (`srsCards`, `handwritingAttempts`, `lessonProgress`, and `speechAttempts`).
 - **Offline GB-Standard Chinese Typography:** Self-hosted subsetted **LXGW WenKai GB** (`src/main/resources/static/fonts/LXGWWenKaiGB-Regular.woff2`, SIL OFL 1.1) with `lang="zh-Hans"` tagging so Simplified Chinese characters render cleanly in Mainland textbook style across iPad, iPhone, and desktop browsers (regenerated via `data-prep/build_font.py`).
 - **Security & Javadoc:** Strict CSP (`default-src 'self'`), CSRF cookie protection, parameterized SQLite queries, NGINX reverse-proxy compatibility (`Authorization` header ignored in passwordless mode), and 100% `public` + `private` Javadoc enforced via Checkstyle and `maven-javadoc-plugin`.
 
@@ -22,7 +24,21 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 mvn clean verify
 ```
 
-### Docker Deployment (Behind Your NGINX HTTPS Proxy)
+### Regenerating the Offline Pronunciation Audio Pack
+
+```bash
+./data-prep/build_audio.sh
+```
+
+Uses an isolated helper container (`data-prep/Dockerfile.audio` with `sherpa-onnx` `matcha-icefall-zh-baker` + `ffmpeg`) to generate `data/audio/` (baked into `/app/audio` by `Dockerfile`). Place optional human-recorded overrides at `data-prep/audio-overrides/<clip_key>.mp3` before running.
+
+### Fetching the Offline Mandarin ASR Model
+
+```bash
+./data-prep/fetch_asr_model.sh
+```
+
+Downloads the quantized `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09` model into `data/models/asr/` (baked into `/app/models/asr` by `Dockerfile`).
 
 ```bash
 docker compose up -d --build

@@ -59,6 +59,11 @@ class HskApplicationTests {
                 .andExpect(jsonPath("$.status").value("ok"))
                 .andExpect(header().string("Content-Security-Policy",
                         org.hamcrest.Matchers.containsString("default-src 'self'")))
+                .andExpect(header().string("Content-Security-Policy",
+                        org.hamcrest.Matchers.containsString("media-src 'self' blob:")))
+                .andExpect(header().string("Content-Security-Policy",
+                        org.hamcrest.Matchers.containsString("worker-src 'self'")))
+                .andExpect(header().string("Permissions-Policy", "microphone=(self)"))
                 .andExpect(header().string("X-Frame-Options", "DENY"));
 
         mockMvc.perform(get("/index.html"))
@@ -67,6 +72,21 @@ class HskApplicationTests {
                         org.hamcrest.Matchers.containsString("https://"))));
 
         mockMvc.perform(get("/js/lessons.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/audio.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/speech.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/pcm-worklet.js"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
@@ -455,5 +475,111 @@ class HskApplicationTests {
                         .content(legacyV1Backup))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.importedLessons").value(0));
+    }
+
+    @Test
+    void audioClipsAndListeningModeWorkEndToEnd() throws Exception {
+        mockMvc.perform(get("/api/audio/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enabled").value(true));
+
+        mockMvc.perform(get("/api/audio/invalid!key"))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/audio/rd_0000000000000000"))
+                .andExpect(status().isNotFound());
+
+        mockMvc.perform(post("/api/flashcards/enroll")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"cardType\":\"listening\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enrolledCount").value(200));
+
+        if (!Files.isRegularFile(Path.of("data/audio/audio-manifest.json"))) {
+            return;
+        }
+
+        mockMvc.perform(get("/api/audio/status"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalClips").value(2841))
+                .andExpect(jsonPath("$.readingClips").value(1009))
+                .andExpect(jsonPath("$.phraseClips").value(1768))
+                .andExpect(jsonPath("$.grammarClips").value(64));
+
+        MvcResult searchRes = mockMvc.perform(get("/api/dictionary/search").param("q", "你好"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskResults[0].readings[0].audioClipKey").isNotEmpty())
+                .andReturn();
+        JsonNode entry0 = objectMapper.readTree(searchRes.getResponse().getContentAsString())
+                .get("hskResults").get(0);
+        String clipKey = entry0.get("readings").get(0).get("audioClipKey").asString();
+
+        mockMvc.perform(get("/api/dictionary/entries/" + entry0.get("id").asLong()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.audioUrl").value("/api/audio/" + clipKey));
+
+        mockMvc.perform(get("/api/audio/" + clipKey))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "audio/mpeg"))
+                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("immutable")));
+
+        byte[] rangeBytes = mockMvc.perform(get("/api/audio/" + clipKey)
+                        .header("Range", "bytes=0-511"))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().exists("Content-Range"))
+                .andReturn()
+                .getResponse()
+                .getContentAsByteArray();
+        assertEquals(512, rangeBytes.length);
+
+        mockMvc.perform(get("/api/phrases").param("level", "1").param("limit", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.phrases[0].audioClipKey").isNotEmpty());
+
+        mockMvc.perform(get("/api/lessons/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.entries[0].readings[0].audioClipKey").isNotEmpty())
+                .andExpect(jsonPath("$.phrases[0].audioClipKey").isNotEmpty())
+                .andExpect(jsonPath("$.grammarNotes[0].examples[0].audioClipKey").isNotEmpty());
+
+        mockMvc.perform(get("/api/handwriting/character").param("char", "十"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.audioClipKey").isNotEmpty());
+
+        mockMvc.perform(get("/api/flashcards/session")
+                        .param("level", "2")
+                        .param("cardType", "listening")
+                        .param("newLimit", "3"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cards.length()").value(3))
+                .andExpect(jsonPath("$.cards[0].readings[0].audioClipKey").isNotEmpty());
+
+        MvcResult quizStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"mode\":\"listening\",\"count\":3,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions.length()").value(3))
+                .andExpect(jsonPath("$.questions[0].questionType").value("listening"))
+                .andExpect(jsonPath("$.questions[0].audioClipKey").isNotEmpty())
+                .andReturn();
+
+        JsonNode quizJson = objectMapper.readTree(quizStart.getResponse().getContentAsString());
+        JsonNode q0 = quizJson.get("questions").get(0);
+        String submitBody = objectMapper.writeValueAsString(Map.of(
+                "sessionId", quizJson.get("sessionId").asLong(),
+                "answers", List.of(Map.of(
+                        "entryId", q0.get("entryId").asLong(),
+                        "questionType", "listening",
+                        "promptText", q0.get("promptText").asString(),
+                        "submittedAnswer", q0.get("options").get(0).asString()))));
+
+        mockMvc.perform(post("/api/practice/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(submitBody))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalQuestions").value(1));
     }
 }

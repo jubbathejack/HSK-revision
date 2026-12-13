@@ -41,8 +41,23 @@ public class PracticeRepository {
      * @return list of candidate entries
      */
     public List<QuizCandidate> findCandidates(int level, boolean focusWeak, int limit) {
+        return findCandidates(level, focusWeak, false, limit);
+    }
+
+    /**
+     * Loads candidate HSK entries with primary readings for quiz generation, optionally requiring an
+     * indexed offline audio clip.
+     *
+     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param focusWeak whether to sort weak items first
+     * @param requireAudio whether to restrict candidates to readings with an {@code audio_clip_key}
+     * @param limit max candidate rows
+     * @return list of candidate entries
+     */
+    public List<QuizCandidate> findCandidates(int level, boolean focusWeak, boolean requireAudio, int limit) {
         StringBuilder sql = new StringBuilder(
-                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
                         + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
@@ -51,6 +66,9 @@ public class PracticeRepository {
         if (level > 0) {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
+        }
+        if (requireAudio) {
+            sql.append(" AND r.audio_clip_key IS NOT NULL");
         }
         sql.append(" GROUP BY e.id ");
         if (focusWeak) {
@@ -68,7 +86,8 @@ public class PracticeRepository {
                         rs.getInt("hsk_level"),
                         rs.getString("pinyin_tone"),
                         rs.getString("pinyin_numbered"),
-                        rs.getString("definition")),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
                 params.toArray());
     }
 
@@ -84,7 +103,8 @@ public class PracticeRepository {
         }
         String placeholders = String.join(",", Collections.nCopies(entryIds.size(), "?"));
         return jdbcTemplate.query(
-                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
                         + "WHERE e.id IN (" + placeholders + ") ORDER BY RANDOM()",
@@ -94,7 +114,8 @@ public class PracticeRepository {
                         rs.getInt("hsk_level"),
                         rs.getString("pinyin_tone"),
                         rs.getString("pinyin_numbered"),
-                        rs.getString("definition")),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
                 entryIds.toArray());
     }
 
@@ -106,7 +127,8 @@ public class PracticeRepository {
      */
     public Optional<QuizCandidate> findCandidateById(long entryId) {
         List<QuizCandidate> rows = jdbcTemplate.query(
-                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
                         + "WHERE e.id = ?",
@@ -116,7 +138,8 @@ public class PracticeRepository {
                         rs.getInt("hsk_level"),
                         rs.getString("pinyin_tone"),
                         rs.getString("pinyin_numbered"),
-                        rs.getString("definition")),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
                 entryId);
         return rows.stream().findFirst();
     }
@@ -131,7 +154,8 @@ public class PracticeRepository {
      */
     public List<QuizCandidate> findDistractors(long excludeId, int level, int limit) {
         StringBuilder sql = new StringBuilder(
-                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, r.definition "
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
                         + "WHERE e.id != ?");
@@ -152,7 +176,8 @@ public class PracticeRepository {
                         rs.getInt("hsk_level"),
                         rs.getString("pinyin_tone"),
                         rs.getString("pinyin_numbered"),
-                        rs.getString("definition")),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
                 params.toArray());
     }
 
@@ -164,12 +189,13 @@ public class PracticeRepository {
      */
     public Optional<ClozePhrase> findClozePhraseForEntry(long entryId) {
         List<ClozePhrase> rows = jdbcTemplate.query(
-                "SELECT p.chinese_text, p.english_translation FROM example_phrases p "
+                "SELECT p.chinese_text, p.english_translation, p.audio_clip_key FROM example_phrases p "
                         + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
                         + "WHERE ep.entry_id = ? ORDER BY RANDOM() LIMIT 1",
                 (rs, rowNum) -> new ClozePhrase(
                         rs.getString("chinese_text"),
-                        rs.getString("english_translation")),
+                        rs.getString("english_translation"),
+                        rs.getString("audio_clip_key")),
                 entryId);
         return rows.stream().findFirst();
     }
@@ -305,6 +331,7 @@ public class PracticeRepository {
      * @param pinyinTone tone-marked pinyin
      * @param pinyinNumbered tone-numbered pinyin
      * @param definition primary English definition
+     * @param audioClipKey deterministic offline audio clip key, or {@code null}
      */
     public record QuizCandidate(
             long id,
@@ -312,7 +339,8 @@ public class PracticeRepository {
             int hskLevel,
             String pinyinTone,
             String pinyinNumbered,
-            String definition) {
+            String definition,
+            String audioClipKey) {
     }
 
     /**
@@ -320,7 +348,8 @@ public class PracticeRepository {
      *
      * @param chineseText Simplified Chinese sentence
      * @param englishTranslation English translation
+     * @param audioClipKey deterministic offline phrase clip key, or {@code null}
      */
-    public record ClozePhrase(String chineseText, String englishTranslation) {
+    public record ClozePhrase(String chineseText, String englishTranslation, String audioClipKey) {
     }
 }

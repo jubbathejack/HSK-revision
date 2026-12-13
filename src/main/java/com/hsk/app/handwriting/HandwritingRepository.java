@@ -122,10 +122,25 @@ public class HandwritingRepository {
                             rs.getString("decomposition"),
                             pinyin,
                             svgPaths,
-                            convertMediansToCanvasSpace(rawMedians));
+                            convertMediansToCanvasSpace(rawMedians),
+                            null);
                 },
                 character);
-        return rows.stream().findFirst();
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        CharacterPracticeDto base = rows.get(0);
+        String audioClipKey = findPrimaryAudioClipKey(base.character());
+        return Optional.of(new CharacterPracticeDto(
+                base.character(),
+                base.firstHskLevel(),
+                base.strokeCount(),
+                base.radical(),
+                base.decomposition(),
+                base.pinyin(),
+                base.svgPaths(),
+                base.medians(),
+                audioClipKey));
     }
 
     /**
@@ -159,6 +174,23 @@ public class HandwritingRepository {
                 score,
                 passed ? 1 : 0,
                 Instant.now().toString());
+    }
+
+    /**
+     * Resolves the primary offline audio clip key for a single-character HSK entry if available.
+     *
+     * @param character single UTF-8 CJK character
+     * @return primary audio clip key, or {@code null} if not found
+     */
+    private String findPrimaryAudioClipKey(String character) {
+        List<String> keys = jdbcTemplate.queryForList(
+                "SELECT r.audio_clip_key FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id "
+                        + "WHERE e.simplified = ? AND r.audio_clip_key IS NOT NULL "
+                        + "ORDER BY r.is_primary DESC, e.hsk_level ASC LIMIT 1",
+                String.class,
+                character);
+        return keys.isEmpty() ? null : keys.get(0);
     }
 
     /**

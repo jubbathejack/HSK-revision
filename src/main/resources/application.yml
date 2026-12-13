@@ -20,9 +20,27 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  servlet:
+    multipart:
+      max-file-size: 2MB
+      max-request-size: 2MB
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+
+hsk:
+  audio:
+    enabled: ${HSK_AUDIO_ENABLED:true}
+    directory: ${HSK_AUDIO_DIR:data/audio}
+  speech:
+    enabled: ${HSK_SPEECH_ENABLED:true}
+    model-dir: ${HSK_SPEECH_MODEL_DIR:data/models/asr}
+    native-dir: ${HSK_SPEECH_NATIVE_DIR:data/native}
+    threads: ${HSK_SPEECH_THREADS:2}
+    max-concurrent-evaluations: ${HSK_SPEECH_MAX_CONCURRENT:2}
+    max-audio-bytes: ${HSK_SPEECH_MAX_BYTES:1572864}
+    max-duration-seconds: ${HSK_SPEECH_MAX_DURATION_SECONDS:15}
+    pass-threshold: ${HSK_SPEECH_PASS_THRESHOLD:0.75}

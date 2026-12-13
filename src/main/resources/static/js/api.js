@@ -53,3 +53,49 @@ export async function apiRequest(url, options = {}) {
   }
   return response.json();
 }
+
+/**
+ * Performs an HTTP multipart FormData upload against the same-origin backend API
+ * with automatic CSRF token handling (without overriding the browser multipart Content-Type boundary).
+ * @param {string} url
+ * @param {FormData} formData
+ * @returns {Promise<any>}
+ */
+export async function apiUpload(url, formData) {
+  const headers = new Headers();
+  headers.set('Accept', 'application/json');
+
+  let token = getCookie('XSRF-TOKEN');
+  if (!token) {
+    await fetch('/api/health', { credentials: 'same-origin' });
+    token = getCookie('XSRF-TOKEN');
+  }
+  if (token) {
+    headers.set('X-XSRF-TOKEN', token);
+  }
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers,
+    body: formData,
+    credentials: 'same-origin',
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    let msg = text;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed && parsed.error) {
+        msg = parsed.error;
+      }
+    } catch (_err) {
+      // Keep raw error text.
+    }
+    throw new Error(msg || `Upload failed (${response.status})`);
+  }
+  if (response.status === 204) {
+    return null;
+  }
+  return response.json();
+}

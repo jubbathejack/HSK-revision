@@ -2,6 +2,7 @@ package com.hsk.app.progress;
 
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
+import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
@@ -9,6 +10,7 @@ import com.hsk.app.progress.ProgressModels.ProgressImportResult;
 import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
 import com.hsk.app.progress.ProgressRepository.HandwritingStats;
 import com.hsk.app.progress.ProgressRepository.QuizStats;
+import com.hsk.app.progress.ProgressRepository.SpeechStats;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -47,6 +49,7 @@ public class ProgressService {
         String todayUtc = LocalDate.now(ZoneOffset.UTC).toString();
         HandwritingStats hwStats = repository.loadHandwritingStats();
         QuizStats quizStats = repository.loadQuizStats();
+        SpeechStats speechStats = repository.loadSpeechStats();
         List<LessonLevelProgressDto> lessonLevels = repository.loadLessonProgressByLevel();
         long totalLessons = 0L;
         long completedLessons = 0L;
@@ -74,11 +77,16 @@ public class ProgressService {
                 totalLessons,
                 completedLessons,
                 inProgressLessons,
-                lessonLevels);
+                lessonLevels,
+                speechStats.attempts(),
+                speechStats.passRate(),
+                speechStats.avgOverallScore(),
+                speechStats.avgToneScore());
     }
 
     /**
-     * Exports all learner SRS card schedules, handwriting history, and lesson progress as a portable JSON backup.
+     * Exports all learner SRS card schedules, handwriting history, lesson progress, and speech attempts
+     * as a portable JSON backup.
      *
      * @return backup payload
      */
@@ -88,14 +96,16 @@ public class ProgressService {
                 Instant.now().toString(),
                 repository.exportSrsCards(),
                 repository.exportHandwritingAttempts(),
-                repository.exportLessonProgress());
+                repository.exportLessonProgress(),
+                repository.exportSpeechAttempts());
     }
 
     /**
-     * Restores SRS card schedules, handwriting attempts, and lesson progress from a validated JSON backup payload.
+     * Restores SRS card schedules, handwriting attempts, lesson progress, and speech attempts from
+     * a validated JSON backup payload.
      *
      * @param payload validated backup payload
-     * @return counts of restored cards, attempts, and lesson records
+     * @return counts of restored cards, attempts, lessons, and speech attempts
      */
     @Transactional
     public ProgressImportResult importBackup(ProgressBackupPayload payload) {
@@ -113,6 +123,12 @@ public class ProgressService {
                 restoredLessons += repository.upsertBackupLessonProgress(lesson);
             }
         }
-        return new ProgressImportResult(restoredCards, restoredAttempts, restoredLessons);
+        int restoredSpeech = 0;
+        if (payload.speechAttempts() != null) {
+            for (BackupSpeechAttempt speechAttempt : payload.speechAttempts()) {
+                restoredSpeech += repository.insertBackupSpeechAttempt(speechAttempt);
+            }
+        }
+        return new ProgressImportResult(restoredCards, restoredAttempts, restoredLessons, restoredSpeech);
     }
 }

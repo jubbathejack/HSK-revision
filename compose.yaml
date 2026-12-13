@@ -7,13 +7,17 @@ services:
     restart: unless-stopped
     environment:
       HSK_DB_PATH: /data/hsk.db
+      HSK_AUDIO_DIR: /app/audio
+      HSK_SPEECH_ENABLED: "true"
+      HSK_SPEECH_MODEL_DIR: /app/models/asr
+      HSK_SPEECH_NATIVE_DIR: /app/native
     expose:
       - "8080"
     volumes:
       - hsk_data:/data
     read_only: true
     tmpfs:
-      - /tmp:exec,nosuid,nodev,size=64m
+      - /tmp:exec,nosuid,nodev,size=128m
     security_opt:
       - no-new-privileges:true
     networks:

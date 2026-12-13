@@ -43,6 +43,7 @@ public final class HandwritingModels {
      * @param pinyin list of character readings
      * @param svgPaths Make Me a Hanzi SVG path strings (in native Y-up viewBox coordinates)
      * @param medians canonical stroke median polylines transformed to {@code 1024x1024} top-down canvas space
+     * @param audioClipKey deterministic offline audio clip key for the primary reading, or {@code null}
      */
     public record CharacterPracticeDto(
             String character,
@@ -52,7 +53,8 @@ public final class HandwritingModels {
             String decomposition,
             List<String> pinyin,
             List<String> svgPaths,
-            List<List<PointDto>> medians) {
+            List<List<PointDto>> medians,
+            String audioClipKey) {
     }
 
     /**

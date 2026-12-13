@@ -51,6 +51,7 @@ public final class ProgressModels {
      * @param lapses total SRS lapses
      * @param quizMisses total incorrect practice question answers
      * @param handwritingFails total failed character handwriting attempts
+     * @param speechFails total failed speaking pronunciation attempts
      */
     public record WeakItemDto(
             long entryId,
@@ -60,7 +61,8 @@ public final class ProgressModels {
             String definition,
             long lapses,
             long quizMisses,
-            long handwritingFails) {
+            long handwritingFails,
+            long speechFails) {
     }
 
     /**
@@ -85,7 +87,8 @@ public final class ProgressModels {
      * @param reviewsToday flashcard reviews logged on the current UTC date
      * @param totalReviews cumulative flashcard reviews logged
      * @param retentionRate fraction of reviews graded Good or Easy ({@code 0.0..1.0})
-     * @param currentStreakDays consecutive UTC days with at least one flashcard review or quiz or handwriting attempt
+     * @param currentStreakDays consecutive UTC days with at least one flashcard review, quiz, handwriting,
+     *                          or speaking attempt
      * @param dueNowCount cards currently due for review
      * @param handwritingAttempts total handwriting attempts
      * @param handwritingPassRate fraction of passed handwriting attempts ({@code 0.0..1.0})
@@ -98,6 +101,10 @@ public final class ProgressModels {
      * @param completedLessons total completed lessons
      * @param inProgressLessons total lessons currently in progress
      * @param lessonProgressByLevel per-level lesson completion breakdowns
+     * @param speechAttempts total speech pronunciation attempts
+     * @param speechPassRate fraction of passed speech attempts ({@code 0.0..1.0})
+     * @param averageSpeechScore average overall speech pronunciation score ({@code 0.0..1.0})
+     * @param averageToneScore average Mandarin tone accuracy score ({@code 0.0..1.0})
      */
     public record ProgressSummaryResponse(
             List<LevelMasteryDto> levelMastery,
@@ -116,7 +123,11 @@ public final class ProgressModels {
             long totalLessons,
             long completedLessons,
             long inProgressLessons,
-            List<LessonLevelProgressDto> lessonProgressByLevel) {
+            List<LessonLevelProgressDto> lessonProgressByLevel,
+            long speechAttempts,
+            double speechPassRate,
+            double averageSpeechScore,
+            double averageToneScore) {
     }
 
     /**
@@ -199,20 +210,57 @@ public final class ProgressModels {
     }
 
     /**
-     * Complete portable JSON backup of learner progress across SRS, handwriting, and lessons.
+     * Portable speech pronunciation attempt record for JSON progress backups.
+     *
+     * @param targetType target context ({@code entry}, {@code phrase}, {@code lesson_phrase}, or {@code quiz})
+     * @param simplified optional simplified Chinese word for matching {@code hsk_entries}
+     * @param hskLevel optional HSK level for matching {@code hsk_entries}
+     * @param phraseText optional Chinese example phrase text for matching {@code example_phrases}
+     * @param expectedText expected Chinese text evaluated
+     * @param expectedPinyin expected tone-numbered pinyin sequence
+     * @param recognizedText recognized ASR transcript
+     * @param recognizedPinyin recognized tone-numbered pinyin sequence
+     * @param overallScore overall pronunciation score in {@code [0.0, 1.0]}
+     * @param segmentalScore segmental pinyin accuracy score in {@code [0.0, 1.0]}
+     * @param toneScore tone accuracy score in {@code [0.0, 1.0]}
+     * @param passed whether evaluation passed threshold
+     * @param syllableDetailsJson serialized JSON array of per-syllable feedback
+     * @param attemptedAt ISO-8601 attempt timestamp
+     */
+    public record BackupSpeechAttempt(
+            @NotBlank @Pattern(regexp = "entry|phrase|lesson_phrase|quiz") String targetType,
+            @Size(max = 32) String simplified,
+            @Min(1) @Max(9) Integer hskLevel,
+            @Size(max = 300) String phraseText,
+            @NotBlank @Size(max = 300) String expectedText,
+            @NotBlank @Size(max = 400) String expectedPinyin,
+            @NotNull @Size(max = 300) String recognizedText,
+            @NotNull @Size(max = 400) String recognizedPinyin,
+            double overallScore,
+            double segmentalScore,
+            double toneScore,
+            boolean passed,
+            @NotNull @Size(max = 8000) String syllableDetailsJson,
+            @NotBlank @Size(max = 64) String attemptedAt) {
+    }
+
+    /**
+     * Complete portable JSON backup of learner progress across SRS, handwriting, lessons, and speaking.
      *
      * @param schemaVersion backup format version ({@code 1})
      * @param exportedAt ISO-8601 export timestamp
      * @param srsCards saved SRS card schedules
      * @param handwritingAttempts saved handwriting attempts
      * @param lessonProgress optional saved lesson progress records (nullable for v1 compatibility)
+     * @param speechAttempts optional saved speech evaluation attempts (nullable for v1 compatibility)
      */
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
             @NotBlank @Size(max = 64) String exportedAt,
             @NotNull @Size(max = 20000) List<@Valid BackupSrsCard> srsCards,
             @NotNull @Size(max = 50000) List<@Valid BackupHandwritingAttempt> handwritingAttempts,
-            @Size(max = 500) List<@Valid BackupLessonProgress> lessonProgress) {
+            @Size(max = 500) List<@Valid BackupLessonProgress> lessonProgress,
+            @Size(max = 50000) List<@Valid BackupSpeechAttempt> speechAttempts) {
     }
 
     /**
@@ -221,10 +269,12 @@ public final class ProgressModels {
      * @param importedCards number of SRS cards restored
      * @param importedHandwritingAttempts number of handwriting attempts restored
      * @param importedLessons number of lesson progress records restored
+     * @param importedSpeechAttempts number of speech evaluation attempts restored
      */
     public record ProgressImportResult(
             int importedCards,
             int importedHandwritingAttempts,
-            int importedLessons) {
+            int importedLessons,
+            int importedSpeechAttempts) {
     }
 }

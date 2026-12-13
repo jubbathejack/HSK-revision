@@ -13,6 +13,8 @@ import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeRepository.ClozePhrase;
 import com.hsk.app.practice.PracticeRepository.QuizCandidate;
+import com.hsk.app.speech.SpeechRepository;
+import com.hsk.app.speech.SpeechRepository.SpeechAttemptSummary;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -25,7 +27,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Service generating HSK 3.0 practice questions (multiple choice, sentence cloze,
- * tone identification, and strict stroke-order handwriting) and grading answers server-side.
+ * tone identification, listening comprehension, speaking pronunciation, and strict stroke-order handwriting)
+ * and grading answers server-side.
  */
 @Service
 public class PracticeService {
@@ -51,14 +54,24 @@ public class PracticeService {
     private final HandwritingService handwritingService;
 
     /**
+     * Speech repository used to verify persisted speaking quiz attempts server-side.
+     */
+    private final SpeechRepository speechRepository;
+
+    /**
      * Constructs the practice service.
      *
      * @param repository practice repository
      * @param handwritingService handwriting service
+     * @param speechRepository speech attempt repository
      */
-    public PracticeService(PracticeRepository repository, HandwritingService handwritingService) {
+    public PracticeService(
+            PracticeRepository repository,
+            HandwritingService handwritingService,
+            SpeechRepository speechRepository) {
         this.repository = repository;
         this.handwritingService = handwritingService;
+        this.speechRepository = speechRepository;
     }
 
     /**
@@ -70,8 +83,9 @@ public class PracticeService {
     @Transactional
     public QuizSessionDto startQuiz(StartQuizRequest request) {
         int count = Math.clamp(request.count(), 1, 30);
+        boolean requireAudio = "listening".equals(request.mode());
         List<QuizCandidate> candidates = repository.findCandidates(
-                request.level(), request.focusWeak(), count * 2);
+                request.level(), request.focusWeak(), requireAudio, count * 2);
 
         List<QuizQuestionDto> questions = new ArrayList<>(count);
         int idx = 0;
@@ -183,6 +197,31 @@ public class PracticeService {
      * @return generated {@link QuizQuestionDto}, or {@code null} if a fallback is unavailable
      */
     private QuizQuestionDto buildQuestion(QuizCandidate target, String qType, int levelFilter) {
+        if ("speaking".equals(qType)) {
+            return new QuizQuestionDto(
+                    target.id(),
+                    "speaking",
+                    target.simplified(),
+                    target.pinyinTone() + " — " + target.definition(),
+                    List.of(),
+                    null,
+                    target.audioClipKey());
+        }
+
+        if ("listening".equals(qType)) {
+            if (target.audioClipKey() != null && !target.audioClipKey().isBlank()) {
+                return new QuizQuestionDto(
+                        target.id(),
+                        "listening",
+                        "Listen and select the matching meaning",
+                        "Tap Play to hear the word",
+                        buildMeaningOptions(target, levelFilter),
+                        null,
+                        target.audioClipKey());
+            }
+            qType = "hanzi_to_meaning";
+        }
+
         if ("cloze".equals(qType)) {
             Optional<ClozePhrase> maybePhrase = repository.findClozePhraseForEntry(target.id());
             if (maybePhrase.isPresent() && maybePhrase.get().chineseText().contains(target.simplified())) {
@@ -196,6 +235,7 @@ public class PracticeService {
                         masked,
                         phrase.englishTranslation(),
                         options,
+                        null,
                         null);
             }
             qType = "hanzi_to_meaning";
@@ -210,7 +250,8 @@ public class PracticeService {
                         "Write character '" + targetChar + "' (from " + target.simplified() + ")",
                         target.pinyinTone() + " — " + target.definition(),
                         List.of(),
-                        targetChar);
+                        targetChar,
+                        target.audioClipKey());
             }
             qType = "meaning_to_hanzi";
         }
@@ -224,6 +265,7 @@ public class PracticeService {
                         target.simplified(),
                         target.definition(),
                         toneOptions,
+                        null,
                         null);
             }
             qType = "hanzi_to_meaning";
@@ -236,7 +278,8 @@ public class PracticeService {
                     target.definition(),
                     target.pinyinTone(),
                     buildWordOptions(target, levelFilter),
-                    null);
+                    null,
+                    target.audioClipKey());
         }
 
         return new QuizQuestionDto(
@@ -245,7 +288,8 @@ public class PracticeService {
                 target.simplified(),
                 target.pinyinTone(),
                 buildMeaningOptions(target, levelFilter),
-                null);
+                null,
+                target.audioClipKey());
     }
 
     /**
@@ -287,6 +331,45 @@ public class PracticeService {
                     targetChar,
                     passed ? "Stroke order passed" : summary,
                     explanation + " | " + summary);
+        }
+
+        if ("speaking".equals(sub.questionType())) {
+            if (sub.speechAttemptId() == null) {
+                return new QuizAnswerResult(
+                        sub.entryId(), "speaking", false, target.simplified(),
+                        "(no speech attempt)",
+                        explanation);
+            }
+            Optional<SpeechAttemptSummary> maybeAttempt = speechRepository.findAttemptSummary(sub.speechAttemptId());
+            if (maybeAttempt.isEmpty()) {
+                return new QuizAnswerResult(
+                        sub.entryId(), "speaking", false, target.simplified(),
+                        "(speech attempt not found)",
+                        explanation + " | Recorded attempt could not be verified.");
+            }
+            SpeechAttemptSummary attempt = maybeAttempt.get();
+            String attemptExpected = attempt.expectedText() == null ? "" : attempt.expectedText().trim();
+            boolean entryMatches = attempt.entryId() == null || attempt.entryId().longValue() == target.id();
+            boolean textMatches = target.simplified().equals(attemptExpected);
+            if (!entryMatches || !textMatches) {
+                return new QuizAnswerResult(
+                        sub.entryId(), "speaking", false, target.simplified(),
+                        "(speech attempt mismatch)",
+                        explanation + " | Recorded attempt does not match the quiz prompt.");
+            }
+            String recognized = attempt.recognizedText() == null || attempt.recognizedText().isBlank()
+                    ? "(no speech detected)"
+                    : attempt.recognizedText();
+            long overallPct = Math.round(attempt.overallScore() * 100.0);
+            long tonePct = Math.round(attempt.toneScore() * 100.0);
+            return new QuizAnswerResult(
+                    sub.entryId(),
+                    "speaking",
+                    attempt.passed(),
+                    target.simplified(),
+                    recognized + " (" + overallPct + "%)",
+                    explanation + " | Recognized \"" + recognized + "\" (" + overallPct
+                            + "%, tones " + tonePct + "%)");
         }
 
         String expected = switch (sub.questionType()) {

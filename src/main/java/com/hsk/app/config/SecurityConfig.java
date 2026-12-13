@@ -17,6 +17,7 @@ import org.springframework.security.web.csrf.CookieCsrfTokenRepository;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.security.web.csrf.CsrfTokenRequestAttributeHandler;
 import org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter;
+import org.springframework.security.web.header.writers.StaticHeadersWriter;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
@@ -38,7 +39,8 @@ public class SecurityConfig {
             + "img-src 'self' data:; "
             + "font-src 'self'; "
             + "connect-src 'self'; "
-            + "media-src 'self'; "
+            + "media-src 'self' blob:; "
+            + "worker-src 'self'; "
             + "frame-ancestors 'none'; "
             + "object-src 'none'; "
             + "base-uri 'self'; "
@@ -79,7 +81,8 @@ public class SecurityConfig {
                         .contentSecurityPolicy(csp -> csp.policyDirectives(STRICT_CSP))
                         .frameOptions(HeadersConfigurer.FrameOptionsConfig::deny)
                         .referrerPolicy(referrer -> referrer.policy(
-                                ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER)))
+                                ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
+                        .addHeaderWriter(new StaticHeadersWriter("Permissions-Policy", "microphone=(self)")))
                 .build();
     }
 

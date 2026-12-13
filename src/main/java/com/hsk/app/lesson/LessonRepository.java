@@ -1,8 +1,11 @@
 package com.hsk.app.lesson;
 
+import com.hsk.app.audio.AudioKeyGenerator;
+import com.hsk.app.audio.AudioRepository;
 import com.hsk.app.dictionary.DictionaryModels.HskEntrySummary;
 import com.hsk.app.dictionary.DictionaryModels.PhraseDto;
 import com.hsk.app.dictionary.DictionaryRepository;
+import com.hsk.app.lesson.LessonModels.GrammarExampleDto;
 import com.hsk.app.lesson.LessonModels.GrammarNoteDto;
 import com.hsk.app.lesson.LessonModels.LessonCharacterDto;
 import com.hsk.app.lesson.LessonModels.LessonProgressDto;
@@ -43,19 +46,27 @@ public class LessonRepository {
     private final DictionaryRepository dictionaryRepository;
 
     /**
+     * Audio repository used to resolve available grammar example clip keys.
+     */
+    private final AudioRepository audioRepository;
+
+    /**
      * Constructs the lesson repository.
      *
      * @param jdbcTemplate JDBC template
      * @param objectMapper Jackson JSON object mapper
      * @param dictionaryRepository dictionary repository
+     * @param audioRepository audio repository
      */
     public LessonRepository(
             JdbcTemplate jdbcTemplate,
             ObjectMapper objectMapper,
-            DictionaryRepository dictionaryRepository) {
+            DictionaryRepository dictionaryRepository,
+            AudioRepository audioRepository) {
         this.jdbcTemplate = jdbcTemplate;
         this.objectMapper = objectMapper;
         this.dictionaryRepository = dictionaryRepository;
+        this.audioRepository = audioRepository;
     }
 
     /**
@@ -134,7 +145,20 @@ public class LessonRepository {
                             grammarNotes);
                 },
                 lessonId);
-        return rows.stream().findFirst();
+        if (rows.isEmpty()) {
+            return Optional.empty();
+        }
+        LessonHeader raw = rows.get(0);
+        return Optional.of(new LessonHeader(
+                raw.id(),
+                raw.slug(),
+                raw.hskLevel(),
+                raw.lessonNumber(),
+                raw.title(),
+                raw.summary(),
+                raw.estimatedMinutes(),
+                raw.objectives(),
+                hydrateGrammarAudio(raw.grammarNotes())));
     }
 
     /**
@@ -212,7 +236,8 @@ public class LessonRepository {
      */
     public List<PhraseDto> findLessonPhrases(long lessonId) {
         return jdbcTemplate.query(
-                "SELECT p.id, p.hsk_level, p.chinese_text, p.pinyin_tone, p.english_translation, p.tokens_json "
+                "SELECT p.id, p.hsk_level, p.chinese_text, p.pinyin_tone, p.english_translation, "
+                        + "p.tokens_json, p.audio_clip_key "
                         + "FROM example_phrases p "
                         + "INNER JOIN lesson_phrases lp ON lp.phrase_id = p.id "
                         + "WHERE lp.lesson_id = ? ORDER BY lp.display_order ASC",
@@ -226,7 +251,8 @@ public class LessonRepository {
                             rs.getString("chinese_text"),
                             rs.getString("pinyin_tone"),
                             rs.getString("english_translation"),
-                            tokens);
+                            tokens,
+                            rs.getString("audio_clip_key"));
                 },
                 lessonId);
     }
@@ -326,6 +352,44 @@ public class LessonRepository {
                 nowStr,
                 completedAt,
                 nowStr);
+    }
+
+    /**
+     * Populates {@code audioClipKey} on each lesson grammar example whose deterministic key exists in
+     * {@code audio_clips}.
+     *
+     * @param notes deserialized grammar note DTOs
+     * @return grammar notes with resolved {@code audioClipKey} fields
+     */
+    private List<GrammarNoteDto> hydrateGrammarAudio(List<GrammarNoteDto> notes) {
+        if (notes == null || notes.isEmpty()) {
+            return List.of();
+        }
+        List<String> candidateKeys = new ArrayList<>();
+        for (GrammarNoteDto note : notes) {
+            if (note.examples() == null) {
+                continue;
+            }
+            for (GrammarExampleDto ex : note.examples()) {
+                candidateKeys.add(AudioKeyGenerator.forGrammarExample(ex.chinese()));
+            }
+        }
+        Set<String> existingKeys = audioRepository.findExistingClipKeys(candidateKeys);
+        List<GrammarNoteDto> hydrated = new ArrayList<>(notes.size());
+        for (GrammarNoteDto note : notes) {
+            List<GrammarExampleDto> examples = note.examples() == null ? List.of() : note.examples().stream()
+                    .map(ex -> {
+                        String key = AudioKeyGenerator.forGrammarExample(ex.chinese());
+                        return new GrammarExampleDto(
+                                ex.chinese(),
+                                ex.pinyin(),
+                                ex.english(),
+                                existingKeys.contains(key) ? key : null);
+                    })
+                    .toList();
+            hydrated.add(new GrammarNoteDto(note.title(), note.pattern(), note.explanation(), examples));
+        }
+        return hydrated;
     }
 
     /**

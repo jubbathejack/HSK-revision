@@ -12,12 +12,13 @@ server {
     # auth_basic "HSK 3.0 Practice";
     # auth_basic_user_file /etc/nginx/.htpasswd;
 
-    # Keep body size bounded (increase to 2M if enabling the speech stretch goal later)
-    client_max_body_size 512k;
+    # Allow bounded 16 kHz mono WAV speech evaluation uploads (up to 1.5 MiB WAV)
+    client_max_body_size 2m;
 
     location / {
         proxy_pass http://hsk-revision:8080;
         proxy_http_version 1.1;
+        proxy_read_timeout 30s;
 
         proxy_set_header Host $http_host;
         proxy_set_header X-Real-IP $remote_addr;

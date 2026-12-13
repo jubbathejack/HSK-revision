@@ -24,6 +24,7 @@ public final class DictionaryModels {
      * @param posTags part-of-speech tags
      * @param definition clean English gloss
      * @param fullDefinition full definition string including POS
+     * @param audioClipKey deterministic offline audio clip key, or {@code null} if unavailable
      */
     public record ReadingDto(
             long id,
@@ -32,7 +33,8 @@ public final class DictionaryModels {
             String pinyinNumbered,
             String posTags,
             String definition,
-            String fullDefinition) {
+            String fullDefinition,
+            String audioClipKey) {
     }
 
     /**
@@ -82,6 +84,7 @@ public final class DictionaryModels {
      * @param pinyinTone tone-marked pinyin
      * @param englishTranslation English translation
      * @param tokens segmented tokens for tap-to-define UI
+     * @param audioClipKey deterministic offline audio clip key, or {@code null} if unavailable
      */
     public record PhraseDto(
             long id,
@@ -89,7 +92,8 @@ public final class DictionaryModels {
             String chineseText,
             String pinyinTone,
             String englishTranslation,
-            List<String> tokens) {
+            List<String> tokens,
+            String audioClipKey) {
     }
 
     /**
@@ -103,7 +107,7 @@ public final class DictionaryModels {
      * @param characters individual character breakdowns
      * @param phrases example phrases containing this word
      * @param enrolledInSrs whether the word is enrolled in SRS flashcards
-     * @param audioUrl optional future audio URL ({@code null} in v1)
+     * @param audioUrl optional audio playback URL, or {@code null} if unavailable
      */
     public record HskEntryDetail(
             long id,

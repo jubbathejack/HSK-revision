@@ -19,9 +19,13 @@ const STEP_LABELS = [
  *   openEntryDetailModal: Function,
  *   showWordLookupModal: Function,
  *   openModal: Function,
- *   enrollEntry: Function
+ *   enrollEntry: Function,
+ *   audioPlayer: { stop: Function },
+ *   createAudioControls: Function,
+ *   createSpeakToggle: Function,
+ *   disposeSpeechWidgets: Function
  * }} deps
- * @returns {{ init: Function, onTabActivated: Function, openLesson: Function }}
+ * @returns {{ init: Function, onTabActivated: Function, openLesson: Function, stopAnimations: Function }}
  */
 export function createLessonsController(deps) {
   const {
@@ -33,6 +37,10 @@ export function createLessonsController(deps) {
     showWordLookupModal,
     openModal,
     enrollEntry,
+    audioPlayer,
+    createAudioControls,
+    createSpeakToggle,
+    disposeSpeechWidgets,
   } = deps;
 
   const state = {
@@ -64,6 +72,12 @@ export function createLessonsController(deps) {
   }
 
   function stopAnimations() {
+    if (audioPlayer) {
+      audioPlayer.stop();
+    }
+    if (disposeSpeechWidgets) {
+      disposeSpeechWidgets('lessons');
+    }
     if (state.hwCanvas) {
       state.hwCanvas.stopAnimation();
     }
@@ -432,17 +446,30 @@ export function createLessonsController(deps) {
         enrollBtn.textContent = 'In Flashcards ✓';
       });
 
+      const primaryReading = (entry.readings || []).find((r) => r.primary) || entry.readings?.[0];
+      const speakToggle = createSpeakToggle
+        ? createSpeakToggle({
+          targetType: 'entry',
+          entryId: entry.id,
+          expectedText: entry.simplified,
+          expectedPinyin: primaryReading?.pinyinNumbered || primaryReading?.pinyinTone || '',
+        }, { scope: 'lessons', compact: true, label: 'Speak' })
+        : null;
+
       const card = el('div', { className: 'card lesson-vocab-card' }, [
         el('div', { className: 'entry-top' }, [
           el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
           hskBadge(entry.hskLevel),
         ]),
         el('div', { className: 'lesson-vocab-readings' }, (entry.readings || []).map((r) => el('p', {
-          className: 'lesson-vocab-reading',
+          className: 'lesson-vocab-reading reading-audio-row',
         }, [
           r.primary ? '' : 'also: ',
           el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
           ` — ${r.fullDefinition}`,
+          createAudioControls ? createAudioControls(el, r.audioClipKey, {
+            label: `Play ${entry.simplified} (${r.pinyinTone})`,
+          }) : null,
         ]))),
         el('div', { className: 'toolbar-actions' }, [
           el('button', {
@@ -450,7 +477,9 @@ export function createLessonsController(deps) {
             onClick: () => openEntryDetailModal(entry.id),
           }, ['Details']),
           enrollBtn,
+          speakToggle ? speakToggle.button : null,
         ]),
+        speakToggle ? speakToggle.slot : null,
       ]);
       grid.appendChild(card);
     }
@@ -460,6 +489,8 @@ export function createLessonsController(deps) {
     recCb.checked = true;
     const recallCb = el('input', { type: 'checkbox' });
     const hwCb = el('input', { type: 'checkbox' });
+    const listenCb = el('input', { type: 'checkbox' });
+    const speakCb = el('input', { type: 'checkbox' });
 
     const enrollFeedback = el('div', {
       className: state.enrollFeedbackText
@@ -476,6 +507,8 @@ export function createLessonsController(deps) {
         el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
         el('label', { className: 'checkbox-label' }, [recallCb, 'Recall (Meaning → Hanzi)']),
         el('label', { className: 'checkbox-label' }, [hwCb, 'Writing (Strict Stroke)']),
+        el('label', { className: 'checkbox-label' }, [listenCb, 'Listening (Audio → Meaning)']),
+        el('label', { className: 'checkbox-label' }, [speakCb, 'Speaking (Say Word & Tones)']),
       ]),
       el('div', { className: 'toolbar-actions' }, [
         el('button', {
@@ -485,6 +518,8 @@ export function createLessonsController(deps) {
             if (recCb.checked) cardTypes.push('recognition');
             if (recallCb.checked) cardTypes.push('recall');
             if (hwCb.checked) cardTypes.push('handwriting');
+            if (listenCb.checked) cardTypes.push('listening');
+            if (speakCb.checked) cardTypes.push('speaking');
             if (cardTypes.length === 0) {
               state.enrollFeedbackOk = false;
               state.enrollFeedbackText = 'Select at least one flashcard mode.';
@@ -534,24 +569,42 @@ export function createLessonsController(deps) {
       el('h3', { className: 'grammar-title' }, [note.title]),
       el('div', { className: 'grammar-pattern', lang: 'zh-Hans' }, [note.pattern]),
       el('p', { className: 'grammar-explanation' }, [note.explanation]),
-      el('div', { className: 'grammar-examples' }, (note.examples || []).map((ex) => el('div', {
-        className: 'grammar-example-item',
-      }, [
-        el('button', {
-          className: 'grammar-example-cn',
-          lang: 'zh-Hans',
-          onClick: () => showWordLookupModal(ex.chinese.slice(0, 32)),
-        }, [ex.chinese]),
-        el('div', { className: 'pinyin-text' }, [ex.pinyin]),
-        el('div', { className: 'muted' }, [ex.english]),
-      ]))),
+      el('div', { className: 'grammar-examples' }, (note.examples || []).map((ex) => {
+        const exSpeakToggle = createSpeakToggle
+          ? createSpeakToggle({
+            targetType: 'lesson_phrase',
+            expectedText: ex.chinese,
+            expectedPinyin: ex.pinyin,
+          }, { scope: 'lessons', compact: true, label: 'Speak' })
+          : null;
+        return el('div', {
+          className: 'grammar-example-item',
+        }, [
+          el('div', { className: 'entry-top' }, [
+            el('button', {
+              className: 'grammar-example-cn',
+              lang: 'zh-Hans',
+              onClick: () => showWordLookupModal(ex.chinese.slice(0, 32)),
+            }, [ex.chinese]),
+            el('div', { className: 'phrase-meta-actions' }, [
+              createAudioControls ? createAudioControls(el, ex.audioClipKey, {
+                label: `Play example ${ex.chinese}`,
+              }) : null,
+              exSpeakToggle ? exSpeakToggle.button : null,
+            ]),
+          ]),
+          el('div', { className: 'pinyin-text' }, [ex.pinyin]),
+          el('div', { className: 'muted' }, [ex.english]),
+          exSpeakToggle ? exSpeakToggle.slot : null,
+        ]);
+      })),
     ])));
     container.appendChild(grammarStack);
 
     const phrasesCard = el('div', { className: 'card progress-stack' }, [
       el('h3', { className: 'lesson-section-heading' }, ['Contextual Example Phrases']),
       el('p', { className: 'muted' }, ['Tap any segmented word to open its dictionary definition and character stroke order.']),
-      ...(lesson.phrases || []).map((p) => renderPhraseElement(p)),
+      ...(lesson.phrases || []).map((p) => renderPhraseElement(p, { scope: 'lessons' })),
     ]);
     container.appendChild(phrasesCard);
 
@@ -978,6 +1031,9 @@ export function createLessonsController(deps) {
           el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
         ]),
         el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]),
+        (q.audioClipKey && createAudioControls) ? el('div', { className: 'audio-prompt-box' }, [
+          createAudioControls(el, q.audioClipKey, { label: 'Play question audio' }),
+        ]) : null,
         q.hintText ? el('div', { className: 'muted' }, [
           q.questionType === 'tone' ? `Meaning: ${q.hintText}` : q.hintText,
         ]) : null,
@@ -1083,5 +1139,6 @@ export function createLessonsController(deps) {
       }
     },
     openLesson,
+    stopAnimations,
   };
 }

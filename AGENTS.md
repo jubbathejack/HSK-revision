@@ -12,21 +12,23 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
 
 ## 2. Repository Map
 - `src/main/java/com/hsk/app/`
+  - `audio/`: Offline MP3 clip indexing & Range-capable streaming (`AudioProperties`, `AudioKeyGenerator`, `AudioModels`, `AudioRepository`, `AudioSeeder` `@Order(3)`, `AudioService`, `AudioController` `/api/audio/**`).
   - `config/`: `SecurityConfig` (CSP, CSRF cookie, passwordless NGINX compatibility), `HealthController` (`GET /api/health`).
   - `dataprep/`: `PdfVocabularyExtractor`, `PinyinNormalizer`.
   - `dictionary/`: HSK 1–3 + CC-CEDICT search, FTS5 queries, phrase lookup, `OfflineDataSeeder` (`@Order(1)`).
   - `handwriting/`: `StrictStrokeMatcher` (strict sequential stroke order `0..N-1`, count, direction, path similarity), `HandwritingController`/`Service`/`Repository`.
   - `lesson/`: 50 thematic lessons, `LessonSeeder` (`@Order(2)`), `LessonController` (`/api/lessons/**`), `LessonService`, `LessonRepository`, `LessonModels`.
-  - `practice/`: Mixed/mode-specific quizzes (`hanzi_to_meaning`, `meaning_to_hanzi`, `cloze`, `tone`, `handwriting`) and lesson checkpoint quizzes.
-  - `progress/`: Study analytics, streaks, weak items, per-level mastery & lesson completion, JSON export/import backup.
-  - `srs/`: SM-2 spaced-repetition scheduler (`Sm2SrsScheduler`), decks, and review logs.
+  - `practice/`: Mixed/mode-specific quizzes (`hanzi_to_meaning`, `meaning_to_hanzi`, `cloze`, `tone`, `handwriting`, `listening`, `speaking`) and lesson checkpoint quizzes.
+  - `progress/`: Study analytics, streaks (SRS, handwriting, quizzes, lessons, speaking), weak items (`speechFails`), per-level mastery & lesson completion, JSON export/import backup (`lessonProgress`, `speechAttempts`).
+  - `speech/`: Offline Mandarin ASR (`SherpaOnnxSpeechRecognizer` via `sherpa-onnx-jvm`), `WavAudioValidator`, `ToneSandhiNormalizer`, YIN F0 `ToneAnalyzer`, `PronunciationEvaluator`, `SpeechRepository`, `SpeechController` (`/api/speech/**`).
+  - `srs/`: SM-2 spaced-repetition scheduler (`Sm2SrsScheduler`), decks (`recognition`, `recall`, `handwriting`, `listening`, `speaking`), and review logs.
 - `src/main/resources/`
-  - `application.yml`: Port `8080`, SQLite datasource (`HSK_DB_PATH`, default `/tmp/hsk-dev.db`), Hikari `maximum-pool-size: 1`, SQLite PRAGMAs (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`).
-  - `db/migration/`: `V1__initial_schema.sql` (core vocab, strokes, phrases, SRS, handwriting, quizzes), `V2__lessons_schema.sql` (`lessons`, `lesson_entries`, `lesson_characters`, `lesson_phrases`, `lesson_progress`, `quiz_sessions.lesson_id`).
-  - `data/`: Bundled offline datasets (`hsk-vocab-1-3.json`, `lessons-1-3.json`, `hanzi-strokes.json.gz`, `example-phrases.json.gz`, `cedict-simplified.tsv.gz`). **Note:** `.gitignore` has `data/`, so `src/main/resources/data/` files are untracked by git; regenerate lessons with `data-prep/build_lessons.py` if missing.
-  - `static/`: `index.html`, `styles.css`, `manifest.webmanifest`, `icon.svg`, `fonts/` (`LXGWWenKaiGB-Regular.woff2` + `OFL-LXGW-WenKai-GB.txt`), and `js/` (`api.js`, `canvas.js`, `lessons.js`, `app.js`).
-- `src/test/java/com/hsk/app/`: `HskApplicationTests` (MockMvc integration), `LessonServiceTest`, `StrictStrokeMatcherTest`, `Sm2SrsSchedulerTest`, `PinyinNormalizerTest`.
-- `data-prep/`: `build_offline_datasets.py`, `build_lessons.py`, `build_font.py`.
+  - `application.yml`: Port `8080`, SQLite datasource (`HSK_DB_PATH`, default `/tmp/hsk-dev.db`), audio directory (`HSK_AUDIO_DIR`, default `data/audio`), speech config (`HSK_SPEECH_*`), Hikari `maximum-pool-size: 1`, SQLite PRAGMAs (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`).
+  - `db/migration/`: `V1__initial_schema.sql` (core vocab, strokes, phrases, SRS, handwriting, quizzes), `V2__lessons_schema.sql` (`lessons`, `lesson_entries`, `lesson_characters`, `lesson_phrases`, `lesson_progress`, `quiz_sessions.lesson_id`), `V3__audio_clips_schema.sql` (`audio_clips`, `audio_clip_key` columns on readings and phrases), `V4__speech_attempts_schema.sql` (`speech_attempts`).
+  - `data/`: Bundled offline datasets (`hsk-vocab-1-3.json`, `lessons-1-3.json`, `hanzi-strokes.json.gz`, `example-phrases.json.gz`, `cedict-simplified.tsv.gz`). **Note:** `.gitignore` has `data/`, so `src/main/resources/data/`, `data/audio/`, and `data/models/asr/` files are untracked by git; regenerate lessons with `data-prep/build_lessons.py`, audio clips with `./data-prep/build_audio.sh`, and ASR model with `./data-prep/fetch_asr_model.sh`.
+  - `static/`: `index.html`, `styles.css`, `manifest.webmanifest`, `icon.svg`, `fonts/` (`LXGWWenKaiGB-Regular.woff2` + `OFL-LXGW-WenKai-GB.txt`), and `js/` (`api.js`, `audio.js`, `canvas.js`, `lessons.js`, `pcm-worklet.js`, `speech.js`, `app.js`).
+- `src/test/java/com/hsk/app/`: `HskApplicationTests` (MockMvc integration), `AudioKeyGeneratorTest`, `AudioServiceTest`, `AudioStreamingIntegrationTest`, `WavAudioValidatorTest`, `ToneSandhiNormalizerTest`, `ToneAnalyzerTest`, `PronunciationEvaluatorTest`, `SpeechControllerIntegrationTest`, `LessonServiceTest`, `StrictStrokeMatcherTest`, `Sm2SrsSchedulerTest`, `PinyinNormalizerTest`.
+- `data-prep/`: `build_offline_datasets.py`, `build_lessons.py`, `build_font.py`, `build_audio.py`, `build_audio.sh`, `Dockerfile.audio`, `fetch_asr_model.sh`.
 - `config/checkstyle/checkstyle.xml`: Enforces Javadoc on all scopes down to `private`.
 - Deployment: `Dockerfile`, `compose.yaml`, `compose.test-nginx.yaml`, `nginx.conf.example`, `nginx.test.conf`.
 
@@ -70,14 +72,16 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
 - Startup seeders are strictly ordered and idempotent:
   1. `OfflineDataSeeder` (`@Order(1)`) populates `hsk_entries`, `hanzi_characters`, `example_phrases`, and `cedict_entries` if `hsk_entries` is empty.
   2. `LessonSeeder` (`@Order(2)`) populates `lessons` and link tables if `lessons` is empty.
+  3. `AudioSeeder` (`@Order(3)`) indexes `audio-manifest.json` from `HSK_AUDIO_DIR` (when present) into `audio_clips` and links `audio_clip_key` on `hsk_entry_readings` and `example_phrases`.
 
 ### Security, CSRF & Content-Security-Policy
 - **NGINX Basic Auth compatibility:** `SecurityConfig` disables `httpBasic`, `formLogin`, and `logout`, and excludes `UserDetailsServiceAutoConfiguration` so forwarded `Authorization` headers do not trigger upstream 401 challenges.
 - **CSRF:** Cookie-based `CookieCsrfTokenRepository.withHttpOnlyFalse()` + `CsrfCookieFilter` materializing `XSRF-TOKEN`.
   - Frontend: always use `apiRequest()` in `src/main/resources/static/js/api.js` (auto-fetches `/api/health` if `XSRF-TOKEN` cookie is absent and attaches `X-XSRF-TOKEN`).
   - Tests: all mutating MockMvc requests (`POST`, etc.) require `.with(csrf())`.
-- **Strict CSP (`SecurityConfig.STRICT_CSP`):** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; ...`
+- **Strict CSP (`SecurityConfig.STRICT_CSP`):** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; ... media-src 'self' blob:; worker-src 'self';` + `Permissions-Policy: microphone=(self)`.
   - **Do NOT** use `innerHTML`, inline `<script>`, external URLs, or inline `style="..."` attributes in new HTML/JS. Build DOM via `el()` in `app.js`, put styles in `styles.css`, and use native `<progress>` or CSS classes instead of inline styles.
+  - **File uploads:** Use `apiUpload()` in `src/main/resources/static/js/api.js` for multipart `FormData` requests so `X-XSRF-TOKEN` is attached without forcing `Content-Type: application/json`.
 
 ### Frontend & Touch Support
 - `HanziCanvas` (`src/main/resources/static/js/canvas.js`) operates in canonical `1024x1024` coordinates using Pointer Events (`touch-action: none` for iPad/Apple Pencil & iPhone).
@@ -85,5 +89,5 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
 - Keep interactive controls at least `44px` tall for touch ergonomics (`@media (max-width: 820px)` uses a sticky bottom `.mobile-nav`).
 
 ### Progress Backups & Integration Test Isolation
-- **Backups (`ProgressModels`):** `schemaVersion` remains `1`. New backup fields (`lessonProgress`) must stay optional/nullable on import and match records by portable natural keys (`simplified`+`hskLevel`, `charUtf8`, lesson `slug`) rather than auto-increment IDs.
+- **Backups (`ProgressModels`):** `schemaVersion` remains `1`. New backup fields (`lessonProgress`, `speechAttempts`) must stay optional/nullable on import and match records by portable natural keys (`simplified`+`hskLevel`, `charUtf8`, lesson `slug`, `chineseText`) rather than auto-increment IDs.
 - **Test isolation (`HskApplicationTests`):** All integration tests share `/tmp/hsk-integration-test.db` (cleaned once in `@BeforeAll`). Because `SrsService.getStudySession` auto-enrolls HSK Level 1 `recognition` cards when Level 1 has 0 enrolled cards, any new test exercising SRS enrollment or lesson quizzes should target an **HSK Level 2** lesson/scope (or non-`recognition` card type) so `flashcardsPracticeAndProgressBackupWorkEndToEnd` stays independent of JUnit method execution order.

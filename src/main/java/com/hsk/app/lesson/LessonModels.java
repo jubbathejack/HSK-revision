@@ -28,8 +28,9 @@ public final class LessonModels {
      * @param chinese Simplified Chinese example sentence
      * @param pinyin tone-marked pinyin transcription
      * @param english English translation
+     * @param audioClipKey deterministic offline audio clip key, or {@code null} if unavailable
      */
-    public record GrammarExampleDto(String chinese, String pinyin, String english) {
+    public record GrammarExampleDto(String chinese, String pinyin, String english, String audioClipKey) {
     }
 
     /**
@@ -182,10 +183,11 @@ public final class LessonModels {
     /**
      * Request enrolling all vocabulary entries of a lesson into spaced-repetition flashcards.
      *
-     * @param cardTypes list of card modes to enroll ({@code recognition}, {@code recall}, {@code handwriting})
+     * @param cardTypes list of card modes to enroll
+     *                  ({@code recognition}, {@code recall}, {@code handwriting}, or {@code listening})
      */
     public record LessonEnrollSrsRequest(
-            @NotEmpty @Size(max = 3) List<@Pattern(regexp = "recognition|recall|handwriting") String> cardTypes) {
+            @NotEmpty @Size(max = 5) List<@Pattern(regexp = "recognition|recall|handwriting|listening|speaking") String> cardTypes) {
     }
 
     /**

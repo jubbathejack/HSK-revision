@@ -27,13 +27,15 @@ public final class PracticeModels {
      *
      * @param level HSK level filter ({@code 0} for all levels 1–3, or {@code 1..9})
      * @param mode quiz mode ({@code mixed}, {@code hanzi_to_meaning}, {@code meaning_to_hanzi},
-     *             {@code cloze}, {@code tone}, or {@code handwriting})
+     *             {@code cloze}, {@code tone}, {@code handwriting}, {@code listening}, or {@code speaking})
      * @param count number of questions to generate (1–30)
      * @param focusWeak whether to prioritize weak items from SRS/quizzes/handwriting
      */
     public record StartQuizRequest(
             @Min(0) @Max(9) int level,
-            @NotBlank @Pattern(regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting") String mode,
+            @NotBlank @Pattern(
+                    regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|listening|speaking")
+            String mode,
             @Min(1) @Max(30) int count,
             boolean focusWeak) {
     }
@@ -47,6 +49,7 @@ public final class PracticeModels {
      * @param hintText secondary hint (e.g., pinyin or English translation)
      * @param options multiple-choice options, or empty for handwriting questions
      * @param targetCharacter single CJK character for {@code handwriting} prompts, or {@code null}
+     * @param audioClipKey deterministic offline audio clip key for audio playback, or {@code null}
      */
     public record QuizQuestionDto(
             long entryId,
@@ -54,7 +57,8 @@ public final class PracticeModels {
             String promptText,
             String hintText,
             List<String> options,
-            String targetCharacter) {
+            String targetCharacter,
+            String audioClipKey) {
     }
 
     /**
@@ -78,17 +82,21 @@ public final class PracticeModels {
      * @param entryId HSK entry ID
      * @param questionType question format
      * @param promptText original question prompt
-     * @param submittedAnswer selected option text (or {@code "handwriting"} when strokes are provided)
+     * @param submittedAnswer selected option text (or {@code "handwriting"} / {@code "speaking"})
      * @param strokes optional captured strokes when {@code questionType} is {@code handwriting}
      * @param targetCharacter optional target character for {@code handwriting} questions
+     * @param speechAttemptId optional persisted speech attempt ID for {@code speaking} questions
      */
     public record QuizAnswerSubmission(
             @Min(1) long entryId,
-            @NotBlank @Pattern(regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting") String questionType,
+            @NotBlank @Pattern(
+                    regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|listening|speaking")
+            String questionType,
             @NotBlank @Size(max = 300) String promptText,
             @Size(max = 300) String submittedAnswer,
             @Size(max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>> strokes,
-            @Size(max = 4) String targetCharacter) {
+            @Size(max = 4) String targetCharacter,
+            @Min(1) Long speechAttemptId) {
     }
 
     /**

@@ -1114,3 +1114,298 @@ select, input[type="text"], input[type="search"] {
 .progress-level-block {
   margin-bottom: 12px;
 }
+
+/* Offline Audio Controls */
+.audio-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.audio-controls-slot {
+  margin-top: 6px;
+}
+
+.reading-audio-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.phrase-meta-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.audio-prompt-box {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 12px 0;
+}
+
+.btn-audio {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 8px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-audio:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.btn-audio-compact {
+  padding: 6px 10px;
+}
+
+.btn-audio-slow {
+  font-variant-numeric: tabular-nums;
+}
+
+.btn-audio.is-playing {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+/* Offline Speech Practice & Evaluation Widget */
+.speech-widget {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.speech-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn-record {
+  min-height: 44px;
+  min-width: 148px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  color: var(--accent-dark);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.btn-record.is-recording {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn-record:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.mic-level {
+  flex: 1 1 110px;
+  height: 10px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--border);
+}
+
+.mic-level::-webkit-progress-bar {
+  background: var(--border);
+  border-radius: 999px;
+}
+
+.mic-level::-webkit-progress-value {
+  background: var(--ok);
+  border-radius: 999px;
+}
+
+.mic-level::-moz-progress-bar {
+  background: var(--ok);
+  border-radius: 999px;
+}
+
+.speech-status {
+  font-size: 13px;
+}
+
+.speech-result {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.speech-result.hidden,
+.hidden {
+  display: none;
+}
+
+.speech-transcript-row {
+  font-size: 15px;
+}
+
+.syllable-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.syllable-chip {
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.syllable-chip.ok {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+}
+
+.syllable-chip.warn {
+  border-color: var(--warn);
+  background: var(--warn-soft);
+}
+
+.syllable-chip.bad {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.syllable-char {
+  font-family: var(--font-hanzi);
+  font-size: 20px;
+}
+
+.syllable-meta {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.speech-tips-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  color: var(--text);
+}
+
+.pitch-canvas {
+  width: 100%;
+  max-width: 360px;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.btn-speak-toggle {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.btn-speak-toggle:hover,
+.btn-speak-toggle.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+}
+
+.btn-speak-toggle.btn-speak-compact {
+  padding: 6px 10px;
+}
+
+.speech-toggle-slot {
+  margin-top: 8px;
+}
+
+.modal-speech-box {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.reading-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+
+.reading-pill-btn {
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.reading-pill-btn.active {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+
+.speech-quiz-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.speech-suggestion-banner {
+  margin-top: 10px;
+}
+
+.btn.suggested-rating {
+  outline: 3px solid var(--text);
+  outline-offset: 2px;
+}

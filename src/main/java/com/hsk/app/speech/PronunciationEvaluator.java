@@ -1,0 +1,680 @@
+package com.hsk.app.speech;
+
+import com.hsk.app.dataprep.PinyinNormalizer;
+import com.hsk.app.speech.SpeechModels.RecognitionResult;
+import com.hsk.app.speech.SpeechModels.RecognitionToken;
+import com.hsk.app.speech.SpeechModels.SpeechEvaluateResponse;
+import com.hsk.app.speech.SpeechModels.SyllableEvaluationDto;
+import com.hsk.app.speech.ToneAnalyzer.SyllableToneResult;
+import com.hsk.app.speech.ToneAnalyzer.UtterancePitch;
+import com.hsk.app.speech.ToneSandhiNormalizer.SandhiSyllable;
+import com.hsk.app.speech.WavAudioValidator.ValidatedAudio;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import org.springframework.stereotype.Component;
+
+/**
+ * Evaluates Mandarin pronunciation by combining ASR character-to-pinyin alignment (initial/final
+ * diagnostics), Mandarin tone sandhi normalization, and acoustic YIN F0 pitch contour analysis.
+ */
+@Component
+public class PronunciationEvaluator {
+
+    /**
+     * Maximum Chinese word span checked during greedy longest-match pinyin lookup.
+     */
+    private static final int MAX_WORD_LOOKUP_LEN = 4;
+
+    /**
+     * Common Mandarin consonant initial confusion pairs awarded partial credit and specific tips.
+     */
+    private static final Map<String, String> INITIAL_CONFUSION_TIPS = Map.ofEntries(
+            Map.entry("zh:z", "Curl the tongue tip back slightly for retroflex 'zh' (vs flat 'z')."),
+            Map.entry("z:zh", "Keep the tongue tip flat behind the teeth for 'z' (vs retroflex 'zh')."),
+            Map.entry("ch:c", "Curl the tongue tip back slightly for retroflex 'ch' (vs flat 'c')."),
+            Map.entry("c:ch", "Keep the tongue tip flat behind the teeth for 'c' (vs retroflex 'ch')."),
+            Map.entry("sh:s", "Curl the tongue tip back slightly for retroflex 'sh' (vs flat 's')."),
+            Map.entry("s:sh", "Keep the tongue tip flat behind the teeth for 's' (vs retroflex 'sh')."),
+            Map.entry("l:n", "Release air around the sides of the tongue for 'l' (vs nasal 'n')."),
+            Map.entry("n:l", "Let air resonate through the nose for 'n' (vs lateral 'l')."),
+            Map.entry("r:l", "Curl the tongue back without touching the roof for 'r'."),
+            Map.entry("l:r", "Touch the tongue tip lightly behind the upper teeth for 'l'."),
+            Map.entry("j:zh", "Press the tongue blade against the hard palate with spread lips for 'j'."),
+            Map.entry("q:ch", "Press the tongue blade against the hard palate with strong air puff for 'q'."),
+            Map.entry("x:sh", "Flatten the tongue blade near the hard palate with spread lips for 'x'."),
+            Map.entry("b:p", "Reduce the burst of air on unaspirated 'b' (vs aspirated 'p')."),
+            Map.entry("p:b", "Release a strong puff of air on aspirated 'p' (vs 'b')."),
+            Map.entry("d:t", "Reduce the burst of air on unaspirated 'd' (vs aspirated 't')."),
+            Map.entry("t:d", "Release a strong puff of air on aspirated 't' (vs 'd')."),
+            Map.entry("g:k", "Reduce the burst of air on unaspirated 'g' (vs aspirated 'k')."),
+            Map.entry("k:g", "Release a strong puff of air on aspirated 'k' (vs 'g').")
+    );
+
+    /**
+     * Common Mandarin vowel/nasal final confusion pairs awarded partial credit and specific tips.
+     */
+    private static final Set<String> CLOSE_FINAL_PAIRS = Set.of(
+            "an:ang", "ang:an",
+            "en:eng", "eng:en",
+            "in:ing", "ing:in",
+            "ian:iang", "iang:ian",
+            "uan:uang", "uang:uan",
+            "u:v", "v:u",
+            "uo:o", "o:uo",
+            "ui:uei", "uei:ui",
+            "iu:iou", "iou:iu",
+            "un:uen", "uen:un"
+    );
+
+    /**
+     * Repository used to resolve recognized Simplified Chinese words/characters into pinyin.
+     */
+    private final SpeechRepository repository;
+
+    /**
+     * Acoustic tone pitch analyzer.
+     */
+    private final ToneAnalyzer toneAnalyzer;
+
+    /**
+     * Speech configuration properties providing pass threshold.
+     */
+    private final SpeechProperties properties;
+
+    /**
+     * Constructs the pronunciation evaluator.
+     *
+     * @param repository speech repository
+     * @param toneAnalyzer YIN tone analyzer
+     * @param properties speech properties
+     */
+    public PronunciationEvaluator(
+            SpeechRepository repository,
+            ToneAnalyzer toneAnalyzer,
+            SpeechProperties properties) {
+        this.repository = repository;
+        this.toneAnalyzer = toneAnalyzer;
+        this.properties = properties;
+    }
+
+    /**
+     * Evaluates an utterance against the expected Chinese text and canonical pinyin.
+     *
+     * @param targetType target context
+     * @param entryId optional HSK entry ID
+     * @param phraseId optional phrase ID
+     * @param expectedText expected Chinese text
+     * @param canonicalPinyin canonical tone-marked or numbered pinyin
+     * @param audio validated 16 kHz PCM samples and signal warnings
+     * @param recognition offline ASR output
+     * @return full pronunciation evaluation breakdown (with {@code attemptId == 0} prior to persistence)
+     */
+    public SpeechEvaluateResponse evaluate(
+            String targetType,
+            Long entryId,
+            Long phraseId,
+            String expectedText,
+            String canonicalPinyin,
+            ValidatedAudio audio,
+            RecognitionResult recognition) {
+        List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(expectedText, canonicalPinyin);
+        String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
+                PinyinNormalizer.toNumberedPinyin(canonicalPinyin));
+        String spokenExpectedPinyin = ToneSandhiNormalizer.toSpokenToneMarkedPinyin(expected);
+
+        String recognizedText = recognition.rawText() == null ? "" : recognition.rawText().trim();
+        List<RecognizedSyllable> recognized = resolveRecognizedSyllables(recognizedText, recognition.tokens());
+        String recognizedPinyin = formatRecognizedPinyin(recognized);
+
+        if (audio.silent() || expected.isEmpty()) {
+            List<SyllableEvaluationDto> emptySyllables = expected.stream()
+                    .map(s -> new SyllableEvaluationDto(
+                            s.character(),
+                            s.canonicalNumbered(),
+                            s.canonicalTone(),
+                            s.spokenTone(),
+                            "",
+                            null,
+                            false,
+                            false,
+                            false,
+                            0.0,
+                            s.sandhiNote(),
+                            "No speech detected for this syllable.",
+                            List.of()))
+                    .toList();
+            return new SpeechEvaluateResponse(
+                    0L,
+                    targetType,
+                    entryId,
+                    phraseId,
+                    expectedText,
+                    expectedPinyinTone,
+                    spokenExpectedPinyin,
+                    recognizedText,
+                    recognizedPinyin,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    false,
+                    audio.warnings(),
+                    emptySyllables,
+                    "No speech was detected. Please speak clearly into the microphone and try again.");
+        }
+
+        UtterancePitch pitch = toneAnalyzer.analyzeUtterance(audio.samples(), audio.sampleRateHz());
+        List<double[]> syllableBounds = resolveSyllableBounds(audio, expected.size(), recognized, recognition.tokens());
+        int[] alignment = alignSyllables(expected, recognized);
+
+        List<SyllableEvaluationDto> evals = new ArrayList<>(expected.size());
+        double segSum = 0.0;
+        double toneSum = 0.0;
+        int matchedCount = 0;
+        int omittedCount = 0;
+
+        for (int i = 0; i < expected.size(); i++) {
+            SandhiSyllable exp = expected.get(i);
+            int recIdx = alignment[i];
+            RecognizedSyllable rec = recIdx >= 0 ? recognized.get(recIdx) : null;
+            double[] bounds = syllableBounds.get(i);
+            boolean isFinal = (i == expected.size() - 1);
+
+            if (rec == null) {
+                omittedCount++;
+                evals.add(new SyllableEvaluationDto(
+                        exp.character(),
+                        exp.canonicalNumbered(),
+                        exp.canonicalTone(),
+                        exp.spokenTone(),
+                        "",
+                        null,
+                        false,
+                        false,
+                        false,
+                        0.0,
+                        exp.sandhiNote(),
+                        "Syllable was omitted or unclear.",
+                        List.of()));
+                continue;
+            }
+
+            matchedCount++;
+            SegmentalOutcome seg = scoreSegmentals(exp.baseSyllable(), rec.baseSyllable());
+
+            double tStart = rec.startSec() >= 0.0 ? rec.startSec() : bounds[0];
+            double tEnd = rec.endSec() > tStart ? rec.endSec() : bounds[1];
+            SyllableToneResult toneRes = toneAnalyzer.evaluateSyllable(
+                    pitch, tStart, tEnd, exp.spokenTone(), isFinal);
+
+            // Gently blend if F0 was ambiguous on an extremely brief syllable whose dictionary tone matches
+            double toneScore = toneRes.toneScore();
+            boolean toneCorrect = toneRes.toneCorrect();
+            if (toneRes.detectedTone() == null && rec.tone() == exp.spokenTone() && seg.score() >= 0.99) {
+                toneScore = Math.max(toneScore, 0.72);
+                toneCorrect = true;
+            }
+
+            double syllableScore = round3((0.60 * seg.score()) + (0.40 * toneScore));
+            segSum += seg.score();
+            toneSum += toneScore;
+
+            String note = combineFeedback(seg.tip(), toneRes.toneFeedback());
+            evals.add(new SyllableEvaluationDto(
+                    exp.character(),
+                    exp.canonicalNumbered(),
+                    exp.canonicalTone(),
+                    exp.spokenTone(),
+                    rec.numbered(),
+                    toneRes.detectedTone(),
+                    seg.initialCorrect(),
+                    seg.finalCorrect(),
+                    toneCorrect,
+                    syllableScore,
+                    exp.sandhiNote(),
+                    note,
+                    toneRes.pitchContour()));
+        }
+
+        int n = expected.size();
+        double segmentalScore = round3(segSum / n);
+        double toneScore = round3(toneSum / n);
+        double completenessScore = round3((double) matchedCount / n);
+        double overallScore = round3((0.50 * segmentalScore) + (0.35 * toneScore) + (0.15 * completenessScore));
+        boolean passed = overallScore >= properties.getPassThreshold() && omittedCount == 0;
+
+        String summary = buildSummary(passed, overallScore, segmentalScore, toneScore, omittedCount, evals);
+        return new SpeechEvaluateResponse(
+                0L,
+                targetType,
+                entryId,
+                phraseId,
+                expectedText,
+                expectedPinyinTone,
+                spokenExpectedPinyin,
+                recognizedText,
+                recognizedPinyin,
+                overallScore,
+                segmentalScore,
+                toneScore,
+                completenessScore,
+                passed,
+                audio.warnings(),
+                List.copyOf(evals),
+                summary);
+    }
+
+    /**
+     * Resolves recognized Chinese text into syllable entries using longest-match dictionary lookup
+     * and attaches token timestamps when available.
+     *
+     * @param recognizedText raw Chinese text from ASR
+     * @param tokens ASR tokens with timestamps
+     * @return ordered list of recognized syllables
+     */
+    private List<RecognizedSyllable> resolveRecognizedSyllables(
+            String recognizedText,
+            List<RecognitionToken> tokens) {
+        List<String> chars = ToneSandhiNormalizer.extractHanziCharacters(recognizedText);
+        if (chars.isEmpty()) {
+            return List.of();
+        }
+
+        List<double[]> charTimes = mapTokensToCharacters(chars, tokens);
+        List<RecognizedSyllable> result = new ArrayList<>(chars.size());
+        int idx = 0;
+        while (idx < chars.size()) {
+            int maxSpan = Math.min(MAX_WORD_LOOKUP_LEN, chars.size() - idx);
+            boolean matchedWord = false;
+            for (int len = maxSpan; len >= 2; len--) {
+                String candidate = String.join("", chars.subList(idx, idx + len));
+                Optional<String> wordPinyin = repository.findWordPinyinNumbered(candidate);
+                if (wordPinyin.isPresent()) {
+                    String normalized = normalizeNumberedPinyin(wordPinyin.get());
+                    String[] syls = normalized.isBlank() ? new String[0] : normalized.split("\\s+");
+                    if (syls.length == len) {
+                        for (int k = 0; k < len; k++) {
+                            double[] t = charTimes.get(idx + k);
+                            result.add(makeRecognizedSyllable(chars.get(idx + k), syls[k], t[0], t[1]));
+                        }
+                        idx += len;
+                        matchedWord = true;
+                        break;
+                    }
+                }
+            }
+            if (!matchedWord) {
+                String ch = chars.get(idx);
+                String numbered = repository.findWordPinyinNumbered(ch)
+                        .map(PronunciationEvaluator::normalizeNumberedPinyin)
+                        .or(() -> repository.findCharPinyin(ch).map(PinyinNormalizer::toNumberedPinyin))
+                        .orElse("");
+                String firstSyl = numbered.isBlank() ? "" : numbered.split("\\s+")[0];
+                double[] t = charTimes.get(idx);
+                result.add(makeRecognizedSyllable(ch, firstSyl, t[0], t[1]));
+                idx++;
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Maps ASR token timestamps sequentially onto extracted CJK characters.
+     *
+     * @param chars extracted CJK characters
+     * @param tokens ASR tokens with timestamps
+     * @return per-character {@code [startSec, endSec]} pairs (or {@code [-1, -1]} when unavailable)
+     */
+    private List<double[]> mapTokensToCharacters(List<String> chars, List<RecognitionToken> tokens) {
+        List<double[]> perChar = new ArrayList<>(chars.size());
+        List<double[]> tokenCharBounds = new ArrayList<>();
+        for (RecognitionToken tok : tokens) {
+            List<String> tokHanzi = ToneSandhiNormalizer.extractHanziCharacters(tok.text());
+            if (tokHanzi.isEmpty()) {
+                continue;
+            }
+            double step = Math.max(0.05, tok.durationSec()) / tokHanzi.size();
+            for (int k = 0; k < tokHanzi.size(); k++) {
+                tokenCharBounds.add(new double[]{
+                        tok.startSec() + (k * step),
+                        tok.startSec() + ((k + 1) * step)});
+            }
+        }
+        for (int i = 0; i < chars.size(); i++) {
+            if (i < tokenCharBounds.size()) {
+                perChar.add(tokenCharBounds.get(i));
+            } else {
+                perChar.add(new double[]{-1.0, -1.0});
+            }
+        }
+        return perChar;
+    }
+
+    /**
+     * Computes fallback syllable time intervals when ASR timestamps are absent.
+     *
+     * @param audio validated PCM audio
+     * @param expectedCount number of expected syllables
+     * @param recognized recognized syllables
+     * @param tokens raw ASR tokens
+     * @return ordered list of {@code [startSec, endSec]} intervals
+     */
+    private List<double[]> resolveSyllableBounds(
+            ValidatedAudio audio,
+            int expectedCount,
+            List<RecognizedSyllable> recognized,
+            List<RecognitionToken> tokens) {
+        if (recognized.size() == expectedCount
+                && recognized.stream().allMatch(r -> r.startSec() >= 0.0 && r.endSec() > r.startSec())) {
+            List<double[]> exact = new ArrayList<>(expectedCount);
+            for (RecognizedSyllable r : recognized) {
+                exact.add(new double[]{r.startSec(), r.endSec()});
+            }
+            return exact;
+        }
+        return toneAnalyzer.estimateEnergyBoundaries(audio.samples(), audio.sampleRateHz(), expectedCount);
+    }
+
+    /**
+     * Aligns expected syllables against recognized syllables using Needleman-Wunsch dynamic programming.
+     *
+     * @param expected expected sandhi syllables
+     * @param recognized recognized syllables
+     * @return array of length {@code expected.size()} holding matched index in {@code recognized}, or {@code -1}
+     */
+    private int[] alignSyllables(List<SandhiSyllable> expected, List<RecognizedSyllable> recognized) {
+        int m = expected.size();
+        int n = recognized.size();
+        int[] mapping = new int[m];
+        for (int i = 0; i < m; i++) {
+            mapping[i] = -1;
+        }
+        if (n == 0) {
+            return mapping;
+        }
+
+        double[][] dp = new double[m + 1][n + 1];
+        double gap = -0.60;
+        for (int i = 1; i <= m; i++) {
+            dp[i][0] = i * gap;
+        }
+        for (int j = 1; j <= n; j++) {
+            dp[0][j] = j * gap;
+        }
+
+        for (int i = 1; i <= m; i++) {
+            for (int j = 1; j <= n; j++) {
+                double sim = alignmentSimilarity(expected.get(i - 1), recognized.get(j - 1));
+                double diag = dp[i - 1][j - 1] + sim;
+                double up = dp[i - 1][j] + gap;
+                double left = dp[i][j - 1] + gap;
+                dp[i][j] = Math.max(diag, Math.max(up, left));
+            }
+        }
+
+        int i = m;
+        int j = n;
+        while (i > 0 && j > 0) {
+            double sim = alignmentSimilarity(expected.get(i - 1), recognized.get(j - 1));
+            if (Math.abs(dp[i][j] - (dp[i - 1][j - 1] + sim)) < 1e-6) {
+                mapping[i - 1] = j - 1;
+                i--;
+                j--;
+            } else if (Math.abs(dp[i][j] - (dp[i - 1][j] + gap)) < 1e-6) {
+                i--;
+            } else {
+                j--;
+            }
+        }
+        return mapping;
+    }
+
+    /**
+     * Computes pairwise DP alignment score between an expected syllable and a recognized syllable.
+     *
+     * @param exp expected syllable
+     * @param rec recognized syllable
+     * @return similarity reward in {@code [-0.4, 2.0]}
+     */
+    private double alignmentSimilarity(SandhiSyllable exp, RecognizedSyllable rec) {
+        if (!exp.character().isEmpty() && exp.character().equals(rec.character())) {
+            return 2.0;
+        }
+        SegmentalOutcome seg = scoreSegmentals(exp.baseSyllable(), rec.baseSyllable());
+        if (seg.score() >= 0.99) {
+            return 1.7;
+        }
+        if (seg.score() >= 0.5) {
+            return 1.0;
+        }
+        return -0.2;
+    }
+
+    /**
+     * Evaluates segmental initial and final accuracy for two toneless pinyin syllables.
+     *
+     * @param expectedBase expected toneless syllable
+     * @param recognizedBase recognized toneless syllable
+     * @return initial/final match flags, score, and optional articulatory tip
+     */
+    private SegmentalOutcome scoreSegmentals(String expectedBase, String recognizedBase) {
+        String exp = normalizeBase(expectedBase);
+        String rec = normalizeBase(recognizedBase);
+        if (exp.isEmpty() || rec.isEmpty()) {
+            return new SegmentalOutcome(false, false, 0.0, "");
+        }
+        if (exp.equals(rec)) {
+            return new SegmentalOutcome(true, true, 1.0, "");
+        }
+
+        String[] expParts = splitInitialFinal(exp);
+        String[] recParts = splitInitialFinal(rec);
+        String expInit = expParts[0];
+        String expFin = expParts[1];
+        String recInit = recParts[0];
+        String recFin = recParts[1];
+
+        boolean initExact = expInit.equals(recInit);
+        boolean finExact = expFin.equals(recFin);
+
+        String initPairKey = expInit + ":" + recInit;
+        String finPairKey = expFin + ":" + recFin;
+        String initTip = INITIAL_CONFUSION_TIPS.get(initPairKey);
+        boolean finClose = CLOSE_FINAL_PAIRS.contains(finPairKey);
+
+        double initScore = initExact ? 1.0 : (initTip != null ? 0.55 : 0.0);
+        double finScore = finExact ? 1.0 : (finClose ? 0.55 : 0.0);
+        double total = (0.45 * initScore) + (0.55 * finScore);
+
+        String tip = "";
+        if (!initExact && initTip != null) {
+            tip = initTip;
+        } else if (!initExact) {
+            tip = "Expected initial '" + (expInit.isEmpty() ? "(none)" : expInit)
+                    + "' (heard '" + (recInit.isEmpty() ? "(none)" : recInit) + "').";
+        } else if (!finExact && finClose) {
+            tip = "Watch the final '" + expFin + "' vs '" + recFin + "' ending.";
+        } else if (!finExact) {
+            tip = "Expected final '" + expFin + "' (heard '" + recFin + "').";
+        }
+
+        return new SegmentalOutcome(initExact, finExact, round3(total), tip);
+    }
+
+    /**
+     * Splits a normalized toneless pinyin syllable into {@code [initial, final]}.
+     *
+     * @param base toneless lowercase syllable
+     * @return two-element array {@code [initial, final]}
+     */
+    private String[] splitInitialFinal(String base) {
+        for (String multi : List.of("zh", "ch", "sh")) {
+            if (base.startsWith(multi)) {
+                return new String[]{multi, base.substring(2)};
+            }
+        }
+        if (!base.isEmpty() && "bpmfdtnlgkhjqxzcsryw".indexOf(base.charAt(0)) >= 0) {
+            return new String[]{base.substring(0, 1), base.substring(1)};
+        }
+        return new String[]{"", base};
+    }
+
+    /**
+     * Normalizes already tone-numbered pinyin strings (preserving digits {@code 1..5}).
+     *
+     * @param numberedPinyin raw tone-numbered pinyin string
+     * @return lowercase normalized tone-numbered pinyin
+     */
+    private static String normalizeNumberedPinyin(String numberedPinyin) {
+        if (numberedPinyin == null || numberedPinyin.isBlank()) {
+            return "";
+        }
+        return numberedPinyin.trim()
+                .toLowerCase(Locale.ROOT)
+                .replace("u:", "v")
+                .replace("ü", "v")
+                .replaceAll("\\s+", " ");
+    }
+
+    /**
+     * Normalizes equivalent toneless pinyin spellings (such as {@code er}/{@code r} and {@code ü}/{@code v}).
+     *
+     * @param base raw toneless syllable
+     * @return normalized syllable
+     */
+    private String normalizeBase(String base) {
+        if (base == null) {
+            return "";
+        }
+        return base.trim().toLowerCase(Locale.ROOT).replace('ü', 'v');
+    }
+
+    /**
+     * Builds a {@link RecognizedSyllable} from a character, numbered pinyin, and timing bounds.
+     *
+     * @param ch CJK character
+     * @param numbered tone-numbered syllable
+     * @param startSec start timestamp in seconds
+     * @param endSec end timestamp in seconds
+     * @return constructed {@link RecognizedSyllable}
+     */
+    private RecognizedSyllable makeRecognizedSyllable(String ch, String numbered, double startSec, double endSec) {
+        int tone = ToneSandhiNormalizer.extractTone(numbered);
+        String base = numbered.replaceAll("[1-5]$", "");
+        return new RecognizedSyllable(ch, base, numbered, tone, startSec, endSec);
+    }
+
+    /**
+     * Formats recognized syllables as a space-separated tone-marked pinyin string.
+     *
+     * @param recognized recognized syllables
+     * @return tone-marked pinyin string
+     */
+    private String formatRecognizedPinyin(List<RecognizedSyllable> recognized) {
+        if (recognized.isEmpty()) {
+            return "";
+        }
+        List<String> nums = new ArrayList<>(recognized.size());
+        for (RecognizedSyllable r : recognized) {
+            if (!r.numbered().isBlank()) {
+                nums.add(r.numbered());
+            }
+        }
+        return PinyinNormalizer.toToneMarkedPinyin(String.join(" ", nums));
+    }
+
+    /**
+     * Combines segmental and tone tips into a concise single feedback note.
+     *
+     * @param segTip segmental tip
+     * @param toneTip tone tip
+     * @return combined note
+     */
+    private String combineFeedback(String segTip, String toneTip) {
+        if (segTip.isEmpty()) {
+            return toneTip;
+        }
+        if (toneTip.isEmpty()) {
+            return segTip;
+        }
+        return segTip + " " + toneTip;
+    }
+
+    /**
+     * Builds the top-level summary feedback banner for the learner.
+     *
+     * @param passed whether attempt passed
+     * @param overall composite score
+     * @param segmental segmental score
+     * @param tone tone score
+     * @param omittedCount omitted syllable count
+     * @param evals per-syllable results
+     * @return concise summary sentence
+     */
+    private String buildSummary(
+            boolean passed,
+            double overall,
+            double segmental,
+            double tone,
+            int omittedCount,
+            List<SyllableEvaluationDto> evals) {
+        int pct = (int) Math.round(overall * 100.0);
+        if (passed) {
+            return "Great pronunciation! Score: " + pct + "% (Sounds: "
+                    + Math.round(segmental * 100.0) + "%, Tones: " + Math.round(tone * 100.0) + "%).";
+        }
+        if (omittedCount > 0) {
+            return "Score: " + pct + "%. Some syllables were missed or unclear — try speaking steadily through the whole item.";
+        }
+        for (SyllableEvaluationDto s : evals) {
+            if (!s.feedbackNote().isBlank()) {
+                return "Score: " + pct + "%. Focus on '" + s.character() + "': " + s.feedbackNote();
+            }
+        }
+        return "Score: " + pct + "%. Listen to the reference clip and try once more.";
+    }
+
+    /**
+     * Rounds a score to three decimal places.
+     *
+     * @param value input score
+     * @return rounded value
+     */
+    private static double round3(double value) {
+        return Math.round(value * 1000.0) / 1000.0;
+    }
+
+    /**
+     * Resolved syllable for a recognized Chinese character.
+     *
+     * @param character CJK character
+     * @param baseSyllable toneless pinyin letters
+     * @param numbered tone-numbered pinyin
+     * @param tone lexical tone {@code 1..5}
+     * @param startSec start timestamp in seconds, or {@code -1} if unavailable
+     * @param endSec end timestamp in seconds, or {@code -1} if unavailable
+     */
+    private record RecognizedSyllable(
+            String character,
+            String baseSyllable,
+            String numbered,
+            int tone,
+            double startSec,
+            double endSec) {
+    }
+
+    /**
+     * Segmental comparison outcome between expected and recognized syllables.
+     *
+     * @param initialCorrect whether initial matched
+     * @param finalCorrect whether final matched
+     * @param score segmental score in {@code [0.0, 1.0]}
+     * @param tip optional learner tip
+     */
+    private record SegmentalOutcome(boolean initialCorrect, boolean finalCorrect, double score, String tip) {
+    }
+}

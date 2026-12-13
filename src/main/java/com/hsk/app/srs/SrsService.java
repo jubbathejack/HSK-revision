@@ -69,7 +69,8 @@ public class SrsService {
      * (defaulting to Level 1 when {@code level == 0}) so new learners can start studying immediately.
      *
      * @param level HSK level filter ({@code 0} for all)
-     * @param cardType card type filter ({@code all}, {@code recognition}, {@code recall}, or {@code handwriting})
+     * @param cardType card type filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
+     *                 or {@code listening})
      * @param dueLimit maximum due cards to serve
      * @param newLimit maximum unseen new cards to serve
      * @return study queue and deck counts
@@ -131,7 +132,9 @@ public class SrsService {
      * @return normalized card type
      */
     private String normalizeCardType(String raw, String fallback) {
-        if ("recognition".equals(raw) || "recall".equals(raw) || "handwriting".equals(raw)) {
+        if ("recognition".equals(raw) || "recall".equals(raw)
+                || "handwriting".equals(raw) || "listening".equals(raw)
+                || "speaking".equals(raw)) {
             return raw;
         }
         if ("all".equals(raw) && "all".equals(fallback)) {

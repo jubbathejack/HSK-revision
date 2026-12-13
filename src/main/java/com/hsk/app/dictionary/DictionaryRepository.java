@@ -365,7 +365,8 @@ public class DictionaryRepository {
      */
     public List<PhraseDto> findPhrasesForEntry(long entryId, int limit) {
         return jdbcTemplate.query(
-                "SELECT p.id, p.hsk_level, p.chinese_text, p.pinyin_tone, p.english_translation, p.tokens_json "
+                "SELECT p.id, p.hsk_level, p.chinese_text, p.pinyin_tone, p.english_translation, "
+                        + "p.tokens_json, p.audio_clip_key "
                         + "FROM example_phrases p "
                         + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
                         + "WHERE ep.entry_id = ? "
@@ -386,7 +387,7 @@ public class DictionaryRepository {
      */
     public List<PhraseDto> searchPhrases(int level, String query, int limit, int offset) {
         StringBuilder sql = new StringBuilder(
-                "SELECT id, hsk_level, chinese_text, pinyin_tone, english_translation, tokens_json "
+                "SELECT id, hsk_level, chinese_text, pinyin_tone, english_translation, tokens_json, audio_clip_key "
                         + "FROM example_phrases WHERE 1=1");
         List<Object> params = new ArrayList<>();
         appendPhraseFilters(sql, params, level, query);
@@ -467,7 +468,8 @@ public class DictionaryRepository {
 
         Map<Long, List<ReadingDto>> readingsByEntry = new LinkedHashMap<>();
         jdbcTemplate.query(
-                "SELECT id, entry_id, is_primary, pinyin_tone, pinyin_numbered, pos_tags, definition, full_definition "
+                "SELECT id, entry_id, is_primary, pinyin_tone, pinyin_numbered, pos_tags, "
+                        + "definition, full_definition, audio_clip_key "
                         + "FROM hsk_entry_readings WHERE entry_id IN (" + placeholders + ") "
                         + "ORDER BY is_primary DESC, id ASC",
                 rs -> {
@@ -480,7 +482,8 @@ public class DictionaryRepository {
                                     rs.getString("pinyin_numbered"),
                                     rs.getString("pos_tags"),
                                     rs.getString("definition"),
-                                    rs.getString("full_definition")));
+                                    rs.getString("full_definition"),
+                                    rs.getString("audio_clip_key")));
                 },
                 ids.toArray());
 
@@ -539,7 +542,8 @@ public class DictionaryRepository {
                 rs.getString("chinese_text"),
                 rs.getString("pinyin_tone"),
                 rs.getString("english_translation"),
-                tokens);
+                tokens,
+                rs.getString("audio_clip_key"));
     }
 
     /**
