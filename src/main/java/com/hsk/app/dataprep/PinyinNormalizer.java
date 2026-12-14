@@ -175,6 +175,7 @@ public final class PinyinNormalizer {
         String lower = token.toLowerCase(Locale.ROOT);
         StringBuilder sb = new StringBuilder(lower.length());
         int tone = 5;
+        int explicitDigitTone = 5;
         for (int i = 0; i < lower.length(); i++) {
             char ch = lower.charAt(i);
             ToneReplacement rep = TONE_CHAR_MAP.get(ch);
@@ -185,12 +186,17 @@ public final class PinyinNormalizer {
                 }
             } else if (ch == 'ü') {
                 sb.append('v');
+            } else if (!sb.isEmpty() && ch >= '1' && ch <= '5') {
+                explicitDigitTone = ch - '0';
             } else if (Character.isLetter(ch)) {
                 sb.append(ch);
             }
         }
         if (sb.isEmpty()) {
             return "";
+        }
+        if (tone == 5 && explicitDigitTone >= 1 && explicitDigitTone <= 5) {
+            tone = explicitDigitTone;
         }
         if (tone >= 1 && tone <= 4) {
             sb.append(tone);

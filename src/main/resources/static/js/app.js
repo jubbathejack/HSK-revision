@@ -325,7 +325,7 @@ async function openEntryDetailModal(entryId) {
               targetType: 'entry',
               entryId: detail.id,
               expectedText: detail.simplified,
-              expectedPinyin: reading.pinyinNumbered || reading.pinyinTone,
+              expectedPinyin: reading.pinyinTone || reading.pinyinNumbered,
             });
             registerSpeechWidget('modal', widget);
             speechHost.appendChild(widget.element);
@@ -699,7 +699,7 @@ async function renderCurrentFlashcard() {
       targetType: 'entry',
       entryId: card.entryId,
       expectedText: card.simplified,
-      expectedPinyin: primaryReading.pinyinNumbered || primaryReading.pinyinTone,
+      expectedPinyin: primaryReading.pinyinTone || primaryReading.pinyinNumbered,
       onEvaluated: (res) => {
         const pct = Math.round((res.overallScore || 0) * 100);
         let recRating = 1;

@@ -452,7 +452,7 @@ export function createLessonsController(deps) {
           targetType: 'entry',
           entryId: entry.id,
           expectedText: entry.simplified,
-          expectedPinyin: primaryReading?.pinyinNumbered || primaryReading?.pinyinTone || '',
+          expectedPinyin: primaryReading?.pinyinTone || primaryReading?.pinyinNumbered || '',
         }, { scope: 'lessons', compact: true, label: 'Speak' })
         : null;
 

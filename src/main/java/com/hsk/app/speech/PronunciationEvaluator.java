@@ -10,11 +10,14 @@ import com.hsk.app.speech.ToneAnalyzer.UtterancePitch;
 import com.hsk.app.speech.ToneSandhiNormalizer.SandhiSyllable;
 import com.hsk.app.speech.WavAudioValidator.ValidatedAudio;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.stereotype.Component;
 
 /**
@@ -28,6 +31,21 @@ public class PronunciationEvaluator {
      * Maximum Chinese word span checked during greedy longest-match pinyin lookup.
      */
     private static final int MAX_WORD_LOOKUP_LEN = 4;
+
+    /**
+     * Maximum number of slash-separated word or pinyin alternative combinations evaluated per request.
+     */
+    private static final int MAX_OPTION_COMBINATIONS = 16;
+
+    /**
+     * Pattern matching slash-separated single Chinese character alternatives (e.g., {@code 他/她}).
+     */
+    private static final Pattern HANZI_OPTION_PATTERN = Pattern.compile("\\p{IsHan}(?:/\\p{IsHan})+");
+
+    /**
+     * Regex stripping leading and trailing punctuation around individual pinyin alternative tokens.
+     */
+    private static final Pattern EDGE_PUNCTUATION = Pattern.compile("^[^\\p{L}0-9]+|[^\\p{L}0-9]+$");
 
     /**
      * Common Mandarin consonant initial confusion pairs awarded partial credit and specific tips.
@@ -121,53 +139,136 @@ public class PronunciationEvaluator {
             String canonicalPinyin,
             ValidatedAudio audio,
             RecognitionResult recognition) {
-        List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(expectedText, canonicalPinyin);
-        String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
-                PinyinNormalizer.toNumberedPinyin(canonicalPinyin));
-        String spokenExpectedPinyin = ToneSandhiNormalizer.toSpokenToneMarkedPinyin(expected);
-
         String recognizedText = recognition.rawText() == null ? "" : recognition.rawText().trim();
         List<RecognizedSyllable> recognized = resolveRecognizedSyllables(recognizedText, recognition.tokens());
         String recognizedPinyin = formatRecognizedPinyin(recognized);
 
-        if (audio.silent() || expected.isEmpty()) {
-            List<SyllableEvaluationDto> emptySyllables = expected.stream()
-                    .map(s -> new SyllableEvaluationDto(
-                            s.character(),
-                            s.canonicalNumbered(),
-                            s.canonicalTone(),
-                            s.spokenTone(),
-                            "",
-                            null,
-                            false,
-                            false,
-                            false,
-                            0.0,
-                            s.sandhiNote(),
-                            "No speech detected for this syllable.",
-                            List.of()))
-                    .toList();
-            return new SpeechEvaluateResponse(
-                    0L,
-                    targetType,
-                    entryId,
-                    phraseId,
-                    expectedText,
-                    expectedPinyinTone,
-                    spokenExpectedPinyin,
-                    recognizedText,
-                    recognizedPinyin,
-                    0.0,
-                    0.0,
-                    0.0,
-                    0.0,
-                    false,
-                    audio.warnings(),
-                    emptySyllables,
-                    "No speech was detected. Please speak clearly into the microphone and try again.");
+        List<ExpectedCandidate> candidates = buildCandidates(expectedText, canonicalPinyin);
+        if (audio.silent()) {
+            ExpectedCandidate primary = candidates.get(0);
+            List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(primary.text(), primary.pinyin());
+            String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
+                    PinyinNormalizer.toNumberedPinyin(primary.pinyin()));
+            String spokenExpectedPinyin = ToneSandhiNormalizer.toSpokenToneMarkedPinyin(expected);
+            return buildSilentResponse(
+                    targetType, entryId, phraseId, expectedText, expectedPinyinTone,
+                    spokenExpectedPinyin, recognizedText, recognizedPinyin, audio, expected);
         }
 
         UtterancePitch pitch = toneAnalyzer.analyzeUtterance(audio.samples(), audio.sampleRateHz());
+        SpeechEvaluateResponse best = null;
+        for (ExpectedCandidate candidate : candidates) {
+            SpeechEvaluateResponse current = evaluateCandidate(
+                    targetType, entryId, phraseId, expectedText, candidate,
+                    audio, recognition, recognizedText, recognized, recognizedPinyin, pitch);
+            if (best == null || isBetterCandidate(current, best)) {
+                best = current;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Builds the empty/silent fallback response when no speech was detected or no syllables exist.
+     *
+     * @param targetType target context
+     * @param entryId optional HSK entry ID
+     * @param phraseId optional phrase ID
+     * @param expectedText original expected Chinese text
+     * @param expectedPinyinTone canonical tone-marked pinyin for the chosen candidate
+     * @param spokenExpectedPinyin sandhi-adjusted spoken pinyin for the chosen candidate
+     * @param recognizedText recognized transcript
+     * @param recognizedPinyin recognized tone-marked pinyin
+     * @param audio validated audio container
+     * @param expected expected sandhi syllables
+     * @return zero-scored response
+     */
+    private SpeechEvaluateResponse buildSilentResponse(
+            String targetType,
+            Long entryId,
+            Long phraseId,
+            String expectedText,
+            String expectedPinyinTone,
+            String spokenExpectedPinyin,
+            String recognizedText,
+            String recognizedPinyin,
+            ValidatedAudio audio,
+            List<SandhiSyllable> expected) {
+        List<SyllableEvaluationDto> emptySyllables = expected.stream()
+                .map(s -> new SyllableEvaluationDto(
+                        s.character(),
+                        s.canonicalNumbered(),
+                        s.canonicalTone(),
+                        s.spokenTone(),
+                        "",
+                        null,
+                        false,
+                        false,
+                        false,
+                        0.0,
+                        s.sandhiNote(),
+                        "No speech detected for this syllable.",
+                        List.of()))
+                .toList();
+        return new SpeechEvaluateResponse(
+                0L,
+                targetType,
+                entryId,
+                phraseId,
+                expectedText,
+                expectedPinyinTone,
+                spokenExpectedPinyin,
+                recognizedText,
+                recognizedPinyin,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                false,
+                audio.warnings(),
+                emptySyllables,
+                "No speech was detected. Please speak clearly into the microphone and try again.");
+    }
+
+    /**
+     * Evaluates one concrete expected text + pinyin option against precomputed ASR and pitch outputs.
+     *
+     * @param targetType target context
+     * @param entryId optional HSK entry ID
+     * @param phraseId optional phrase ID
+     * @param originalExpectedText original caller-supplied expected Chinese text
+     * @param candidate single expanded Chinese text + pinyin option
+     * @param audio validated 16 kHz PCM samples and signal warnings
+     * @param recognition offline ASR output
+     * @param recognizedText trimmed recognized text
+     * @param recognized resolved recognized syllables
+     * @param recognizedPinyin formatted recognized pinyin
+     * @param pitch precomputed F0 pitch contour
+     * @return evaluation response for this option
+     */
+    private SpeechEvaluateResponse evaluateCandidate(
+            String targetType,
+            Long entryId,
+            Long phraseId,
+            String originalExpectedText,
+            ExpectedCandidate candidate,
+            ValidatedAudio audio,
+            RecognitionResult recognition,
+            String recognizedText,
+            List<RecognizedSyllable> recognized,
+            String recognizedPinyin,
+            UtterancePitch pitch) {
+        List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(candidate.text(), candidate.pinyin());
+        String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
+                PinyinNormalizer.toNumberedPinyin(candidate.pinyin()));
+        String spokenExpectedPinyin = ToneSandhiNormalizer.toSpokenToneMarkedPinyin(expected);
+
+        if (expected.isEmpty()) {
+            return buildSilentResponse(
+                    targetType, entryId, phraseId, originalExpectedText, expectedPinyinTone,
+                    spokenExpectedPinyin, recognizedText, recognizedPinyin, audio, expected);
+        }
+
         List<double[]> syllableBounds = resolveSyllableBounds(audio, expected.size(), recognized, recognition.tokens());
         int[] alignment = alignSyllables(expected, recognized);
 
@@ -253,7 +354,7 @@ public class PronunciationEvaluator {
                 targetType,
                 entryId,
                 phraseId,
-                expectedText,
+                originalExpectedText,
                 expectedPinyinTone,
                 spokenExpectedPinyin,
                 recognizedText,
@@ -266,6 +367,161 @@ public class PronunciationEvaluator {
                 audio.warnings(),
                 List.copyOf(evals),
                 summary);
+    }
+
+    /**
+     * Compares two evaluated pronunciation option candidates, preferring passing takes and higher
+     * scores while preserving the earlier primary candidate on exact ties.
+     *
+     * @param challenger candidate response under consideration
+     * @param best current best response
+     * @return {@code true} if {@code challenger} strictly outperforms {@code best}
+     */
+    private static boolean isBetterCandidate(SpeechEvaluateResponse challenger, SpeechEvaluateResponse best) {
+        if (challenger.passed() != best.passed()) {
+            return challenger.passed();
+        }
+        if (Math.abs(challenger.overallScore() - best.overallScore()) > 1e-9) {
+            return challenger.overallScore() > best.overallScore();
+        }
+        if (Math.abs(challenger.segmentalScore() - best.segmentalScore()) > 1e-9) {
+            return challenger.segmentalScore() > best.segmentalScore();
+        }
+        return challenger.toneScore() > best.toneScore() + 1e-9;
+    }
+
+    /**
+     * Expands slash-separated Chinese text and pinyin options into concrete aligned candidates,
+     * bounded by {@link #MAX_OPTION_COMBINATIONS}.
+     *
+     * @param expectedText raw expected Chinese text
+     * @param canonicalPinyin raw expected pinyin
+     * @return non-empty list of candidate text/pinyin pairs
+     */
+    private List<ExpectedCandidate> buildCandidates(String expectedText, String canonicalPinyin) {
+        List<String> textOptions = expandChineseOptions(expectedText);
+        List<String> pinyinOptions = expandPinyinOptions(canonicalPinyin);
+        List<ExpectedCandidate> candidates = new ArrayList<>();
+        if (textOptions.size() == pinyinOptions.size()) {
+            for (int i = 0; i < textOptions.size(); i++) {
+                candidates.add(new ExpectedCandidate(textOptions.get(i), pinyinOptions.get(i)));
+            }
+            return candidates;
+        }
+        for (String textOpt : textOptions) {
+            for (String pinyinOpt : pinyinOptions) {
+                candidates.add(new ExpectedCandidate(textOpt, pinyinOpt));
+                if (candidates.size() >= MAX_OPTION_COMBINATIONS) {
+                    return candidates;
+                }
+            }
+        }
+        return candidates;
+    }
+
+    /**
+     * Expands slash-separated pinyin alternatives (e.g., {@code "tā shì shéi/shuí？"}) into separate
+     * single-option strings ({@code ["tā shì shéi", "tā shì shuí"]}).
+     *
+     * @param canonicalPinyin raw canonical pinyin input
+     * @return non-empty list of expanded pinyin strings
+     */
+    private List<String> expandPinyinOptions(String canonicalPinyin) {
+        String trimmed = canonicalPinyin == null ? "" : canonicalPinyin.trim();
+        if (trimmed.isEmpty()) {
+            return List.of("");
+        }
+        String normalized = trimmed.replaceAll("\\s*/\\s*", "/");
+        String[] rawTokens = normalized.split("\\s+");
+        List<List<String>> tokenOptions = new ArrayList<>();
+        for (String rawTok : rawTokens) {
+            if (rawTok.isEmpty()) {
+                continue;
+            }
+            Set<String> alts = new LinkedHashSet<>();
+            for (String part : rawTok.split("/")) {
+                String cleaned = EDGE_PUNCTUATION.matcher(part).replaceAll("");
+                if (!cleaned.isEmpty() && cleaned.codePoints().anyMatch(Character::isLetter)) {
+                    alts.add(cleaned);
+                }
+            }
+            if (!alts.isEmpty()) {
+                tokenOptions.add(List.copyOf(alts));
+            }
+        }
+        if (tokenOptions.isEmpty()) {
+            return List.of(trimmed);
+        }
+
+        List<String> combinations = new ArrayList<>();
+        combinations.add("");
+        for (List<String> alts : tokenOptions) {
+            List<String> next = new ArrayList<>();
+            for (String prefix : combinations) {
+                for (String alt : alts) {
+                    next.add(prefix.isEmpty() ? alt : prefix + " " + alt);
+                    if (next.size() >= MAX_OPTION_COMBINATIONS) {
+                        break;
+                    }
+                }
+                if (next.size() >= MAX_OPTION_COMBINATIONS) {
+                    break;
+                }
+            }
+            combinations = next;
+        }
+        return combinations.isEmpty() ? List.of(trimmed) : combinations;
+    }
+
+    /**
+     * Expands slash-separated Hanzi character alternatives (e.g., {@code "他/她是谁"}) into
+     * single-option Chinese strings, bounded by {@link #MAX_OPTION_COMBINATIONS}.
+     *
+     * @param expectedText raw expected Chinese text
+     * @return non-empty list of Chinese text alternatives
+     */
+    private List<String> expandChineseOptions(String expectedText) {
+        String base = expectedText == null ? "" : expectedText;
+        if (!base.contains("/")) {
+            return List.of(base);
+        }
+        Matcher matcher = HANZI_OPTION_PATTERN.matcher(base);
+        List<List<String>> segments = new ArrayList<>();
+        int cursor = 0;
+        boolean matchedAny = false;
+        while (matcher.find()) {
+            matchedAny = true;
+            if (matcher.start() > cursor) {
+                segments.add(List.of(base.substring(cursor, matcher.start())));
+            }
+            segments.add(List.of(matcher.group().split("/")));
+            cursor = matcher.end();
+        }
+        if (!matchedAny) {
+            return List.of(base);
+        }
+        if (cursor < base.length()) {
+            segments.add(List.of(base.substring(cursor)));
+        }
+
+        List<String> combinations = new ArrayList<>();
+        combinations.add("");
+        for (List<String> segAlts : segments) {
+            List<String> next = new ArrayList<>();
+            for (String prefix : combinations) {
+                for (String alt : segAlts) {
+                    next.add(prefix + alt);
+                    if (next.size() >= MAX_OPTION_COMBINATIONS) {
+                        break;
+                    }
+                }
+                if (next.size() >= MAX_OPTION_COMBINATIONS) {
+                    break;
+                }
+            }
+            combinations = next;
+        }
+        return combinations.isEmpty() ? List.of(base) : combinations;
     }
 
     /**
@@ -665,6 +921,15 @@ public class PronunciationEvaluator {
             int tone,
             double startSec,
             double endSec) {
+    }
+
+    /**
+     * Expanded Chinese text and canonical pinyin candidate option.
+     *
+     * @param text Chinese text option
+     * @param pinyin single-option canonical pinyin
+     */
+    private record ExpectedCandidate(String text, String pinyin) {
     }
 
     /**
