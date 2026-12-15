@@ -231,6 +231,41 @@ export class HanziCanvas {
 
     this.canvas.addEventListener('pointerup', finishStroke);
     this.canvas.addEventListener('pointercancel', finishStroke);
+
+    this.handleThemeChange = () => {
+      if (!this.canvas.isConnected) {
+        window.removeEventListener('hsk:theme-changed', this.handleThemeChange);
+        return;
+      }
+      this.render();
+    };
+    window.addEventListener('hsk:theme-changed', this.handleThemeChange);
+  }
+
+  /**
+   * Resolves theme-aware stroke, grid, and guide colors from CSS custom properties.
+   * @returns {Record<string, string>}
+   */
+  getPalette() {
+    const styles = window.getComputedStyle ? window.getComputedStyle(this.canvas) : null;
+    const pick = (name, fallback) => {
+      const val = styles ? styles.getPropertyValue(name).trim() : '';
+      return val || fallback;
+    };
+    return {
+      grid: pick('--canvas-grid', '#e4ddd0'),
+      ink: pick('--canvas-ink', '#1f1c18'),
+      inkOk: pick('--canvas-ink-ok', '#1f7a4c'),
+      inkBad: pick('--canvas-ink-bad', '#b91c1c'),
+      guide: pick('--canvas-guide', 'rgba(120, 110, 98, 0.14)'),
+      guideStatic: pick('--canvas-guide-static', 'rgba(120, 110, 98, 0.25)'),
+      guideDone: pick('--canvas-guide-done', 'rgba(31, 122, 76, 0.14)'),
+      guideNext: pick('--canvas-guide-next', 'rgba(180, 43, 35, 0.25)'),
+      guideAnim: pick('--canvas-guide-anim', 'rgba(180, 43, 35, 0.72)'),
+      dot: pick('--canvas-dot', '#b42b23'),
+      dotText: pick('--canvas-dot-text', '#ffffff'),
+      dir: pick('--canvas-dir', 'rgba(180, 43, 35, 0.55)'),
+    };
   }
 
   /**
@@ -238,29 +273,31 @@ export class HanziCanvas {
    */
   render() {
     const ctx = this.ctx;
+    const palette = this.getPalette();
     ctx.clearRect(0, 0, 1024, 1024);
 
-    this.drawGrid(ctx);
-    this.drawGuidePaths(ctx);
+    this.drawGrid(ctx, palette);
+    this.drawGuidePaths(ctx, palette);
 
     for (const stroke of this.strokes) {
-      this.drawUserStroke(ctx, stroke.points, stroke.status);
+      this.drawUserStroke(ctx, stroke.points, stroke.status, palette);
     }
     if (this.activeStroke) {
-      this.drawUserStroke(ctx, this.activeStroke.points, 'neutral');
+      this.drawUserStroke(ctx, this.activeStroke.points, 'neutral', palette);
     }
   }
 
   /**
    * Draws Mǐzìgé or Tiánzìgé character reference lines.
    * @param {CanvasRenderingContext2D} ctx
+   * @param {Record<string, string>} palette
    */
-  drawGrid(ctx) {
+  drawGrid(ctx, palette) {
     if (this.gridStyle === 'none') {
       return;
     }
     ctx.save();
-    ctx.strokeStyle = '#e4ddd0';
+    ctx.strokeStyle = palette.grid;
     ctx.lineWidth = 3;
     ctx.setLineDash([14, 12]);
 
@@ -286,8 +323,9 @@ export class HanziCanvas {
   /**
    * Renders Make Me a Hanzi ghost calligraphy shapes and next-stroke cue.
    * @param {CanvasRenderingContext2D} ctx
+   * @param {Record<string, string>} palette
    */
-  drawGuidePaths(ctx) {
+  drawGuidePaths(ctx, palette) {
     if (this.svgPaths.length === 0) {
       return;
     }
@@ -300,13 +338,13 @@ export class HanziCanvas {
       for (let i = 0; i < this.svgPaths.length; i++) {
         const path = new Path2D(this.svgPaths[i]);
         if (i === this.animatingIndex) {
-          ctx.fillStyle = 'rgba(180, 43, 35, 0.72)';
+          ctx.fillStyle = palette.guideAnim;
         } else if (i < this.strokes.length) {
-          ctx.fillStyle = 'rgba(31, 122, 76, 0.14)';
+          ctx.fillStyle = palette.guideDone;
         } else if (i === this.strokes.length && this.animatingIndex < 0) {
-          ctx.fillStyle = 'rgba(180, 43, 35, 0.25)';
+          ctx.fillStyle = palette.guideNext;
         } else {
-          ctx.fillStyle = 'rgba(120, 110, 98, 0.14)';
+          ctx.fillStyle = palette.guide;
         }
         ctx.fill(path);
       }
@@ -314,8 +352,8 @@ export class HanziCanvas {
       for (let i = 0; i <= this.animatingIndex && i < this.svgPaths.length; i++) {
         const path = new Path2D(this.svgPaths[i]);
         ctx.fillStyle = i === this.animatingIndex
-          ? 'rgba(180, 43, 35, 0.72)'
-          : 'rgba(120, 110, 98, 0.25)';
+          ? palette.guideAnim
+          : palette.guideStatic;
         ctx.fill(path);
       }
     }
@@ -327,19 +365,19 @@ export class HanziCanvas {
       const start = this.medians[nextIdx][0];
       const nextPt = this.medians[nextIdx][1];
       ctx.save();
-      ctx.fillStyle = '#b42b23';
+      ctx.fillStyle = palette.dot;
       ctx.beginPath();
       ctx.arc(start.x, start.y, 16, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = palette.dotText;
       ctx.font = 'bold 18px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillText(String(nextIdx + 1), start.x, start.y + 1);
 
       // Subtle direction indicator
-      ctx.strokeStyle = 'rgba(180, 43, 35, 0.55)';
+      ctx.strokeStyle = palette.dir;
       ctx.lineWidth = 6;
       ctx.beginPath();
       ctx.moveTo(start.x, start.y);
@@ -354,15 +392,16 @@ export class HanziCanvas {
    * @param {CanvasRenderingContext2D} ctx
    * @param {Array<{x:number,y:number,p:number}>} points
    * @param {'neutral'|'ok'|'bad'} status
+   * @param {Record<string, string>} palette
    */
-  drawUserStroke(ctx, points, status) {
+  drawUserStroke(ctx, points, status, palette = this.getPalette()) {
     if (points.length < 2) {
       return;
     }
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    ctx.strokeStyle = status === 'ok' ? '#1f7a4c' : status === 'bad' ? '#b91c1c' : '#1f1c18';
+    ctx.strokeStyle = status === 'ok' ? palette.inkOk : status === 'bad' ? palette.inkBad : palette.ink;
 
     for (let i = 1; i < points.length; i++) {
       const prev = points[i - 1];

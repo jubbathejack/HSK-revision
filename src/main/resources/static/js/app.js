@@ -3,6 +3,7 @@ import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
 import { createLessonsController } from './lessons.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
+import { initThemeToggle } from './theme.js';
 import { createToneCalibrationController } from './tone-calibration.js';
 
 const activeSpeechWidgets = {
@@ -1396,6 +1397,7 @@ if (phraseCalibrateBtn) {
 }
 window.addEventListener('hsk:tone-references-changed', updateCalibrationBadgeCount);
 updateCalibrationBadgeCount();
+initThemeToggle(document.getElementById('theme-toggle-btn'));
 
 const lessonsController = createLessonsController({
   el,

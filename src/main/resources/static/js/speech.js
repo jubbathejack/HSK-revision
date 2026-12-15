@@ -589,6 +589,20 @@ function renderEvaluationResult(el, container, res) {
   }
 }
 
+const activePitchCanvases = new Map();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('hsk:theme-changed', () => {
+    for (const [canvas, syllables] of activePitchCanvases.entries()) {
+      if (!canvas.isConnected) {
+        activePitchCanvases.delete(canvas);
+        continue;
+      }
+      drawPitchContours(canvas, syllables);
+    }
+  });
+}
+
 /**
  * Draws Chao 1–5 pitch contours onto a canvas element, optionally overlaying dashed native
  * reference contours behind the learner's curve.
@@ -598,6 +612,19 @@ function renderEvaluationResult(el, container, res) {
 export function drawPitchContours(canvas, syllables) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !syllables.length) return;
+  activePitchCanvases.set(canvas, syllables);
+
+  const styles = window.getComputedStyle ? window.getComputedStyle(canvas) : null;
+  const pick = (name, fallback) => {
+    const val = styles ? styles.getPropertyValue(name).trim() : '';
+    return val || fallback;
+  };
+  const gridColor = pick('--pitch-grid', '#e5ded5');
+  const labelColor = pick('--pitch-label', '#6f665d');
+  const refColor = pick('--pitch-ref', '#6f665d');
+  const okColor = pick('--pitch-ok', '#216e43');
+  const badColor = pick('--pitch-bad', '#b42b23');
+
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
@@ -607,10 +634,10 @@ export function drawPitchContours(canvas, syllables) {
   const plotW = w - padX * 2;
   const plotH = h - padY * 2;
 
-  ctx.strokeStyle = '#e5ded5';
+  ctx.strokeStyle = gridColor;
   ctx.lineWidth = 1;
   ctx.font = '10px sans-serif';
-  ctx.fillStyle = '#6f665d';
+  ctx.fillStyle = labelColor;
   for (let chao = 1; chao <= 5; chao++) {
     const y = padY + plotH - ((chao - 1) / 4) * plotH;
     ctx.beginPath();
@@ -629,7 +656,7 @@ export function drawPitchContours(canvas, syllables) {
     if (refPts.length >= 2) {
       ctx.save();
       ctx.setLineDash([4, 3]);
-      ctx.strokeStyle = '#6f665d';
+      ctx.strokeStyle = refColor;
       ctx.lineWidth = 1.8;
       ctx.beginPath();
       refPts.forEach((pt, pIdx) => {
@@ -645,7 +672,7 @@ export function drawPitchContours(canvas, syllables) {
     const pts = syl.pitchContour || [];
     if (pts.length < 2) return;
 
-    ctx.strokeStyle = syl.toneCorrect ? '#216e43' : '#b42b23';
+    ctx.strokeStyle = syl.toneCorrect ? okColor : badColor;
     ctx.lineWidth = 2.5;
     ctx.beginPath();
     pts.forEach((pt, pIdx) => {
