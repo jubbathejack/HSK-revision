@@ -1409,3 +1409,179 @@ select, input[type="text"], input[type="search"] {
   outline: 3px solid var(--text);
   outline-offset: 2px;
 }
+
+/* Native Tone Reference Calibration UI */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.calibration-badge {
+  display: inline-block;
+  align-self: flex-start;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--ok-soft);
+  color: var(--ok);
+  border: 1px solid var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.pitch-legend {
+  font-size: 12px;
+}
+
+.calibration-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.calibration-intro {
+  margin: 8px 0;
+  line-height: 1.45;
+}
+
+.tone-coverage-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tone-coverage-pill {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.tone-coverage-pill.covered {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.calibration-form-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.calibration-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.calibration-phrase-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+}
+
+.calibration-phrase-chip {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  touch-action: manipulation;
+}
+
+.calibration-phrase-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.calibration-chip-cn {
+  font-family: var(--font-hanzi);
+  font-size: 17px;
+}
+
+.calibration-chip-meta {
+  font-size: 12px;
+}
+
+.calibration-search-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.calibration-search-row input {
+  flex: 1;
+}
+
+.calibration-search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.calibration-search-item {
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.calibration-search-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.calibration-field-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 10px;
+}
+
+.calibration-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.calibration-ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+.calibration-ref-card {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.calibration-ref-card.paused {
+  opacity: 0.72;
+}

@@ -6,7 +6,7 @@ let cachedCapabilities = null;
 /**
  * Fetches and caches backend offline speech recognition capabilities.
  * @param {boolean} [forceRefresh]
- * @returns {Promise<{enabled: boolean, modelLoaded: boolean, modelName: string, sampleRateHz: number, maxDurationSeconds: number, maxAudioBytes: number, passThreshold: number}>}
+ * @returns {Promise<{enabled: boolean, modelLoaded: boolean, modelName: string, sampleRateHz: number, maxDurationSeconds: number, maxAudioBytes: number, passThreshold: number, activeReferenceCount: number}>}
  */
 export async function getSpeechCapabilities(forceRefresh = false) {
   if (cachedCapabilities && !forceRefresh) {
@@ -23,9 +23,57 @@ export async function getSpeechCapabilities(forceRefresh = false) {
       maxDurationSeconds: 15,
       maxAudioBytes: 1572864,
       passThreshold: 0.75,
+      activeReferenceCount: 0,
     };
   }
   return cachedCapabilities;
+}
+
+/**
+ * Decodes an uploaded browser audio file (WAV, M4A, MP3, OGG, WebM, etc.) into a 16 kHz mono
+ * 16-bit PCM WAV Blob suitable for backend tone calibration.
+ * @param {File} file
+ * @param {number} [maxDurationSeconds]
+ * @returns {Promise<Blob>}
+ */
+export async function decodeAudioFileToWav16kMono(file, maxDurationSeconds = 15) {
+  if (!file) {
+    throw new Error('Please choose an audio file.');
+  }
+  const arrayBuffer = await file.arrayBuffer();
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) {
+    throw new Error('Web Audio decoding is not supported in this browser.');
+  }
+  const ctx = new AudioCtx();
+  try {
+    const decoded = await ctx.decodeAudioData(arrayBuffer);
+    if (!decoded || decoded.length === 0) {
+      throw new Error('Could not decode audio samples from this file.');
+    }
+    if (decoded.duration < 0.15) {
+      throw new Error('Audio clip is too short (minimum 0.15 seconds).');
+    }
+    if (decoded.duration > maxDurationSeconds) {
+      throw new Error(`Audio clip exceeds maximum ${maxDurationSeconds}s duration (${decoded.duration.toFixed(1)}s).`);
+    }
+
+    const channelCount = Math.max(1, decoded.numberOfChannels || 1);
+    const mono = new Float32Array(decoded.length);
+    if (channelCount === 1) {
+      mono.set(decoded.getChannelData(0));
+    } else {
+      for (let ch = 0; ch < channelCount; ch++) {
+        const chData = decoded.getChannelData(ch);
+        for (let i = 0; i < decoded.length; i++) {
+          mono[i] += chData[i] / channelCount;
+        }
+      }
+    }
+    return encodeWav16kMono([mono], decoded.sampleRate);
+  } finally {
+    ctx.close().catch(() => {});
+  }
 }
 
 /**
@@ -248,11 +296,14 @@ export class SpeechRecorder {
  *   phraseId?: number | null,
  *   expectedText: string,
  *   expectedPinyin?: string,
- *   onEvaluated?: Function
+ *   allowSaveReference?: boolean,
+ *   onEvaluated?: Function,
+ *   onReferenceSaved?: Function
  * }} opts
  * @returns {{ element: HTMLElement, dispose: Function }}
  */
 export function createSpeechPracticeWidget(el, opts) {
+  const allowSaveReference = opts.allowSaveReference !== false;
   const root = el('div', { className: 'speech-widget' });
   const controlsRow = el('div', { className: 'speech-controls-row' });
   const recordBtn = el('button', {
@@ -263,6 +314,12 @@ export function createSpeechPracticeWidget(el, opts) {
     type: 'button',
     className: 'btn secondary small hidden',
   }, ['▶ My Recording']);
+  const saveRefBtn = allowSaveReference
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary small hidden',
+    }, ['★ Save as Reference'])
+    : null;
   const levelBar = el('progress', {
     className: 'mic-level',
     value: '0',
@@ -272,6 +329,9 @@ export function createSpeechPracticeWidget(el, opts) {
 
   controlsRow.appendChild(recordBtn);
   controlsRow.appendChild(replayBtn);
+  if (saveRefBtn) {
+    controlsRow.appendChild(saveRefBtn);
+  }
   controlsRow.appendChild(levelBar);
 
   const statusLine = el('div', { className: 'muted speech-status' }, ['Tap Speak & Check to record your pronunciation.']);
@@ -284,6 +344,7 @@ export function createSpeechPracticeWidget(el, opts) {
   let recorder = null;
   let localAudio = null;
   let localBlobUrl = null;
+  let localWavBlob = null;
   let busy = false;
 
   const stopLocalPlayback = () => {
@@ -299,7 +360,13 @@ export function createSpeechPracticeWidget(el, opts) {
       URL.revokeObjectURL(localBlobUrl);
       localBlobUrl = null;
     }
+    localWavBlob = null;
     replayBtn.classList.add('hidden');
+    if (saveRefBtn) {
+      saveRefBtn.classList.add('hidden');
+      saveRefBtn.disabled = false;
+      saveRefBtn.textContent = '★ Save as Reference';
+    }
   };
 
   replayBtn.addEventListener('click', () => {
@@ -308,6 +375,39 @@ export function createSpeechPracticeWidget(el, opts) {
     localAudio = new Audio(localBlobUrl);
     localAudio.play().catch(() => {});
   });
+
+  if (saveRefBtn) {
+    saveRefBtn.addEventListener('click', async () => {
+      if (!localWavBlob || busy) return;
+      busy = true;
+      saveRefBtn.disabled = true;
+      saveRefBtn.textContent = 'Saving...';
+      try {
+        const speakerLabel = (window.localStorage?.getItem('hsk_tone_ref_speaker') || '').trim() || 'Native Reference';
+        const form = new FormData();
+        form.append('audio', localWavBlob, 'reference.wav');
+        form.append('expectedText', opts.expectedText);
+        if (opts.expectedPinyin) form.append('expectedPinyin', opts.expectedPinyin);
+        if (opts.phraseId) form.append('phraseId', String(opts.phraseId));
+        form.append('speakerLabel', speakerLabel);
+
+        const saved = await apiUpload('/api/speech/references', form);
+        saveRefBtn.textContent = '★ Saved as Reference ✓';
+        statusLine.textContent = `Saved ${saved.voicedSyllableCount} voiced syllable(s) as native tone reference.`;
+        await getSpeechCapabilities(true);
+        window.dispatchEvent(new CustomEvent('hsk:tone-references-changed'));
+        if (opts.onReferenceSaved) {
+          opts.onReferenceSaved(saved);
+        }
+      } catch (err) {
+        saveRefBtn.disabled = false;
+        saveRefBtn.textContent = '★ Save as Reference';
+        statusLine.textContent = err.message || 'Could not save reference recording.';
+      } finally {
+        busy = false;
+      }
+    });
+  }
 
   const finishRecording = async () => {
     if (!recorder || busy) return;
@@ -326,8 +426,14 @@ export function createSpeechPracticeWidget(el, opts) {
       }
 
       clearLocalBlob();
+      localWavBlob = wavBlob;
       localBlobUrl = URL.createObjectURL(wavBlob);
       replayBtn.classList.remove('hidden');
+      if (saveRefBtn) {
+        saveRefBtn.classList.remove('hidden');
+        saveRefBtn.disabled = false;
+        saveRefBtn.textContent = '★ Save as Reference';
+      }
 
       const form = new FormData();
       form.append('audio', wavBlob, 'utterance.wav');
@@ -416,6 +522,13 @@ function renderEvaluationResult(el, container, res) {
     `${res.passed ? '✓ Passed' : 'Keep Practicing'} · Overall ${overallPct}% (Sounds ${segPct}% · Tones ${tonePct}%)`,
   ]));
 
+  if (res.referenceCalibrationUsed) {
+    const calLabel = (res.referenceCalibrationMode === 'phrase' || res.referenceCalibrationMode === 'phrase+profile')
+      ? 'Calibrated with native phrase reference'
+      : 'Calibrated with native tone profile';
+    container.appendChild(el('div', { className: 'calibration-badge' }, [calLabel]));
+  }
+
   container.appendChild(el('div', { className: 'speech-transcript-row' }, [
     el('span', { className: 'muted' }, ['Heard: ']),
     el('strong', { lang: 'zh-Hans' }, [res.recognizedText || '(nothing recognized)']),
@@ -467,10 +580,22 @@ function renderEvaluationResult(el, container, res) {
     });
     container.appendChild(pitchCanvas);
     drawPitchContours(pitchCanvas, res.syllables);
+
+    if (res.syllables.some((s) => s.referencePitchContour?.length >= 2)) {
+      container.appendChild(el('div', { className: 'muted pitch-legend' }, [
+        'Solid: your pitch · Dashed: native reference',
+      ]));
+    }
   }
 }
 
-function drawPitchContours(canvas, syllables) {
+/**
+ * Draws Chao 1–5 pitch contours onto a canvas element, optionally overlaying dashed native
+ * reference contours behind the learner's curve.
+ * @param {HTMLCanvasElement} canvas
+ * @param {Array<{pitchContour?: Array<{timeFraction: number, chaoValue: number}>, referencePitchContour?: Array<{timeFraction: number, chaoValue: number}>, toneCorrect?: boolean}>} syllables
+ */
+export function drawPitchContours(canvas, syllables) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !syllables.length) return;
   const w = canvas.width;
@@ -499,6 +624,24 @@ function drawPitchContours(canvas, syllables) {
   syllables.forEach((syl, idx) => {
     const x0 = padX + idx * slotW + 6;
     const xSpan = Math.max(12, slotW - 12);
+
+    const refPts = syl.referencePitchContour || [];
+    if (refPts.length >= 2) {
+      ctx.save();
+      ctx.setLineDash([4, 3]);
+      ctx.strokeStyle = '#6f665d';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      refPts.forEach((pt, pIdx) => {
+        const px = x0 + pt.timeFraction * xSpan;
+        const py = padY + plotH - ((pt.chaoValue - 1) / 4) * plotH;
+        if (pIdx === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
     const pts = syl.pitchContour || [];
     if (pts.length < 2) return;
 

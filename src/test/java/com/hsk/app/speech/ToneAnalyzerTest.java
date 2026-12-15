@@ -3,8 +3,14 @@ package com.hsk.app.speech;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.hsk.app.speech.ToneAnalyzer.SyllableObservation;
 import com.hsk.app.speech.ToneAnalyzer.SyllableToneResult;
 import com.hsk.app.speech.ToneAnalyzer.UtterancePitch;
+import com.hsk.app.speech.ToneReferenceProfile.ReferenceContour;
+import com.hsk.app.speech.ToneReferenceProfile.ToneCategory;
+import com.hsk.app.speech.ToneReferenceProfile.ToneReferenceContext;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class ToneAnalyzerTest {
@@ -59,6 +65,72 @@ class ToneAnalyzerTest {
         SyllableToneResult isolatedT1 = analyzer.evaluateSyllable(flatPitch, 0.0, 0.5, 1, true);
         assertEquals(1, isolatedT1.detectedTone());
         assertTrue(isolatedT1.toneCorrect());
+    }
+
+    @Test
+    void calibratesConnectedSpeechToneUsingPhraseAndGlobalReferencesWhileRejectingWrongTone() {
+        // Coarticulated non-final Tone 2 (brief onset dip 160->144 Hz then moderate rise 144->182 Hz)
+        // followed by a high Tone 1 (255 Hz). Baseline scoring under-scores this connected T2 (< 0.65).
+        float[] nativePhrase = new float[SR];
+        synthesizeContour(nativePhrase, 0, 8000, t -> t < 0.30
+                ? 160.0 - 16.0 * (t / 0.30)
+                : 144.0 + 38.0 * ((t - 0.30) / 0.70));
+        synthesizeContour(nativePhrase, 8000, 8000, t -> 255.0);
+
+        UtterancePitch refPitch = analyzer.analyzeUtterance(nativePhrase, SR);
+        SyllableToneResult uncalibrated = analyzer.evaluateSyllable(refPitch, 0.0, 0.5, 2, false);
+        assertTrue(uncalibrated.toneScore() < 0.65,
+                "Expected uncalibrated baseline to miss connected T2, got " + uncalibrated.toneScore());
+
+        SyllableObservation obs = analyzer.extractSyllableObservation(refPitch, 0.0, 0.5);
+        assertTrue(obs.voiced());
+        assertEquals(7, obs.chaoPoints().length);
+
+        ReferenceContour nativeT2Ref = new ReferenceContour(
+                obs.chaoPoints(),
+                obs.metrics().startMean(),
+                obs.metrics().endMean(),
+                obs.metrics().mean(),
+                obs.metrics().min(),
+                obs.metrics().max(),
+                obs.metrics().slope(),
+                obs.metrics().dip(),
+                obs.metrics().minPosFraction(),
+                2,
+                false,
+                "Partner");
+
+        // 1. Exact phrase reference rescues the connected-speech Tone 2
+        ToneReferenceContext phraseCtx = new ToneReferenceContext(List.of(nativeT2Ref), Map.of());
+        SyllableToneResult phraseCalibrated = analyzer.evaluateSyllable(refPitch, 0.0, 0.5, 2, false, phraseCtx);
+        assertTrue(phraseCalibrated.toneCorrect(),
+                "Expected phrase-calibrated T2 pass, got score " + phraseCalibrated.toneScore());
+        assertEquals(2, phraseCalibrated.detectedTone());
+        assertEquals("phrase", phraseCalibrated.referenceSource());
+        assertEquals(7, phraseCalibrated.referencePitchContour().size());
+
+        // 2. Global Tone 2 profile exemplar also rescues a different utterance with the same contour
+        ToneReferenceContext profileCtx = new ToneReferenceContext(
+                List.of(),
+                Map.of(ToneCategory.TONE_2, List.of(nativeT2Ref)));
+        SyllableToneResult profileCalibrated = analyzer.evaluateSyllable(refPitch, 0.0, 0.5, 2, false, profileCtx);
+        assertTrue(profileCalibrated.toneCorrect(),
+                "Expected profile-calibrated T2 pass, got score " + profileCalibrated.toneScore());
+        assertEquals(2, profileCalibrated.detectedTone());
+        assertEquals("profile", profileCalibrated.referenceSource());
+        assertEquals(7, profileCalibrated.referencePitchContour().size());
+
+        // 3. Discriminative guard: a steep falling Tone 4 contour still fails when Tone 2 is expected
+        float[] wrongToneUtterance = new float[SR];
+        synthesizeContour(wrongToneUtterance, 0, 8000, t -> 265.0 - 135.0 * t);
+        synthesizeContour(wrongToneUtterance, 8000, 8000, t -> 255.0);
+        UtterancePitch wrongPitch = analyzer.analyzeUtterance(wrongToneUtterance, SR);
+
+        SyllableToneResult wrongWithPhraseRef = analyzer.evaluateSyllable(
+                wrongPitch, 0.0, 0.5, 2, false, phraseCtx);
+        assertTrue(!wrongWithPhraseRef.toneCorrect(),
+                "Wrong Tone 4 must still fail when Tone 2 expected, got " + wrongWithPhraseRef.toneScore());
+        assertEquals(4, wrongWithPhraseRef.detectedTone());
     }
 
     private interface F0Fn {

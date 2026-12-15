@@ -6,11 +6,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.hsk.app.speech.PronunciationEvaluator.AnalyzedReference;
+import com.hsk.app.speech.PronunciationEvaluator.ExtractedReferenceSyllable;
 import com.hsk.app.speech.SpeechModels.RecognitionResult;
 import com.hsk.app.speech.SpeechModels.RecognitionToken;
 import com.hsk.app.speech.SpeechModels.SpeechEvaluateResponse;
+import com.hsk.app.speech.ToneReferenceProfile.PhraseReference;
+import com.hsk.app.speech.ToneReferenceProfile.ReferenceContour;
+import com.hsk.app.speech.ToneReferenceProfile.ToneCategory;
 import com.hsk.app.speech.WavAudioValidator.ValidatedAudio;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -124,6 +130,82 @@ class PronunciationEvaluatorTest {
         assertTrue(wordRes.passed());
         assertEquals(1, wordRes.syllables().size());
         assertEquals("shuí", wordRes.expectedPinyin());
+    }
+
+    @Test
+    void appliesPhraseAndProfileCalibrationFromExtractedNativeReference() {
+        when(repository.findWordPinyinNumbered("你好")).thenReturn(Optional.of("ni3 hao3"));
+        when(repository.findWordPinyinNumbered("没有")).thenReturn(Optional.of("mei2 you3"));
+
+        // Connected-speech T2 (gentle rise after slight onset dip) + full dipping T3 (255->140->255 Hz)
+        float[] samples = buildTwoSyllableAudio(
+                t -> t < 0.30 ? 160.0 - 16.0 * (t / 0.30) : 144.0 + 34.0 * ((t - 0.30) / 0.70),
+                t -> 140.0 + 115.0 * Math.abs((2.0 * t) - 1.0));
+        ValidatedAudio audio = new ValidatedAudio(samples, 16_000, 1.0, 0.25, false, List.of());
+
+        RecognitionResult niHaoRec = new RecognitionResult("你好", List.of(
+                new RecognitionToken("你", 0.0f, 0.5f),
+                new RecognitionToken("好", 0.5f, 0.5f)));
+
+        SpeechEvaluateResponse baseline = evaluator.evaluate(
+                "phrase", null, 50L, "你好", "nǐ hǎo", audio, niHaoRec);
+        assertFalse(baseline.referenceCalibrationUsed());
+        assertEquals("none", baseline.referenceCalibrationMode());
+        assertFalse(baseline.syllables().get(0).toneCorrect(),
+                "Expected uncalibrated connected T2 to fail baseline");
+
+        AnalyzedReference extracted = evaluator.analyzeReference("你好", "nǐ hǎo", audio, niHaoRec);
+        assertEquals(2, extracted.syllables().size());
+        ExtractedReferenceSyllable s0 = extracted.syllables().get(0);
+        ExtractedReferenceSyllable s1 = extracted.syllables().get(1);
+        assertTrue(s0.voiced());
+        assertTrue(s1.voiced());
+
+        ReferenceContour rc0 = toRefContour(s0);
+        ReferenceContour rc1 = toRefContour(s1);
+        PhraseReference phraseRef = new PhraseReference(1L, "Partner", 2, List.of(rc0, rc1));
+        ToneReferenceProfile profile = new ToneReferenceProfile(
+                1,
+                Map.of(50L, List.of(phraseRef)),
+                Map.of("你好", List.of(phraseRef)),
+                Map.of(
+                        ToneCategory.TONE_2, List.of(rc0),
+                        ToneCategory.TONE_3_FINAL, List.of(rc1)));
+
+        SpeechEvaluateResponse phraseCalibrated = evaluator.evaluate(
+                "phrase", null, 50L, "你好", "nǐ hǎo", audio, niHaoRec, profile);
+        assertTrue(phraseCalibrated.referenceCalibrationUsed());
+        assertEquals("phrase", phraseCalibrated.referenceCalibrationMode());
+        assertTrue(phraseCalibrated.syllables().get(0).toneCorrect());
+        assertEquals(7, phraseCalibrated.syllables().get(0).referencePitchContour().size());
+        assertTrue(phraseCalibrated.passed());
+
+        // A different phrase ("没有", T2 + T3) uses the global Tone 2 & Tone 3 profile exemplars
+        RecognitionResult meiYouRec = new RecognitionResult("没有", List.of(
+                new RecognitionToken("没", 0.0f, 0.5f),
+                new RecognitionToken("有", 0.5f, 0.5f)));
+        SpeechEvaluateResponse profileCalibrated = evaluator.evaluate(
+                "phrase", null, 99L, "没有", "méi yǒu", audio, meiYouRec, profile);
+        assertTrue(profileCalibrated.referenceCalibrationUsed());
+        assertEquals("profile", profileCalibrated.referenceCalibrationMode());
+        assertTrue(profileCalibrated.syllables().get(0).toneCorrect());
+        assertEquals("profile", profileCalibrated.syllables().get(0).toneReferenceSource());
+    }
+
+    private static ReferenceContour toRefContour(ExtractedReferenceSyllable s) {
+        return new ReferenceContour(
+                s.chaoPoints(),
+                s.metrics().startMean(),
+                s.metrics().endMean(),
+                s.metrics().mean(),
+                s.metrics().min(),
+                s.metrics().max(),
+                s.metrics().slope(),
+                s.metrics().dip(),
+                s.metrics().minPosFraction(),
+                s.spokenTone(),
+                s.finalSyllable(),
+                "Partner");
     }
 
     private static float[] buildThreeSyllableAudio(

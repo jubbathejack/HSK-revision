@@ -4,6 +4,7 @@ import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.BackupToneReference;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
@@ -11,6 +12,7 @@ import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
 import com.hsk.app.progress.ProgressRepository.HandwritingStats;
 import com.hsk.app.progress.ProgressRepository.QuizStats;
 import com.hsk.app.progress.ProgressRepository.SpeechStats;
+import com.hsk.app.speech.ToneReferenceService;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -30,12 +32,19 @@ public class ProgressService {
     private final ProgressRepository repository;
 
     /**
+     * Service managing native tone reference caching.
+     */
+    private final ToneReferenceService toneReferenceService;
+
+    /**
      * Constructs the progress service.
      *
      * @param repository progress repository
+     * @param toneReferenceService tone reference service
      */
-    public ProgressService(ProgressRepository repository) {
+    public ProgressService(ProgressRepository repository, ToneReferenceService toneReferenceService) {
         this.repository = repository;
+        this.toneReferenceService = toneReferenceService;
     }
 
     /**
@@ -85,8 +94,8 @@ public class ProgressService {
     }
 
     /**
-     * Exports all learner SRS card schedules, handwriting history, lesson progress, and speech attempts
-     * as a portable JSON backup.
+     * Exports all learner SRS card schedules, handwriting history, lesson progress, speech attempts,
+     * and native speaker tone reference contours as a portable JSON backup.
      *
      * @return backup payload
      */
@@ -97,15 +106,16 @@ public class ProgressService {
                 repository.exportSrsCards(),
                 repository.exportHandwritingAttempts(),
                 repository.exportLessonProgress(),
-                repository.exportSpeechAttempts());
+                repository.exportSpeechAttempts(),
+                repository.exportToneReferences());
     }
 
     /**
-     * Restores SRS card schedules, handwriting attempts, lesson progress, and speech attempts from
-     * a validated JSON backup payload.
+     * Restores SRS card schedules, handwriting attempts, lesson progress, speech attempts, and
+     * native tone references from a validated JSON backup payload.
      *
      * @param payload validated backup payload
-     * @return counts of restored cards, attempts, lessons, and speech attempts
+     * @return counts of restored cards, attempts, lessons, speech attempts, and tone references
      */
     @Transactional
     public ProgressImportResult importBackup(ProgressBackupPayload payload) {
@@ -129,6 +139,16 @@ public class ProgressService {
                 restoredSpeech += repository.insertBackupSpeechAttempt(speechAttempt);
             }
         }
-        return new ProgressImportResult(restoredCards, restoredAttempts, restoredLessons, restoredSpeech);
+        int restoredToneRefs = 0;
+        if (payload.toneReferences() != null) {
+            for (BackupToneReference toneRef : payload.toneReferences()) {
+                restoredToneRefs += repository.insertBackupToneReference(toneRef);
+            }
+        }
+        if (restoredToneRefs > 0) {
+            toneReferenceService.invalidateCache();
+        }
+        return new ProgressImportResult(
+                restoredCards, restoredAttempts, restoredLessons, restoredSpeech, restoredToneRefs);
     }
 }

@@ -24,6 +24,7 @@ public final class SpeechModels {
      * @param maxDurationSeconds maximum accepted recording duration in seconds
      * @param maxAudioBytes maximum accepted WAV file size in bytes
      * @param passThreshold minimum overall score in {@code [0.0, 1.0]} required to pass
+     * @param activeReferenceCount number of active native speaker tone references
      */
     public record SpeechCapabilityResponse(
             boolean enabled,
@@ -32,7 +33,8 @@ public final class SpeechModels {
             int sampleRateHz,
             int maxDurationSeconds,
             long maxAudioBytes,
-            double passThreshold) {
+            double passThreshold,
+            int activeReferenceCount) {
     }
 
     /**
@@ -60,6 +62,8 @@ public final class SpeechModels {
      * @param sandhiNote tone sandhi explanation if a sandhi rule applies, otherwise empty
      * @param feedbackNote actionable learner feedback for this syllable
      * @param pitchContour normalized Chao 1–5 pitch contour points for this syllable
+     * @param referencePitchContour native reference Chao 1–5 pitch contour used for calibration, or empty
+     * @param toneReferenceSource calibration source ({@code "none"}, {@code "phrase"}, or {@code "profile"})
      */
     public record SyllableEvaluationDto(
             String character,
@@ -74,7 +78,9 @@ public final class SpeechModels {
             double syllableScore,
             String sandhiNote,
             String feedbackNote,
-            List<PitchPointDto> pitchContour) {
+            List<PitchPointDto> pitchContour,
+            List<PitchPointDto> referencePitchContour,
+            String toneReferenceSource) {
     }
 
     /**
@@ -97,6 +103,9 @@ public final class SpeechModels {
      * @param audioWarnings recording quality notices (e.g. quiet or clipped audio)
      * @param syllables per-syllable diagnostic breakdown
      * @param feedbackSummary concise learner-facing summary message
+     * @param referenceCalibrationUsed whether native speaker tone calibration was applied
+     * @param referenceCalibrationMode calibration mode ({@code "none"}, {@code "phrase"}, {@code "profile"},
+     *                                 or {@code "phrase+profile"})
      */
     public record SpeechEvaluateResponse(
             long attemptId,
@@ -115,7 +124,9 @@ public final class SpeechModels {
             boolean passed,
             List<String> audioWarnings,
             List<SyllableEvaluationDto> syllables,
-            String feedbackSummary) {
+            String feedbackSummary,
+            boolean referenceCalibrationUsed,
+            String referenceCalibrationMode) {
     }
 
     /**

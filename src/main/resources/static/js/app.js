@@ -3,6 +3,7 @@ import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
 import { createLessonsController } from './lessons.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
+import { createToneCalibrationController } from './tone-calibration.js';
 
 const activeSpeechWidgets = {
   modal: new Set(),
@@ -139,6 +140,7 @@ function openModal(title, contentNode) {
 
 function closeModal() {
   disposeSpeechWidgets('modal');
+  toneCalibration.dispose();
   audioPlayer.stop();
   modal.classList.add('hidden');
 }
@@ -1122,6 +1124,7 @@ function renderQuizQuestion() {
       entryId: q.entryId,
       expectedText: q.promptText,
       expectedPinyin,
+      allowSaveReference: false,
       onEvaluated: (res) => {
         if (res && res.attemptId) {
           latestAttemptId = res.attemptId;
@@ -1325,7 +1328,7 @@ async function loadProgress() {
       });
       await loadProgress();
       openModal('Backup Restored', el('p', {}, [
-        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), ${res.importedLessons} lesson progress record(s), and ${res.importedSpeechAttempts ?? 0} speech attempt(s).`,
+        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), ${res.importedLessons} lesson progress record(s), ${res.importedSpeechAttempts ?? 0} speech attempt(s), and ${res.importedToneReferences ?? 0} tone reference(s).`,
       ]));
     } catch (err) {
       openModal('Import Failed', el('p', { className: 'muted' }, [err.message]));
@@ -1352,6 +1355,11 @@ async function loadProgress() {
         className: 'btn secondary',
         onClick: () => fileInput.click(),
       }, ['Import JSON Backup']),
+      el('button', {
+        type: 'button',
+        className: 'btn secondary',
+        onClick: () => toneCalibration.openCalibrationModal(),
+      }, ['Tone Reference Calibration']),
       fileInput,
     ]),
   ]));
@@ -1363,6 +1371,31 @@ function statBox(label, value) {
     el('div', { className: 'stat-value' }, [String(value)]),
   ]);
 }
+
+function updateCalibrationBadgeCount() {
+  const btn = document.getElementById('phrase-calibrate-btn');
+  if (!btn) return;
+  getSpeechCapabilities()
+    .then((caps) => {
+      const count = caps?.activeReferenceCount ?? 0;
+      btn.textContent = count > 0 ? `Tone Calibration (${count})` : 'Tone Calibration';
+    })
+    .catch(() => {});
+}
+
+const toneCalibration = createToneCalibrationController({
+  el,
+  clearNode,
+  openModal,
+  onReferencesChanged: updateCalibrationBadgeCount,
+});
+
+const phraseCalibrateBtn = document.getElementById('phrase-calibrate-btn');
+if (phraseCalibrateBtn) {
+  phraseCalibrateBtn.addEventListener('click', () => toneCalibration.openCalibrationModal());
+}
+window.addEventListener('hsk:tone-references-changed', updateCalibrationBadgeCount);
+updateCalibrationBadgeCount();
 
 const lessonsController = createLessonsController({
   el,

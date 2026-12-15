@@ -55,6 +55,11 @@ public class SpeechService {
     private final ObjectMapper objectMapper;
 
     /**
+     * Service providing active native speaker tone reference profiles.
+     */
+    private final ToneReferenceService toneReferenceService;
+
+    /**
      * Constructs the speech evaluation service.
      *
      * @param properties speech properties
@@ -63,6 +68,7 @@ public class SpeechService {
      * @param evaluator pronunciation evaluator
      * @param repository speech repository
      * @param objectMapper Jackson JSON mapper
+     * @param toneReferenceService native tone reference service
      */
     public SpeechService(
             SpeechProperties properties,
@@ -70,13 +76,15 @@ public class SpeechService {
             SpeechRecognizer recognizer,
             PronunciationEvaluator evaluator,
             SpeechRepository repository,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            ToneReferenceService toneReferenceService) {
         this.properties = properties;
         this.wavValidator = wavValidator;
         this.recognizer = recognizer;
         this.evaluator = evaluator;
         this.repository = repository;
         this.objectMapper = objectMapper;
+        this.toneReferenceService = toneReferenceService;
     }
 
     /**
@@ -92,7 +100,8 @@ public class SpeechService {
                 WavAudioValidator.REQUIRED_SAMPLE_RATE,
                 properties.getMaxDurationSeconds(),
                 properties.getMaxAudioBytes(),
-                properties.getPassThreshold());
+                properties.getPassThreshold(),
+                toneReferenceService.getActiveReferenceCount());
     }
 
     /**
@@ -140,7 +149,8 @@ public class SpeechService {
                 cleanExpectedText,
                 resolvedPinyin,
                 audio,
-                recognition);
+                recognition,
+                toneReferenceService.getActiveProfile());
 
         String syllablesJson = objectMapper.writeValueAsString(evaluated.syllables());
         long attemptId = repository.saveAttempt(
@@ -175,7 +185,9 @@ public class SpeechService {
                 evaluated.passed(),
                 evaluated.audioWarnings(),
                 evaluated.syllables(),
-                evaluated.feedbackSummary());
+                evaluated.feedbackSummary(),
+                evaluated.referenceCalibrationUsed(),
+                evaluated.referenceCalibrationMode());
     }
 
     /**

@@ -5,8 +5,11 @@ import com.hsk.app.speech.SpeechModels.RecognitionResult;
 import com.hsk.app.speech.SpeechModels.RecognitionToken;
 import com.hsk.app.speech.SpeechModels.SpeechEvaluateResponse;
 import com.hsk.app.speech.SpeechModels.SyllableEvaluationDto;
+import com.hsk.app.speech.ToneAnalyzer.ContourMetrics;
+import com.hsk.app.speech.ToneAnalyzer.SyllableObservation;
 import com.hsk.app.speech.ToneAnalyzer.SyllableToneResult;
 import com.hsk.app.speech.ToneAnalyzer.UtterancePitch;
+import com.hsk.app.speech.ToneReferenceProfile.ToneReferenceContext;
 import com.hsk.app.speech.ToneSandhiNormalizer.SandhiSyllable;
 import com.hsk.app.speech.WavAudioValidator.ValidatedAudio;
 import java.util.ArrayList;
@@ -120,7 +123,8 @@ public class PronunciationEvaluator {
     }
 
     /**
-     * Evaluates an utterance against the expected Chinese text and canonical pinyin.
+     * Evaluates an utterance against the expected Chinese text and canonical pinyin without
+     * native reference calibration.
      *
      * @param targetType target context
      * @param entryId optional HSK entry ID
@@ -139,6 +143,36 @@ public class PronunciationEvaluator {
             String canonicalPinyin,
             ValidatedAudio audio,
             RecognitionResult recognition) {
+        return evaluate(targetType, entryId, phraseId, expectedText, canonicalPinyin, audio, recognition,
+                ToneReferenceProfile.EMPTY);
+    }
+
+    /**
+     * Evaluates an utterance against the expected Chinese text and canonical pinyin using an
+     * optional native speaker {@link ToneReferenceProfile}.
+     *
+     * @param targetType target context
+     * @param entryId optional HSK entry ID
+     * @param phraseId optional phrase ID
+     * @param expectedText expected Chinese text
+     * @param canonicalPinyin canonical tone-marked or numbered pinyin
+     * @param audio validated 16 kHz PCM samples and signal warnings
+     * @param recognition offline ASR output
+     * @param referenceProfile active native speaker tone reference profile
+     * @return full pronunciation evaluation breakdown (with {@code attemptId == 0} prior to persistence)
+     */
+    public SpeechEvaluateResponse evaluate(
+            String targetType,
+            Long entryId,
+            Long phraseId,
+            String expectedText,
+            String canonicalPinyin,
+            ValidatedAudio audio,
+            RecognitionResult recognition,
+            ToneReferenceProfile referenceProfile) {
+        ToneReferenceProfile safeProfile = referenceProfile == null
+                ? ToneReferenceProfile.EMPTY
+                : referenceProfile;
         String recognizedText = recognition.rawText() == null ? "" : recognition.rawText().trim();
         List<RecognizedSyllable> recognized = resolveRecognizedSyllables(recognizedText, recognition.tokens());
         String recognizedPinyin = formatRecognizedPinyin(recognized);
@@ -160,9 +194,137 @@ public class PronunciationEvaluator {
         for (ExpectedCandidate candidate : candidates) {
             SpeechEvaluateResponse current = evaluateCandidate(
                     targetType, entryId, phraseId, expectedText, candidate,
-                    audio, recognition, recognizedText, recognized, recognizedPinyin, pitch);
+                    audio, recognition, recognizedText, recognized, recognizedPinyin, pitch, safeProfile);
             if (best == null || isBetterCandidate(current, best)) {
                 best = current;
+            }
+        }
+        return best;
+    }
+
+    /**
+     * Analyzes a native speaker reference recording and extracts per-syllable Chao 1–5 contours,
+     * pitch metrics, and baseline uncalibrated tone diagnostics for persistence.
+     *
+     * @param expectedText expected Simplified Chinese text
+     * @param canonicalPinyin canonical tone-marked or numbered pinyin
+     * @param audio validated 16 kHz PCM samples
+     * @param recognition optional offline ASR output
+     * @return extracted reference metadata and per-syllable contours
+     */
+    public AnalyzedReference analyzeReference(
+            String expectedText,
+            String canonicalPinyin,
+            ValidatedAudio audio,
+            RecognitionResult recognition) {
+        String recognizedText = recognition.rawText() == null ? "" : recognition.rawText().trim();
+        List<RecognizedSyllable> recognized = resolveRecognizedSyllables(recognizedText, recognition.tokens());
+        List<ExpectedCandidate> candidates = buildCandidates(expectedText, canonicalPinyin);
+        ExpectedCandidate chosen = selectBestCandidateForReference(candidates, recognized);
+
+        List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(chosen.text(), chosen.pinyin());
+        String normalizedText = String.join("", ToneSandhiNormalizer.extractHanziCharacters(chosen.text()));
+        String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
+                PinyinNormalizer.toNumberedPinyin(chosen.pinyin()));
+        String spokenExpectedPinyin = ToneSandhiNormalizer.toSpokenToneMarkedPinyin(expected);
+
+        UtterancePitch pitch = toneAnalyzer.analyzeUtterance(audio.samples(), audio.sampleRateHz());
+        if (expected.isEmpty()) {
+            return new AnalyzedReference(
+                    expectedText,
+                    normalizedText,
+                    expectedPinyinTone,
+                    spokenExpectedPinyin,
+                    recognizedText,
+                    pitch.rawSpanSemitones(),
+                    0.0,
+                    List.of());
+        }
+
+        List<double[]> energyBounds = toneAnalyzer.estimateEnergyBoundaries(
+                audio.samples(), audio.sampleRateHz(), expected.size());
+        int[] alignment = alignSyllables(expected, recognized);
+
+        List<ExtractedReferenceSyllable> extracted = new ArrayList<>(expected.size());
+        double baselineSum = 0.0;
+        for (int i = 0; i < expected.size(); i++) {
+            SandhiSyllable exp = expected.get(i);
+            int recIdx = alignment[i];
+            RecognizedSyllable rec = recIdx >= 0 ? recognized.get(recIdx) : null;
+            double[] fallbackBounds = energyBounds.get(i);
+            double tStart = (rec != null && rec.startSec() >= 0.0 && rec.endSec() > rec.startSec())
+                    ? rec.startSec()
+                    : fallbackBounds[0];
+            double tEnd = (rec != null && rec.startSec() >= 0.0 && rec.endSec() > rec.startSec())
+                    ? rec.endSec()
+                    : fallbackBounds[1];
+            boolean isFinal = (i == expected.size() - 1);
+            int prevTone = i > 0 ? expected.get(i - 1).spokenTone() : 0;
+            int nextTone = i + 1 < expected.size() ? expected.get(i + 1).spokenTone() : 0;
+
+            SyllableObservation obs = toneAnalyzer.extractSyllableObservation(pitch, tStart, tEnd);
+            SyllableToneResult baseline = toneAnalyzer.evaluateSyllable(
+                    pitch, tStart, tEnd, exp.spokenTone(), isFinal);
+            baselineSum += baseline.toneScore();
+
+            extracted.add(new ExtractedReferenceSyllable(
+                    i,
+                    exp.character(),
+                    exp.baseSyllable(),
+                    exp.canonicalTone(),
+                    exp.spokenTone(),
+                    isFinal,
+                    prevTone,
+                    nextTone,
+                    obs.voiced(),
+                    obs.chaoPoints(),
+                    obs.metrics(),
+                    baseline.detectedTone(),
+                    baseline.toneScore()));
+        }
+
+        return new AnalyzedReference(
+                expectedText,
+                normalizedText,
+                expectedPinyinTone,
+                spokenExpectedPinyin,
+                recognizedText,
+                round3(pitch.rawSpanSemitones()),
+                round3(baselineSum / expected.size()),
+                List.copyOf(extracted));
+    }
+
+    /**
+     * Picks the expanded candidate whose text/pinyin aligns best with ASR output when storing a
+     * reference recording, defaulting to the primary candidate if ASR produced no syllables.
+     *
+     * @param candidates expanded candidate options
+     * @param recognized resolved ASR syllables
+     * @return chosen {@link ExpectedCandidate}
+     */
+    private ExpectedCandidate selectBestCandidateForReference(
+            List<ExpectedCandidate> candidates,
+            List<RecognizedSyllable> recognized) {
+        if (candidates.size() <= 1 || recognized.isEmpty()) {
+            return candidates.get(0);
+        }
+        ExpectedCandidate best = candidates.get(0);
+        double bestOverlap = -1.0;
+        for (ExpectedCandidate candidate : candidates) {
+            List<SandhiSyllable> exp = ToneSandhiNormalizer.normalize(candidate.text(), candidate.pinyin());
+            if (exp.isEmpty()) {
+                continue;
+            }
+            int[] alignment = alignSyllables(exp, recognized);
+            double overlap = 0.0;
+            for (int i = 0; i < exp.size(); i++) {
+                if (alignment[i] >= 0) {
+                    overlap += alignmentSimilarity(exp.get(i), recognized.get(alignment[i]));
+                }
+            }
+            if (overlap > bestOverlap + 1e-6) {
+                bestOverlap = overlap;
+                best = candidate;
             }
         }
         return best;
@@ -208,7 +370,9 @@ public class PronunciationEvaluator {
                         0.0,
                         s.sandhiNote(),
                         "No speech detected for this syllable.",
-                        List.of()))
+                        List.of(),
+                        List.of(),
+                        "none"))
                 .toList();
         return new SpeechEvaluateResponse(
                 0L,
@@ -227,7 +391,9 @@ public class PronunciationEvaluator {
                 false,
                 audio.warnings(),
                 emptySyllables,
-                "No speech was detected. Please speak clearly into the microphone and try again.");
+                "No speech was detected. Please speak clearly into the microphone and try again.",
+                false,
+                "none");
     }
 
     /**
@@ -244,6 +410,7 @@ public class PronunciationEvaluator {
      * @param recognized resolved recognized syllables
      * @param recognizedPinyin formatted recognized pinyin
      * @param pitch precomputed F0 pitch contour
+     * @param referenceProfile active native speaker tone reference profile
      * @return evaluation response for this option
      */
     private SpeechEvaluateResponse evaluateCandidate(
@@ -257,7 +424,8 @@ public class PronunciationEvaluator {
             String recognizedText,
             List<RecognizedSyllable> recognized,
             String recognizedPinyin,
-            UtterancePitch pitch) {
+            UtterancePitch pitch,
+            ToneReferenceProfile referenceProfile) {
         List<SandhiSyllable> expected = ToneSandhiNormalizer.normalize(candidate.text(), candidate.pinyin());
         String expectedPinyinTone = PinyinNormalizer.toToneMarkedPinyin(
                 PinyinNormalizer.toNumberedPinyin(candidate.pinyin()));
@@ -271,12 +439,15 @@ public class PronunciationEvaluator {
 
         List<double[]> syllableBounds = resolveSyllableBounds(audio, expected.size(), recognized, recognition.tokens());
         int[] alignment = alignSyllables(expected, recognized);
+        String normalizedText = String.join("", ToneSandhiNormalizer.extractHanziCharacters(candidate.text()));
 
         List<SyllableEvaluationDto> evals = new ArrayList<>(expected.size());
         double segSum = 0.0;
         double toneSum = 0.0;
         int matchedCount = 0;
         int omittedCount = 0;
+        boolean usedPhraseCal = false;
+        boolean usedProfileCal = false;
 
         for (int i = 0; i < expected.size(); i++) {
             SandhiSyllable exp = expected.get(i);
@@ -300,7 +471,9 @@ public class PronunciationEvaluator {
                         0.0,
                         exp.sandhiNote(),
                         "Syllable was omitted or unclear.",
-                        List.of()));
+                        List.of(),
+                        List.of(),
+                        "none"));
                 continue;
             }
 
@@ -309,8 +482,16 @@ public class PronunciationEvaluator {
 
             double tStart = rec.startSec() >= 0.0 ? rec.startSec() : bounds[0];
             double tEnd = rec.endSec() > tStart ? rec.endSec() : bounds[1];
+            ToneReferenceContext refCtx = referenceProfile.contextFor(
+                    phraseId, normalizedText, expected.size(), i);
             SyllableToneResult toneRes = toneAnalyzer.evaluateSyllable(
-                    pitch, tStart, tEnd, exp.spokenTone(), isFinal);
+                    pitch, tStart, tEnd, exp.spokenTone(), isFinal, refCtx);
+
+            if ("phrase".equals(toneRes.referenceSource())) {
+                usedPhraseCal = true;
+            } else if ("profile".equals(toneRes.referenceSource())) {
+                usedProfileCal = true;
+            }
 
             // Gently blend if F0 was ambiguous on an extremely brief syllable whose dictionary tone matches
             double toneScore = toneRes.toneScore();
@@ -338,7 +519,9 @@ public class PronunciationEvaluator {
                     syllableScore,
                     exp.sandhiNote(),
                     note,
-                    toneRes.pitchContour()));
+                    toneRes.pitchContour(),
+                    toneRes.referencePitchContour(),
+                    toneRes.referenceSource()));
         }
 
         int n = expected.size();
@@ -347,6 +530,8 @@ public class PronunciationEvaluator {
         double completenessScore = round3((double) matchedCount / n);
         double overallScore = round3((0.50 * segmentalScore) + (0.35 * toneScore) + (0.15 * completenessScore));
         boolean passed = overallScore >= properties.getPassThreshold() && omittedCount == 0;
+        String calMode = formatCalibrationMode(usedPhraseCal, usedProfileCal);
+        boolean calUsed = usedPhraseCal || usedProfileCal;
 
         String summary = buildSummary(passed, overallScore, segmentalScore, toneScore, omittedCount, evals);
         return new SpeechEvaluateResponse(
@@ -366,7 +551,29 @@ public class PronunciationEvaluator {
                 passed,
                 audio.warnings(),
                 List.copyOf(evals),
-                summary);
+                summary,
+                calUsed,
+                calMode);
+    }
+
+    /**
+     * Formats the utterance-level reference calibration mode summary string.
+     *
+     * @param usedPhrase whether any syllable used an exact-phrase native reference
+     * @param usedProfile whether any syllable used global native tone exemplars
+     * @return calibration mode label
+     */
+    private static String formatCalibrationMode(boolean usedPhrase, boolean usedProfile) {
+        if (usedPhrase && usedProfile) {
+            return "phrase+profile";
+        }
+        if (usedPhrase) {
+            return "phrase";
+        }
+        if (usedProfile) {
+            return "profile";
+        }
+        return "none";
     }
 
     /**
@@ -941,5 +1148,93 @@ public class PronunciationEvaluator {
      * @param tip optional learner tip
      */
     private record SegmentalOutcome(boolean initialCorrect, boolean finalCorrect, double score, String tip) {
+    }
+
+    /**
+     * Extracted acoustic contour and baseline diagnostic metadata for one syllable in a native
+     * reference recording.
+     *
+     * @param syllableIndex zero-based syllable index
+     * @param character Chinese character
+     * @param baseSyllable toneless pinyin letters
+     * @param canonicalTone citation tone ({@code 1..5})
+     * @param spokenTone sandhi-adjusted spoken tone ({@code 1..5})
+     * @param finalSyllable whether syllable is utterance-final
+     * @param prevTone preceding spoken tone ({@code 0} if first)
+     * @param nextTone following spoken tone ({@code 0} if final)
+     * @param voiced whether a voiced F0 contour was captured
+     * @param chaoPoints resampled 7-point Chao contour (empty if unvoiced)
+     * @param metrics summary contour metrics
+     * @param baselineDetectedTone uncalibrated baseline detected tone
+     * @param baselineToneScore uncalibrated baseline tone score
+     */
+    public record ExtractedReferenceSyllable(
+            int syllableIndex,
+            String character,
+            String baseSyllable,
+            int canonicalTone,
+            int spokenTone,
+            boolean finalSyllable,
+            int prevTone,
+            int nextTone,
+            boolean voiced,
+            double[] chaoPoints,
+            ContourMetrics metrics,
+            Integer baselineDetectedTone,
+            double baselineToneScore) {
+
+        /**
+         * Defensively copies the Chao point array upon construction.
+         *
+         * @param syllableIndex syllable index
+         * @param character Chinese character
+         * @param baseSyllable toneless syllable
+         * @param canonicalTone canonical tone
+         * @param spokenTone spoken tone
+         * @param finalSyllable finality flag
+         * @param prevTone previous tone
+         * @param nextTone next tone
+         * @param voiced voiced flag
+         * @param chaoPoints Chao points array
+         * @param metrics contour metrics
+         * @param baselineDetectedTone baseline detected tone
+         * @param baselineToneScore baseline tone score
+         */
+        public ExtractedReferenceSyllable {
+            chaoPoints = chaoPoints == null ? new double[0] : java.util.Arrays.copyOf(chaoPoints, chaoPoints.length);
+        }
+
+        /**
+         * Returns a defensive copy of the resampled Chao points.
+         *
+         * @return copy of {@code chaoPoints}
+         */
+        @Override
+        public double[] chaoPoints() {
+            return java.util.Arrays.copyOf(chaoPoints, chaoPoints.length);
+        }
+    }
+
+    /**
+     * Full acoustic extraction result returned by {@link #analyzeReference}.
+     *
+     * @param expectedText expected Chinese text
+     * @param normalizedText Hanzi-only concatenated Chinese text
+     * @param expectedPinyinTone canonical tone-marked pinyin
+     * @param spokenExpectedPinyin sandhi-adjusted spoken tone-marked pinyin
+     * @param recognizedText recognized ASR transcript
+     * @param utteranceSpanSemitones speaker utterance pitch range in semitones
+     * @param baselineToneScore average uncalibrated baseline tone score
+     * @param syllables extracted per-syllable contours and baseline diagnostics
+     */
+    public record AnalyzedReference(
+            String expectedText,
+            String normalizedText,
+            String expectedPinyinTone,
+            String spokenExpectedPinyin,
+            String recognizedText,
+            double utteranceSpanSemitones,
+            double baselineToneScore,
+            List<ExtractedReferenceSyllable> syllables) {
     }
 }

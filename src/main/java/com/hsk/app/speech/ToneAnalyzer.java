@@ -1,9 +1,14 @@
 package com.hsk.app.speech;
 
 import com.hsk.app.speech.SpeechModels.PitchPointDto;
+import com.hsk.app.speech.ToneReferenceProfile.ReferenceContour;
+import com.hsk.app.speech.ToneReferenceProfile.ToneCategory;
+import com.hsk.app.speech.ToneReferenceProfile.ToneReferenceContext;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import org.springframework.stereotype.Component;
 
 /**
@@ -49,10 +54,55 @@ public class ToneAnalyzer {
     private static final int CONTOUR_POINTS = 7;
 
     /**
+     * Sakoe-Chiba warping window radius applied to 7-point Chao contour DTW distance.
+     */
+    private static final int DTW_BAND_RADIUS = 1;
+
+    /**
+     * Gaussian kernel bandwidth for exact-phrase Chao contour similarity.
+     */
+    private static final double PHRASE_SIM_SIGMA = 0.55;
+
+    /**
+     * Gaussian kernel bandwidth for global tone-category exemplar similarity.
+     */
+    private static final double GLOBAL_SIM_SIGMA = 0.52;
+
+    /**
+     * Theoretical 7-point Chao 1–5 templates used as competing-tone anchors when a competing tone
+     * category has no native speaker exemplars yet.
+     */
+    private static final Map<ToneCategory, List<double[]>> CANONICAL_TEMPLATES = createCanonicalTemplates();
+
+    /**
      * Constructs the tone analyzer component.
      */
     public ToneAnalyzer() {
         // Stateless DSP component.
+    }
+
+    /**
+     * Builds the static map of canonical Chao 1–5 templates per tone category.
+     *
+     * @return immutable map of theoretical 7-point Chao templates
+     */
+    private static Map<ToneCategory, List<double[]>> createCanonicalTemplates() {
+        Map<ToneCategory, List<double[]>> map = new EnumMap<>(ToneCategory.class);
+        map.put(ToneCategory.TONE_1, List.of(
+                new double[]{4.3, 4.3, 4.3, 4.3, 4.3, 4.3, 4.3},
+                new double[]{4.4, 4.3, 4.2, 4.1, 4.0, 3.9, 3.8}));
+        map.put(ToneCategory.TONE_2, List.of(
+                new double[]{2.5, 2.6, 2.9, 3.3, 3.7, 4.1, 4.4}));
+        map.put(ToneCategory.TONE_3_NONFINAL, List.of(
+                new double[]{2.3, 2.0, 1.8, 1.6, 1.5, 1.4, 1.4}));
+        map.put(ToneCategory.TONE_3_FINAL, List.of(
+                new double[]{2.2, 1.7, 1.3, 1.2, 1.5, 2.2, 3.1},
+                new double[]{2.2, 1.8, 1.5, 1.3, 1.2, 1.2, 1.2}));
+        map.put(ToneCategory.TONE_4, List.of(
+                new double[]{4.6, 4.1, 3.5, 2.9, 2.3, 1.9, 1.6}));
+        map.put(ToneCategory.TONE_5, List.of(
+                new double[]{3.0, 2.9, 2.8, 2.7, 2.6, 2.6, 2.5}));
+        return Map.copyOf(map);
     }
 
     /**
@@ -119,7 +169,7 @@ public class ToneAnalyzer {
 
     /**
      * Evaluates a single syllable's pitch contour inside {@code [startSec, endSec]} against the
-     * expected spoken Mandarin tone ({@code 1..5}).
+     * expected spoken Mandarin tone ({@code 1..5}) without native speaker reference calibration.
      *
      * @param pitch utterance pitch profile
      * @param startSec syllable start time in seconds
@@ -134,11 +184,99 @@ public class ToneAnalyzer {
             double endSec,
             int expectedSpokenTone,
             boolean isFinalSyllable) {
+        return evaluateSyllable(pitch, startSec, endSec, expectedSpokenTone, isFinalSyllable,
+                ToneReferenceContext.NONE);
+    }
+
+    /**
+     * Evaluates a single syllable's pitch contour inside {@code [startSec, endSec]} against the
+     * expected spoken Mandarin tone ({@code 1..5}), optionally calibrating against native speaker
+     * phrase-specific and global tone reference contours.
+     *
+     * @param pitch utterance pitch profile
+     * @param startSec syllable start time in seconds
+     * @param endSec syllable end time in seconds
+     * @param expectedSpokenTone sandhi-adjusted expected tone ({@code 1..5})
+     * @param isFinalSyllable whether this syllable is utterance-final (affects Tone 3 half-third rules)
+     * @param refCtx optional native speaker reference context for phrase/global calibration
+     * @return tone score, detected tone, normalized Chao pitch contour, and optional reference contour
+     */
+    public SyllableToneResult evaluateSyllable(
+            UtterancePitch pitch,
+            double startSec,
+            double endSec,
+            int expectedSpokenTone,
+            boolean isFinalSyllable,
+            ToneReferenceContext refCtx) {
         if (pitch.f0Hz().length == 0 || endSec <= startSec) {
             return new SyllableToneResult(null, expectedSpokenTone == 5 ? 0.80 : 0.45, false, List.of(),
-                    "No voiced pitch contour captured.");
+                    "No voiced pitch contour captured.", List.of(), "none");
         }
 
+        List<Double> chaoSamples = extractChaoSamples(pitch, startSec, endSec);
+        if (chaoSamples.size() < 2) {
+            if (expectedSpokenTone == 5) {
+                return new SyllableToneResult(5, 0.85, true, List.of(), "Neutral tone.", List.of(), "none");
+            }
+            return new SyllableToneResult(null, 0.40, false, List.of(),
+                    "Pitch was too brief or unvoiced to score tone clearly.", List.of(), "none");
+        }
+
+        double[] resampledArray = resampleContourArray(chaoSamples);
+        List<PitchPointDto> contour = ReferenceContour.toPitchPoints(resampledArray);
+        ContourMetrics metrics = computeMetrics(chaoSamples);
+        Integer baselineDetectedTone = classifyTone(metrics, pitch.rawSpanSemitones());
+        double baselineScore = scoreAgainstExpectedTone(
+                metrics, expectedSpokenTone, isFinalSyllable, pitch.rawSpanSemitones());
+
+        if (refCtx == null || !refCtx.hasAnyReferenceFor(expectedSpokenTone, isFinalSyllable)) {
+            boolean baselineCorrect = baselineScore >= 0.65;
+            String feedback = buildToneFeedback(expectedSpokenTone, baselineDetectedTone, baselineCorrect,
+                    isFinalSyllable);
+            return new SyllableToneResult(baselineDetectedTone, round3(baselineScore), baselineCorrect, contour,
+                    feedback, List.of(), "none");
+        }
+
+        return evaluateWithReferences(
+                resampledArray, contour, metrics, expectedSpokenTone, isFinalSyllable,
+                baselineDetectedTone, baselineScore, refCtx);
+    }
+
+    /**
+     * Extracts the resampled 7-point Chao 1–5 contour and summary metrics for a syllable interval,
+     * used when persisting native speaker reference recordings.
+     *
+     * @param pitch utterance pitch profile
+     * @param startSec syllable start time in seconds
+     * @param endSec syllable end time in seconds
+     * @return extracted observation indicating whether a voiced contour was captured
+     */
+    public SyllableObservation extractSyllableObservation(
+            UtterancePitch pitch,
+            double startSec,
+            double endSec) {
+        if (pitch.f0Hz().length == 0 || endSec <= startSec) {
+            return SyllableObservation.UNVOICED;
+        }
+        List<Double> chaoSamples = extractChaoSamples(pitch, startSec, endSec);
+        if (chaoSamples.size() < 2) {
+            return SyllableObservation.UNVOICED;
+        }
+        double[] resampled = resampleContourArray(chaoSamples);
+        List<PitchPointDto> contour = ReferenceContour.toPitchPoints(resampled);
+        ContourMetrics metrics = computeMetrics(chaoSamples);
+        return new SyllableObservation(true, resampled, contour, metrics);
+    }
+
+    /**
+     * Extracts voiced Chao 1–5 pitch samples inside a trimmed syllable interval.
+     *
+     * @param pitch utterance pitch profile
+     * @param startSec syllable start time in seconds
+     * @param endSec syllable end time in seconds
+     * @return ordered Chao values for voiced frames inside the syllable
+     */
+    private List<Double> extractChaoSamples(UtterancePitch pitch, double startSec, double endSec) {
         double duration = endSec - startSec;
         double trim = Math.min(0.04, duration * 0.10);
         int startFrame = Math.max(0, (int) Math.floor((startSec + trim) / pitch.frameDurationSec()));
@@ -156,22 +294,356 @@ public class ToneAnalyzer {
                 chaoSamples.add(toChao(f0, pitch.lowSemitone(), pitch.spanSemitones()));
             }
         }
+        return chaoSamples;
+    }
 
-        if (chaoSamples.size() < 2) {
-            if (expectedSpokenTone == 5) {
-                return new SyllableToneResult(5, 0.85, true, List.of(), "Neutral tone.");
+    /**
+     * Scores an observed syllable contour using phrase-specific and/or global native speaker
+     * reference contours combined with discriminative competing-tone guards and baseline scoring.
+     *
+     * @param obsPoints observed 7-point Chao contour
+     * @param contour observed contour DTO list
+     * @param metrics observed contour summary metrics
+     * @param expectedSpokenTone expected spoken tone ({@code 1..5})
+     * @param isFinalSyllable whether syllable is utterance-final
+     * @param baselineDetectedTone uncalibrated baseline detected tone
+     * @param baselineScore uncalibrated baseline tone score
+     * @param refCtx native reference context
+     * @return calibrated syllable tone result
+     */
+    private SyllableToneResult evaluateWithReferences(
+            double[] obsPoints,
+            List<PitchPointDto> contour,
+            ContourMetrics metrics,
+            int expectedSpokenTone,
+            boolean isFinalSyllable,
+            Integer baselineDetectedTone,
+            double baselineScore,
+            ToneReferenceContext refCtx) {
+        Map<ToneCategory, List<ReferenceContour>> globalByCategory = refCtx.globalByCategory();
+        CompetingMatch competing = expectedSpokenTone >= 1 && expectedSpokenTone <= 4
+                ? bestCompetingTone(obsPoints, metrics.slope(), expectedSpokenTone, isFinalSyllable, globalByCategory)
+                : new CompetingMatch(5, Double.POSITIVE_INFINITY);
+
+        double phraseScore = -1.0;
+        double phraseSim = 0.0;
+        double dPhrase = Double.POSITIVE_INFINITY;
+        List<PitchPointDto> phraseRefContour = List.of();
+        if (refCtx.hasPhraseRefs()) {
+            List<ReferenceContour> phraseRefs = refCtx.phraseSyllableRefs();
+            for (ReferenceContour ref : phraseRefs) {
+                double d = contourDistance(obsPoints, metrics.slope(), ref.chaoPoints(), ref.slope());
+                if (d < dPhrase) {
+                    dPhrase = d;
+                }
             }
-            return new SyllableToneResult(null, 0.40, false, List.of(),
-                    "Pitch was too brief or unvoiced to score tone clearly.");
+            phraseRefContour = averageReferenceContour(phraseRefs);
+            phraseSim = Math.exp(-(dPhrase * dPhrase) / (2.0 * PHRASE_SIM_SIGMA * PHRASE_SIM_SIGMA));
+            if (expectedSpokenTone >= 1 && expectedSpokenTone <= 4 && competing.distance() + 0.12 < dPhrase) {
+                phraseSim *= Math.clamp(competing.distance() / Math.max(0.05, dPhrase), 0.35, 1.0);
+            }
+            phraseScore = (0.70 * phraseSim) + (0.30 * baselineScore);
         }
 
-        List<PitchPointDto> contour = resampleContour(chaoSamples);
-        ContourMetrics metrics = computeMetrics(chaoSamples);
-        Integer detectedTone = classifyTone(metrics, pitch.rawSpanSemitones());
-        double score = scoreAgainstExpectedTone(metrics, expectedSpokenTone, isFinalSyllable, pitch.rawSpanSemitones());
-        boolean correct = score >= 0.65;
-        String feedback = buildToneFeedback(expectedSpokenTone, detectedTone, correct, isFinalSyllable);
-        return new SyllableToneResult(detectedTone, round3(score), correct, contour, feedback);
+        double globalScore = -1.0;
+        double globalSim = 0.0;
+        double dExpected = Double.POSITIVE_INFINITY;
+        List<PitchPointDto> profileRefContour = List.of();
+        if (refCtx.hasGlobalRefsFor(expectedSpokenTone, isFinalSyllable)) {
+            ToneCategory expectedCat = ToneCategory.from(expectedSpokenTone, isFinalSyllable);
+            List<ReferenceContour> exemplars = globalByCategory.get(expectedCat);
+            CategoryMatch match = categoryMatch(obsPoints, metrics.slope(), exemplars);
+            dExpected = match.distance();
+            profileRefContour = match.closestContour().toPitchPoints();
+            globalSim = Math.exp(-(dExpected * dExpected) / (2.0 * GLOBAL_SIM_SIGMA * GLOBAL_SIM_SIGMA));
+            if (expectedSpokenTone >= 1 && expectedSpokenTone <= 4 && competing.distance() < dExpected) {
+                globalSim *= Math.clamp(competing.distance() / Math.max(0.05, dExpected), 0.30, 1.0);
+            }
+            globalScore = (0.60 * globalSim) + (0.40 * baselineScore);
+        }
+
+        String referenceSource;
+        List<PitchPointDto> referenceContour;
+        double finalScore;
+
+        if (expectedSpokenTone == 5) {
+            double bestRefScore = Math.max(phraseScore, globalScore);
+            finalScore = Math.clamp(Math.max(baselineScore, bestRefScore), 0.0, 1.0);
+            if (refCtx.hasPhraseRefs()) {
+                referenceSource = "phrase";
+                referenceContour = phraseRefContour;
+            } else {
+                referenceSource = "profile";
+                referenceContour = profileRefContour;
+            }
+        } else if (refCtx.hasPhraseRefs()) {
+            referenceSource = "phrase";
+            referenceContour = phraseRefContour;
+            finalScore = Math.clamp(Math.max(phraseScore, globalScore), 0.0, 1.0);
+        } else {
+            referenceSource = "profile";
+            referenceContour = profileRefContour;
+            finalScore = Math.clamp(globalScore, 0.0, 1.0);
+        }
+
+        Integer finalDetectedTone = baselineDetectedTone;
+        if (expectedSpokenTone >= 1 && expectedSpokenTone <= 4) {
+            boolean matchesExpected = finalScore >= 0.65
+                    && (phraseSim >= 0.70 || (globalSim >= 0.70 && competing.distance() >= dExpected + 0.05));
+            double bestExpectedDist = Math.min(dPhrase, dExpected);
+            if (matchesExpected) {
+                finalDetectedTone = expectedSpokenTone;
+            } else if (finalScore < 0.65 && competing.distance() < bestExpectedDist) {
+                finalDetectedTone = competing.tone();
+            }
+        }
+
+        boolean correct = finalScore >= 0.65;
+        String feedback = buildToneFeedback(expectedSpokenTone, finalDetectedTone, correct, isFinalSyllable);
+        return new SyllableToneResult(
+                finalDetectedTone,
+                round3(finalScore),
+                correct,
+                contour,
+                feedback,
+                referenceContour,
+                referenceSource);
+    }
+
+    /**
+     * Computes the best-matching competing Mandarin tone ({@code 1..4}) other than
+     * {@code expectedSpokenTone} using native exemplars when available and canonical templates
+     * otherwise.
+     *
+     * @param obs observed 7-point Chao contour
+     * @param obsSlope observed Chao slope
+     * @param expectedSpokenTone expected tone {@code 1..4}
+     * @param isFinalSyllable whether the syllable is utterance-final
+     * @param globalByCategory native global exemplars map
+     * @return closest competing tone and its contour distance
+     */
+    private CompetingMatch bestCompetingTone(
+            double[] obs,
+            double obsSlope,
+            int expectedSpokenTone,
+            boolean isFinalSyllable,
+            Map<ToneCategory, List<ReferenceContour>> globalByCategory) {
+        int bestTone = expectedSpokenTone == 1 ? 4 : 1;
+        double bestDist = Double.POSITIVE_INFINITY;
+        for (int candidateTone = 1; candidateTone <= 4; candidateTone++) {
+            if (candidateTone == expectedSpokenTone) {
+                continue;
+            }
+            double d;
+            if (candidateTone == 3) {
+                double dNonFinal = categoryDistance(obs, obsSlope, ToneCategory.TONE_3_NONFINAL, globalByCategory);
+                if (isFinalSyllable) {
+                    double dFinal = categoryDistance(obs, obsSlope, ToneCategory.TONE_3_FINAL, globalByCategory);
+                    d = Math.min(dNonFinal, dFinal);
+                } else {
+                    d = dNonFinal;
+                }
+            } else {
+                d = categoryDistance(obs, obsSlope, ToneCategory.from(candidateTone, isFinalSyllable), globalByCategory);
+            }
+            if (d < bestDist) {
+                bestDist = d;
+                bestTone = candidateTone;
+            }
+        }
+        return new CompetingMatch(bestTone, bestDist);
+    }
+
+    /**
+     * Computes the distance from an observed contour to a tone category using native exemplars if
+     * available (average of the closest 2), or canonical templates otherwise.
+     *
+     * @param obs observed 7-point Chao contour
+     * @param obsSlope observed Chao slope
+     * @param category target tone category
+     * @param globalByCategory native global exemplars
+     * @return representative distance in Chao scale units
+     */
+    private double categoryDistance(
+            double[] obs,
+            double obsSlope,
+            ToneCategory category,
+            Map<ToneCategory, List<ReferenceContour>> globalByCategory) {
+        List<ReferenceContour> exemplars = globalByCategory == null ? null : globalByCategory.get(category);
+        if (exemplars != null && !exemplars.isEmpty()) {
+            return categoryMatch(obs, obsSlope, exemplars).distance();
+        }
+        List<double[]> templates = CANONICAL_TEMPLATES.getOrDefault(category, List.of());
+        double minDist = Double.POSITIVE_INFINITY;
+        for (double[] tpl : templates) {
+            double tplSlope = templateSlope(tpl);
+            double d = contourDistance(obs, obsSlope, tpl, tplSlope);
+            if (d < minDist) {
+                minDist = d;
+            }
+        }
+        return minDist;
+    }
+
+    /**
+     * Finds the closest native exemplar in a category and computes the top-2 average distance.
+     *
+     * @param obs observed 7-point Chao contour
+     * @param obsSlope observed Chao slope
+     * @param exemplars non-empty list of native reference contours
+     * @return top-2 average distance and closest exemplar
+     */
+    private CategoryMatch categoryMatch(double[] obs, double obsSlope, List<ReferenceContour> exemplars) {
+        double best1 = Double.POSITIVE_INFINITY;
+        double best2 = Double.POSITIVE_INFINITY;
+        ReferenceContour closest = exemplars.get(0);
+        for (ReferenceContour ref : exemplars) {
+            double d = contourDistance(obs, obsSlope, ref.chaoPoints(), ref.slope());
+            if (d < best1) {
+                best2 = best1;
+                best1 = d;
+                closest = ref;
+            } else if (d < best2) {
+                best2 = d;
+            }
+        }
+        double agg = Double.isFinite(best2) ? (best1 + best2) / 2.0 : best1;
+        return new CategoryMatch(agg, closest);
+    }
+
+    /**
+     * Averages multiple aligned 7-point Chao contours from phrase-specific references for display.
+     *
+     * @param refs non-empty list of phrase syllable reference contours
+     * @return averaged 7-point {@link PitchPointDto} list
+     */
+    private static List<PitchPointDto> averageReferenceContour(List<ReferenceContour> refs) {
+        if (refs.size() == 1) {
+            return refs.get(0).toPitchPoints();
+        }
+        double[] avg = new double[CONTOUR_POINTS];
+        int[] counts = new int[CONTOUR_POINTS];
+        for (ReferenceContour ref : refs) {
+            double[] pts = ref.chaoPoints();
+            for (int i = 0; i < Math.min(CONTOUR_POINTS, pts.length); i++) {
+                avg[i] += pts[i];
+                counts[i]++;
+            }
+        }
+        for (int i = 0; i < CONTOUR_POINTS; i++) {
+            if (counts[i] > 0) {
+                avg[i] = avg[i] / counts[i];
+            }
+        }
+        return ReferenceContour.toPitchPoints(avg);
+    }
+
+    /**
+     * Computes composite distance between two 7-point Chao pitch contours combining absolute
+     * register DTW, shape-only (mean-centered) DTW, and overall pitch slope difference.
+     *
+     * @param obs observed 7-point Chao contour
+     * @param obsSlope observed slope
+     * @param ref reference 7-point Chao contour
+     * @param refSlope reference slope
+     * @return non-negative contour distance
+     */
+    private static double contourDistance(double[] obs, double obsSlope, double[] ref, double refSlope) {
+        double absDtw = dtwDistance(obs, ref);
+        double shapeDtw = dtwDistance(meanCentered(obs), meanCentered(ref));
+        double slopeDiff = Math.abs(obsSlope - refSlope);
+        return (0.45 * absDtw) + (0.40 * shapeDtw) + (0.15 * slopeDiff);
+    }
+
+    /**
+     * Computes normalized L1 Dynamic Time Warping distance constrained to a Sakoe-Chiba band of
+     * {@link #DTW_BAND_RADIUS}.
+     *
+     * @param a first sequence
+     * @param b second sequence
+     * @return normalized path distance
+     */
+    private static double dtwDistance(double[] a, double[] b) {
+        if (a.length == 0 || b.length == 0) {
+            return 2.0;
+        }
+        int n = a.length;
+        int m = b.length;
+        double[][] dp = new double[n + 1][m + 1];
+        int[][] steps = new int[n + 1][m + 1];
+        for (double[] row : dp) {
+            Arrays.fill(row, Double.POSITIVE_INFINITY);
+        }
+        dp[0][0] = 0.0;
+        steps[0][0] = 0;
+
+        for (int i = 1; i <= n; i++) {
+            int jStart = Math.max(1, i - DTW_BAND_RADIUS);
+            int jEnd = Math.min(m, i + DTW_BAND_RADIUS);
+            for (int j = jStart; j <= jEnd; j++) {
+                double cost = Math.abs(a[i - 1] - b[j - 1]);
+                double bestPrev = dp[i - 1][j - 1];
+                int prevSteps = steps[i - 1][j - 1];
+                if (dp[i - 1][j] < bestPrev) {
+                    bestPrev = dp[i - 1][j];
+                    prevSteps = steps[i - 1][j];
+                }
+                if (dp[i][j - 1] < bestPrev) {
+                    bestPrev = dp[i][j - 1];
+                    prevSteps = steps[i][j - 1];
+                }
+                if (Double.isFinite(bestPrev)) {
+                    dp[i][j] = cost + bestPrev;
+                    steps[i][j] = prevSteps + 1;
+                }
+            }
+        }
+        if (!Double.isFinite(dp[n][m]) || steps[n][m] == 0) {
+            return 2.0;
+        }
+        return dp[n][m] / steps[n][m];
+    }
+
+    /**
+     * Subtracts the arithmetic mean from a contour array so shape comparisons are register-invariant.
+     *
+     * @param values input contour
+     * @return mean-centered contour copy
+     */
+    private static double[] meanCentered(double[] values) {
+        if (values.length == 0) {
+            return values;
+        }
+        double sum = 0.0;
+        for (double v : values) {
+            sum += v;
+        }
+        double mean = sum / values.length;
+        double[] out = new double[values.length];
+        for (int i = 0; i < values.length; i++) {
+            out[i] = values[i] - mean;
+        }
+        return out;
+    }
+
+    /**
+     * Computes {@code endMean - startMean} slope across the first and final thirds of a template.
+     *
+     * @param template ordered Chao values
+     * @return template slope
+     */
+    private static double templateSlope(double[] template) {
+        if (template.length == 0) {
+            return 0.0;
+        }
+        int third = Math.max(1, template.length / 3);
+        double startSum = 0.0;
+        double endSum = 0.0;
+        for (int i = 0; i < third; i++) {
+            startSum += template[i];
+            endSum += template[template.length - third + i];
+        }
+        return (endSum - startSum) / third;
     }
 
     /**
@@ -470,13 +942,13 @@ public class ToneAnalyzer {
     }
 
     /**
-     * Resamples variable-length Chao pitch values to {@link #CONTOUR_POINTS} normalized coordinates.
+     * Resamples variable-length Chao pitch values to a fixed {@link #CONTOUR_POINTS} array.
      *
      * @param chao raw Chao samples
-     * @return resampled pitch contour DTO list
+     * @return resampled Chao values rounded to 3 decimal places
      */
-    private List<PitchPointDto> resampleContour(List<Double> chao) {
-        List<PitchPointDto> points = new ArrayList<>(CONTOUR_POINTS);
+    private double[] resampleContourArray(List<Double> chao) {
+        double[] points = new double[CONTOUR_POINTS];
         int n = chao.size();
         for (int i = 0; i < CONTOUR_POINTS; i++) {
             double frac = (double) i / (CONTOUR_POINTS - 1);
@@ -485,9 +957,9 @@ public class ToneAnalyzer {
             int idx1 = Math.min(n - 1, idx0 + 1);
             double alpha = pos - idx0;
             double val = chao.get(idx0) * (1.0 - alpha) + chao.get(idx1) * alpha;
-            points.add(new PitchPointDto(round3(frac), round3(val)));
+            points[i] = round3(val);
         }
-        return List.copyOf(points);
+        return points;
     }
 
     /**
@@ -560,17 +1032,86 @@ public class ToneAnalyzer {
      * @param toneCorrect {@code true} if {@code toneScore >= 0.65}
      * @param pitchContour resampled Chao 1–5 points
      * @param toneFeedback corrective tip if tone was off, else empty
+     * @param referencePitchContour native reference Chao 1–5 points used for comparison, or empty
+     * @param referenceSource calibration mode applied ({@code "none"}, {@code "phrase"}, or {@code "profile"})
      */
     public record SyllableToneResult(
             Integer detectedTone,
             double toneScore,
             boolean toneCorrect,
             List<PitchPointDto> pitchContour,
-            String toneFeedback) {
+            String toneFeedback,
+            List<PitchPointDto> referencePitchContour,
+            String referenceSource) {
+
+        /**
+         * Convenience constructor for uncalibrated baseline tone evaluations.
+         *
+         * @param detectedTone classified Mandarin tone {@code 1..5}, or {@code null}
+         * @param toneScore accuracy score in {@code [0.0, 1.0]}
+         * @param toneCorrect whether tone matched
+         * @param pitchContour resampled Chao 1–5 points
+         * @param toneFeedback corrective tip
+         */
+        public SyllableToneResult(
+                Integer detectedTone,
+                double toneScore,
+                boolean toneCorrect,
+                List<PitchPointDto> pitchContour,
+                String toneFeedback) {
+            this(detectedTone, toneScore, toneCorrect, pitchContour, toneFeedback, List.of(), "none");
+        }
     }
 
     /**
-     * Internal pitch shape descriptors for tone classification and scoring.
+     * Extracted voiced Chao 1–5 pitch contour and shape metrics for one syllable inside a native
+     * reference recording.
+     *
+     * @param voiced whether sufficient voiced F0 frames were captured
+     * @param chaoPoints resampled 7-point Chao values (empty when unvoiced)
+     * @param pitchContour resampled {@link PitchPointDto} coordinates for visualization
+     * @param metrics summary pitch shape metrics
+     */
+    public record SyllableObservation(
+            boolean voiced,
+            double[] chaoPoints,
+            List<PitchPointDto> pitchContour,
+            ContourMetrics metrics) {
+
+        /**
+         * Sentinel observation returned for unvoiced or empty syllable intervals.
+         */
+        public static final SyllableObservation UNVOICED = new SyllableObservation(
+                false,
+                new double[0],
+                List.of(),
+                new ContourMetrics(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
+
+        /**
+         * Defensively copies the Chao point array upon construction.
+         *
+         * @param voiced voiced flag
+         * @param chaoPoints Chao array
+         * @param pitchContour DTO contour
+         * @param metrics summary metrics
+         */
+        public SyllableObservation {
+            chaoPoints = chaoPoints == null ? new double[0] : Arrays.copyOf(chaoPoints, chaoPoints.length);
+        }
+
+        /**
+         * Returns a defensive copy of the resampled Chao values.
+         *
+         * @return copy of {@code chaoPoints}
+         */
+        @Override
+        public double[] chaoPoints() {
+            return Arrays.copyOf(chaoPoints, chaoPoints.length);
+        }
+    }
+
+    /**
+     * Internal pitch shape descriptors for tone classification, scoring, and reference persistence.
      *
      * @param startMean mean Chao pitch over first third
      * @param endMean mean Chao pitch over final third
@@ -581,7 +1122,7 @@ public class ToneAnalyzer {
      * @param dip {@code min(startMean, endMean) - min}
      * @param minPosFraction normalized index of minimum pitch
      */
-    private record ContourMetrics(
+    public record ContourMetrics(
             double startMean,
             double endMean,
             double mean,
@@ -590,5 +1131,23 @@ public class ToneAnalyzer {
             double slope,
             double dip,
             double minPosFraction) {
+    }
+
+    /**
+     * Closest competing Mandarin tone match used by the discriminative guard.
+     *
+     * @param tone competing Mandarin tone ({@code 1..5})
+     * @param distance contour distance to that competing tone
+     */
+    private record CompetingMatch(int tone, double distance) {
+    }
+
+    /**
+     * Aggregated native exemplar match for one {@link ToneCategory}.
+     *
+     * @param distance top-2 average contour distance
+     * @param closestContour closest single native reference contour
+     */
+    private record CategoryMatch(double distance, ReferenceContour closestContour) {
     }
 }

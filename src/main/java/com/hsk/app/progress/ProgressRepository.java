@@ -4,18 +4,26 @@ import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.BackupToneReference;
+import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
 import com.hsk.app.progress.ProgressModels.WeakItemDto;
+import java.sql.PreparedStatement;
+import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -545,6 +553,179 @@ public class ProgressRepository {
                 attempt.passed() ? 1 : 0,
                 attempt.syllableDetailsJson(),
                 attempt.attemptedAt());
+    }
+
+    /**
+     * Exports all saved native speaker tone references and extracted syllable contours (without
+     * binary WAV BLOBs) for portable JSON backups.
+     *
+     * @return list of portable tone reference backup records
+     */
+    public List<BackupToneReference> exportToneReferences() {
+        Map<Long, List<BackupToneReferenceSyllable>> syllablesByRef = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT reference_id, syllable_index, character, base_syllable, canonical_tone, "
+                        + "spoken_tone, is_final, prev_tone, next_tone, voiced, contour_json, "
+                        + "start_mean, end_mean, mean_chao, min_chao, max_chao, slope, dip, "
+                        + "min_pos_fraction, baseline_detected_tone, baseline_tone_score "
+                        + "FROM speech_tone_reference_syllables ORDER BY reference_id ASC, syllable_index ASC",
+                rs -> {
+                    long refId = rs.getLong("reference_id");
+                    int rawDet = rs.getInt("baseline_detected_tone");
+                    Integer detected = rs.wasNull() ? null : rawDet;
+                    syllablesByRef.computeIfAbsent(refId, k -> new ArrayList<>())
+                            .add(new BackupToneReferenceSyllable(
+                                    rs.getInt("syllable_index"),
+                                    rs.getString("character"),
+                                    rs.getString("base_syllable"),
+                                    rs.getInt("canonical_tone"),
+                                    rs.getInt("spoken_tone"),
+                                    rs.getInt("is_final") != 0,
+                                    rs.getInt("prev_tone"),
+                                    rs.getInt("next_tone"),
+                                    rs.getInt("voiced") != 0,
+                                    rs.getString("contour_json"),
+                                    rs.getDouble("start_mean"),
+                                    rs.getDouble("end_mean"),
+                                    rs.getDouble("mean_chao"),
+                                    rs.getDouble("min_chao"),
+                                    rs.getDouble("max_chao"),
+                                    rs.getDouble("slope"),
+                                    rs.getDouble("dip"),
+                                    rs.getDouble("min_pos_fraction"),
+                                    detected,
+                                    rs.getDouble("baseline_tone_score")));
+                });
+
+        return jdbcTemplate.query(
+                "SELECT r.id, r.speaker_label, p.chinese_text AS phrase_text, r.expected_text, "
+                        + "r.normalized_text, r.expected_pinyin, r.spoken_expected_pinyin, "
+                        + "r.recognized_text, r.syllable_count, r.duration_seconds, "
+                        + "r.utterance_span_semitones, r.baseline_tone_score, r.enabled, r.created_at "
+                        + "FROM speech_tone_references r "
+                        + "LEFT JOIN example_phrases p ON p.id = r.phrase_id "
+                        + "ORDER BY r.id ASC",
+                (rs, rowNum) -> {
+                    long id = rs.getLong("id");
+                    return new BackupToneReference(
+                            rs.getString("speaker_label"),
+                            rs.getString("phrase_text"),
+                            rs.getString("expected_text"),
+                            rs.getString("normalized_text"),
+                            rs.getString("expected_pinyin"),
+                            rs.getString("spoken_expected_pinyin"),
+                            rs.getString("recognized_text"),
+                            rs.getInt("syllable_count"),
+                            rs.getDouble("duration_seconds"),
+                            rs.getDouble("utterance_span_semitones"),
+                            rs.getDouble("baseline_tone_score"),
+                            rs.getInt("enabled") != 0,
+                            rs.getString("created_at"),
+                            List.copyOf(syllablesByRef.getOrDefault(id, List.of())));
+                });
+    }
+
+    /**
+     * Idempotently inserts a restored contour-only native speaker tone reference if no matching
+     * record exists for the same normalized text, speaker label, and creation timestamp.
+     *
+     * @param ref backup tone reference record
+     * @return number of inserted reference rows ({@code 0} if already present)
+     */
+    public int insertBackupToneReference(BackupToneReference ref) {
+        Long existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM speech_tone_references "
+                        + "WHERE normalized_text = ? AND speaker_label = ? AND created_at = ?",
+                Long.class,
+                ref.normalizedText(),
+                ref.speakerLabel(),
+                ref.createdAt());
+        if (existing != null && existing > 0) {
+            return 0;
+        }
+        Long phraseId = null;
+        if (ref.phraseText() != null && !ref.phraseText().isBlank()) {
+            List<Long> ids = jdbcTemplate.queryForList(
+                    "SELECT id FROM example_phrases WHERE chinese_text = ? ORDER BY id ASC LIMIT 1",
+                    Long.class,
+                    ref.phraseText());
+            if (!ids.isEmpty()) {
+                phraseId = ids.get(0);
+            }
+        }
+
+        Long finalPhraseId = phraseId;
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        int inserted = jdbcTemplate.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO speech_tone_references "
+                            + "(speaker_label, phrase_id, expected_text, normalized_text, expected_pinyin, "
+                            + "spoken_expected_pinyin, recognized_text, syllable_count, duration_seconds, "
+                            + "utterance_span_semitones, baseline_tone_score, enabled, audio_wav, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+                    new String[]{"id"});
+            ps.setString(1, ref.speakerLabel());
+            if (finalPhraseId == null) {
+                ps.setNull(2, Types.INTEGER);
+            } else {
+                ps.setLong(2, finalPhraseId);
+            }
+            ps.setString(3, ref.expectedText());
+            ps.setString(4, ref.normalizedText());
+            ps.setString(5, ref.expectedPinyin());
+            ps.setString(6, ref.spokenExpectedPinyin());
+            ps.setString(7, ref.recognizedText());
+            ps.setInt(8, ref.syllableCount());
+            ps.setDouble(9, ref.durationSeconds());
+            ps.setDouble(10, ref.utteranceSpanSemitones());
+            ps.setDouble(11, Math.clamp(ref.baselineToneScore(), 0.0, 1.0));
+            ps.setInt(12, ref.enabled() ? 1 : 0);
+            ps.setString(13, ref.createdAt());
+            return ps;
+        }, keyHolder);
+
+        Number key = keyHolder.getKey();
+        if (key != null) {
+            long refId = key.longValue();
+            for (BackupToneReferenceSyllable syl : ref.syllables()) {
+                jdbcTemplate.update(con -> {
+                    PreparedStatement ps = con.prepareStatement(
+                            "INSERT INTO speech_tone_reference_syllables "
+                                    + "(reference_id, syllable_index, character, base_syllable, canonical_tone, "
+                                    + "spoken_tone, is_final, prev_tone, next_tone, voiced, contour_json, "
+                                    + "start_mean, end_mean, mean_chao, min_chao, max_chao, slope, dip, "
+                                    + "min_pos_fraction, baseline_detected_tone, baseline_tone_score) "
+                                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+                    ps.setLong(1, refId);
+                    ps.setInt(2, syl.syllableIndex());
+                    ps.setString(3, syl.character());
+                    ps.setString(4, syl.baseSyllable());
+                    ps.setInt(5, syl.canonicalTone());
+                    ps.setInt(6, syl.spokenTone());
+                    ps.setInt(7, syl.finalSyllable() ? 1 : 0);
+                    ps.setInt(8, syl.prevTone());
+                    ps.setInt(9, syl.nextTone());
+                    ps.setInt(10, syl.voiced() ? 1 : 0);
+                    ps.setString(11, syl.contourJson());
+                    ps.setDouble(12, syl.startMean());
+                    ps.setDouble(13, syl.endMean());
+                    ps.setDouble(14, syl.meanChao());
+                    ps.setDouble(15, syl.minChao());
+                    ps.setDouble(16, syl.maxChao());
+                    ps.setDouble(17, syl.slope());
+                    ps.setDouble(18, syl.dip());
+                    ps.setDouble(19, syl.minPosFraction());
+                    if (syl.baselineDetectedTone() == null) {
+                        ps.setNull(20, Types.INTEGER);
+                    } else {
+                        ps.setInt(20, syl.baselineDetectedTone());
+                    }
+                    ps.setDouble(21, Math.clamp(syl.baselineToneScore(), 0.0, 1.0));
+                    return ps;
+                });
+            }
+        }
+        return inserted;
     }
 
     /**

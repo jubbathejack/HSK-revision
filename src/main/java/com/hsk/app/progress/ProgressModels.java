@@ -245,7 +245,91 @@ public final class ProgressModels {
     }
 
     /**
-     * Complete portable JSON backup of learner progress across SRS, handwriting, lessons, and speaking.
+     * Portable syllable contour record inside a {@link BackupToneReference}.
+     *
+     * @param syllableIndex zero-based syllable index
+     * @param character Chinese character
+     * @param baseSyllable toneless pinyin letters
+     * @param canonicalTone canonical citation tone ({@code 1..5})
+     * @param spokenTone sandhi-adjusted spoken tone ({@code 1..5})
+     * @param finalSyllable whether syllable is utterance-final
+     * @param prevTone preceding spoken tone ({@code 0} if first)
+     * @param nextTone following spoken tone ({@code 0} if final)
+     * @param voiced whether voiced pitch contour was captured
+     * @param contourJson JSON array string of 7 Chao values
+     * @param startMean initial-third mean Chao value
+     * @param endMean final-third mean Chao value
+     * @param meanChao overall mean Chao value
+     * @param minChao minimum Chao value
+     * @param maxChao maximum Chao value
+     * @param slope pitch slope
+     * @param dip pitch dip depth
+     * @param minPosFraction normalized minimum pitch position
+     * @param baselineDetectedTone uncalibrated baseline detected tone
+     * @param baselineToneScore uncalibrated baseline tone score
+     */
+    public record BackupToneReferenceSyllable(
+            @Min(0) int syllableIndex,
+            @NotNull @Size(max = 8) String character,
+            @NotNull @Size(max = 24) String baseSyllable,
+            @Min(1) @Max(5) int canonicalTone,
+            @Min(1) @Max(5) int spokenTone,
+            boolean finalSyllable,
+            @Min(0) @Max(5) int prevTone,
+            @Min(0) @Max(5) int nextTone,
+            boolean voiced,
+            @NotNull @Size(max = 256) String contourJson,
+            double startMean,
+            double endMean,
+            double meanChao,
+            double minChao,
+            double maxChao,
+            double slope,
+            double dip,
+            double minPosFraction,
+            @Min(1) @Max(5) Integer baselineDetectedTone,
+            double baselineToneScore) {
+    }
+
+    /**
+     * Portable contour-only native speaker tone reference record for JSON progress backups
+     * (excludes raw WAV BLOB audio).
+     *
+     * @param speakerLabel speaker identifier
+     * @param phraseText optional linked {@code example_phrases.chinese_text}
+     * @param expectedText expected Chinese text
+     * @param normalizedText Hanzi-only normalized text
+     * @param expectedPinyin canonical tone-marked pinyin
+     * @param spokenExpectedPinyin sandhi-adjusted spoken pinyin
+     * @param recognizedText recognized ASR transcript
+     * @param syllableCount expected syllable count
+     * @param durationSeconds recorded duration in seconds
+     * @param utteranceSpanSemitones speaker utterance pitch range in semitones
+     * @param baselineToneScore average baseline tone score
+     * @param enabled whether this reference is enabled
+     * @param createdAt ISO-8601 creation timestamp
+     * @param syllables extracted syllable contours
+     */
+    public record BackupToneReference(
+            @NotBlank @Size(max = 40) String speakerLabel,
+            @Size(max = 300) String phraseText,
+            @NotBlank @Size(max = 300) String expectedText,
+            @NotBlank @Size(max = 300) String normalizedText,
+            @NotBlank @Size(max = 400) String expectedPinyin,
+            @NotBlank @Size(max = 400) String spokenExpectedPinyin,
+            @NotNull @Size(max = 300) String recognizedText,
+            @Min(1) @Max(120) int syllableCount,
+            double durationSeconds,
+            double utteranceSpanSemitones,
+            double baselineToneScore,
+            boolean enabled,
+            @NotBlank @Size(max = 64) String createdAt,
+            @NotNull @Size(max = 120) List<@Valid BackupToneReferenceSyllable> syllables) {
+    }
+
+    /**
+     * Complete portable JSON backup of learner progress across SRS, handwriting, lessons, speaking,
+     * and native speaker tone calibration references.
      *
      * @param schemaVersion backup format version ({@code 1})
      * @param exportedAt ISO-8601 export timestamp
@@ -253,6 +337,7 @@ public final class ProgressModels {
      * @param handwritingAttempts saved handwriting attempts
      * @param lessonProgress optional saved lesson progress records (nullable for v1 compatibility)
      * @param speechAttempts optional saved speech evaluation attempts (nullable for v1 compatibility)
+     * @param toneReferences optional saved native speaker tone references (nullable for v1 compatibility)
      */
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
@@ -260,7 +345,8 @@ public final class ProgressModels {
             @NotNull @Size(max = 20000) List<@Valid BackupSrsCard> srsCards,
             @NotNull @Size(max = 50000) List<@Valid BackupHandwritingAttempt> handwritingAttempts,
             @Size(max = 500) List<@Valid BackupLessonProgress> lessonProgress,
-            @Size(max = 50000) List<@Valid BackupSpeechAttempt> speechAttempts) {
+            @Size(max = 50000) List<@Valid BackupSpeechAttempt> speechAttempts,
+            @Size(max = 500) List<@Valid BackupToneReference> toneReferences) {
     }
 
     /**
@@ -270,11 +356,13 @@ public final class ProgressModels {
      * @param importedHandwritingAttempts number of handwriting attempts restored
      * @param importedLessons number of lesson progress records restored
      * @param importedSpeechAttempts number of speech evaluation attempts restored
+     * @param importedToneReferences number of native speaker tone references restored
      */
     public record ProgressImportResult(
             int importedCards,
             int importedHandwritingAttempts,
             int importedLessons,
-            int importedSpeechAttempts) {
+            int importedSpeechAttempts,
+            int importedToneReferences) {
     }
 }
