@@ -25,7 +25,7 @@ public final class PracticeModels {
     /**
      * Request starting a new practice quiz session.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3, or {@code 1..9})
+     * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
      * @param mode quiz mode ({@code mixed}, {@code hanzi_to_meaning}, {@code meaning_to_hanzi},
      *             {@code cloze}, {@code tone}, {@code handwriting}, {@code listening}, or {@code speaking})
      * @param count number of questions to generate (1–30)

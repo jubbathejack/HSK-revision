@@ -20,7 +20,7 @@ import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Extracts and normalizes HSK 3.0 Level 1–3 vocabulary entries from the source PDF files
+ * Extracts and normalizes HSK 3.0 Levels 1–9 vocabulary entries from the source PDF files
  * using Apache PDFBox coordinate-aware text stripping.
  */
 public final class PdfVocabularyExtractor {
@@ -51,6 +51,11 @@ public final class PdfVocabularyExtractor {
     private static final Pattern POS_PREFIX_PATTERN = Pattern.compile("^\\(([^)]+)\\)\\s*(.*)$");
 
     /**
+     * Combined level index stored in {@code hsk_entries.hsk_level} for the HSK 7–9 band.
+     */
+    private static final int HSK_LEVEL_7_9 = 7;
+
+    /**
      * Prevents instantiation of CLI/utility class.
      */
     private PdfVocabularyExtractor() {
@@ -58,8 +63,8 @@ public final class PdfVocabularyExtractor {
     }
 
     /**
-     * CLI entry point that extracts all three HSK 3.0 vocabulary PDFs in {@code /project}
-     * and writes normalized JSON to {@code src/main/resources/data/hsk-vocab-1-3.json}.
+     * CLI entry point that extracts all HSK 3.0 vocabulary PDFs (Levels 1–6 and 7–9) in {@code inputDir}
+     * and writes normalized JSON to {@code src/main/resources/data/hsk-vocab-1-9.json}.
      *
      * @param args optional arguments: {@code [inputDir] [outputJsonPath]}
      * @throws IOException if reading PDFs or writing output fails
@@ -68,7 +73,7 @@ public final class PdfVocabularyExtractor {
         Path inputDir = args.length > 0 ? Path.of(args[0]) : Path.of("/project");
         Path outputPath = args.length > 1
                 ? Path.of(args[1])
-                : inputDir.resolve("src/main/resources/data/hsk-vocab-1-3.json");
+                : inputDir.resolve("src/main/resources/data/hsk-vocab-1-9.json");
 
         ExtractionResult result = extractAll(inputDir);
         Files.createDirectories(outputPath.getParent());
@@ -77,11 +82,16 @@ public final class PdfVocabularyExtractor {
                 .build();
         mapper.writeValue(outputPath.toFile(), result);
 
-        System.out.printf("Extracted %d entries (L1=%d, L2=%d, L3=%d), %d pinyin repairs, %d warnings.%n",
+        System.out.printf(
+                "Extracted %d entries (L1=%d, L2=%d, L3=%d, L4=%d, L5=%d, L6=%d, L7-9=%d), %d pinyin repairs, %d warnings.%n",
                 result.entries().size(),
                 result.countsByLevel().getOrDefault(1, 0),
                 result.countsByLevel().getOrDefault(2, 0),
                 result.countsByLevel().getOrDefault(3, 0),
+                result.countsByLevel().getOrDefault(4, 0),
+                result.countsByLevel().getOrDefault(5, 0),
+                result.countsByLevel().getOrDefault(6, 0),
+                result.countsByLevel().getOrDefault(HSK_LEVEL_7_9, 0),
                 result.pinyinCorrections().size(),
                 result.warnings().size());
         for (String correction : result.pinyinCorrections()) {
@@ -93,9 +103,10 @@ public final class PdfVocabularyExtractor {
     }
 
     /**
-     * Extracts HSK 3.0 Levels 1, 2, and 3 vocabulary entries from the PDF files in {@code inputDir}.
+     * Extracts HSK 3.0 Levels 1–6 and combined Levels 7–9 ({@code hskLevel=7}) vocabulary entries
+     * from the PDF files in {@code inputDir}.
      *
-     * @param inputDir directory containing {@code HSK1-Vocabulary-3.0.pdf} through {@code HSK3-Vocabulary-3.0.pdf}
+     * @param inputDir directory containing {@code HSK1-Vocabulary-3.0.pdf} through {@code HSK7-9-Vocabulary-3.0.pdf}
      * @return structured extraction result with counts, entries, and audit messages
      * @throws IOException if any PDF cannot be read
      */
@@ -105,8 +116,11 @@ public final class PdfVocabularyExtractor {
         List<String> warnings = new ArrayList<>();
         Map<Integer, Integer> counts = new LinkedHashMap<>();
 
-        for (int level = 1; level <= 3; level++) {
-            Path pdfPath = inputDir.resolve("HSK" + level + "-Vocabulary-3.0.pdf");
+        for (int level = 1; level <= HSK_LEVEL_7_9; level++) {
+            String fileName = level == HSK_LEVEL_7_9
+                    ? "HSK7-9-Vocabulary-3.0.pdf"
+                    : "HSK" + level + "-Vocabulary-3.0.pdf";
+            Path pdfPath = inputDir.resolve(fileName);
             List<VocabularyEntry> levelEntries = extractPdf(pdfPath.toFile(), level, corrections, warnings);
             counts.put(level, levelEntries.size());
             allEntries.addAll(levelEntries);
@@ -199,11 +213,11 @@ public final class PdfVocabularyExtractor {
 
     /**
      * Assembles grouped horizontal lines into structured {@link VocabularyEntry} objects,
-     * handling {@code also:} secondary readings and multi-line wrapped definitions.
+     * handling {@code also:} secondary readings and vertically-centered multi-line wrapped definitions.
      *
      * @param lines horizontal lines extracted from one PDF
      * @param level HSK 3.0 level number
-     * @param corrections audit list for pinyin repairs
+     * @param corrections audit list for pinyin and missing-glyph repairs
      * @param warnings audit list for suspicious syllables
      * @return assembled vocabulary entries in PDF order
      */
@@ -212,46 +226,194 @@ public final class PdfVocabularyExtractor {
             int level,
             List<String> corrections,
             List<String> warnings) {
-        List<VocabularyEntry> entries = new ArrayList<>();
+        int[] assignedAnchor = assignLinesToAnchors(lines);
+
+        List<MutableEntry> rawEntries = new ArrayList<>();
         MutableEntry currentEntry = null;
         MutableReading currentReading = null;
         int order = 0;
 
-        for (LineRow line : lines) {
+        for (int i = 0; i < lines.size(); i++) {
+            LineRow line = lines.get(i);
             String word = line.word();
             String pinyin = line.pinyin();
             String def = line.definition();
 
             if (!word.isEmpty()) {
-                if (currentEntry != null) {
-                    entries.add(currentEntry.toImmutable(corrections, warnings));
+                if (level == HSK_LEVEL_7_9 && "唆".equals(word) && "luō suo".equalsIgnoreCase(pinyin)) {
+                    word = "啰唆";
+                    if (corrections != null) {
+                        corrections.add("L7-9 唆 (luō suo): restored missing PDF glyph -> '啰唆'");
+                    }
                 }
                 order++;
                 currentEntry = new MutableEntry(word, level, order);
-                currentReading = new MutableReading(true, pinyin, def);
+                rawEntries.add(currentEntry);
+                currentReading = new MutableReading(true, pinyin, "");
+                appendAssignedDefinitionBefore(lines, assignedAnchor, i, currentReading.definition);
+                if (!def.isEmpty()) {
+                    appendDefinitionFragment(currentReading.definition, def);
+                }
+                appendAssignedDefinitionAfter(lines, assignedAnchor, i, currentReading.definition);
                 currentEntry.readings.add(currentReading);
-            } else if (currentEntry != null) {
-                if (pinyin.startsWith("also:")) {
-                    String altPinyin = pinyin.substring("also:".length()).trim();
-                    currentReading = new MutableReading(false, altPinyin, def);
-                    currentEntry.readings.add(currentReading);
-                } else if (currentReading != null) {
-                    if (!pinyin.isEmpty()) {
-                        currentReading.pinyin.append(' ').append(pinyin);
-                    }
-                    if (!def.isEmpty()) {
-                        if (!currentReading.definition.isEmpty()) {
-                            currentReading.definition.append(' ');
-                        }
-                        currentReading.definition.append(def);
-                    }
+            } else if (pinyin.startsWith("also:") && currentEntry != null) {
+                String altPinyin = pinyin.substring("also:".length()).trim();
+                currentReading = new MutableReading(false, altPinyin, "");
+                appendAssignedDefinitionBefore(lines, assignedAnchor, i, currentReading.definition);
+                if (!def.isEmpty()) {
+                    appendDefinitionFragment(currentReading.definition, def);
+                }
+                appendAssignedDefinitionAfter(lines, assignedAnchor, i, currentReading.definition);
+                currentEntry.readings.add(currentReading);
+            } else if (currentReading != null && !pinyin.isEmpty()) {
+                currentReading.pinyin.append(' ').append(pinyin);
+            }
+        }
+
+        List<VocabularyEntry> entries = new ArrayList<>(rawEntries.size());
+        for (MutableEntry entry : rawEntries) {
+            entries.add(entry.toImmutable(corrections, warnings));
+        }
+        return entries;
+    }
+
+    /**
+     * Maps each non-anchor continuation line index to its owning anchor row index (either the preceding
+     * anchor or a closely preceding/vertically-centered following anchor on the same page).
+     *
+     * @param lines chronologically ordered table lines
+     * @return array of owning anchor indices per line index ({@code -1} if unassigned)
+     */
+    private static int[] assignLinesToAnchors(List<LineRow> lines) {
+        int n = lines.size();
+        boolean[] isAnchor = new boolean[n];
+        int[] assigned = new int[n];
+        java.util.Arrays.fill(assigned, -1);
+
+        int[] prevAnchor = new int[n];
+        int lastAnchor = -1;
+        for (int i = 0; i < n; i++) {
+            LineRow l = lines.get(i);
+            isAnchor[i] = !l.word().isEmpty() || l.pinyin().startsWith("also:");
+            if (isAnchor[i]) {
+                lastAnchor = i;
+                assigned[i] = i;
+            }
+            prevAnchor[i] = lastAnchor;
+        }
+
+        int[] nextAnchor = new int[n];
+        int upcoming = -1;
+        for (int i = n - 1; i >= 0; i--) {
+            if (isAnchor[i]) {
+                upcoming = i;
+            }
+            nextAnchor[i] = upcoming;
+        }
+
+        for (int i = 0; i < n; i++) {
+            if (isAnchor[i]) {
+                continue;
+            }
+            LineRow line = lines.get(i);
+            int pIdx = prevAnchor[i];
+            int nIdx = nextAnchor[i];
+
+            if (!line.pinyin().isEmpty() || line.definition().isEmpty()) {
+                assigned[i] = pIdx;
+                continue;
+            }
+
+            boolean samePagePrev = pIdx >= 0 && lines.get(pIdx).page == line.page;
+            boolean samePageNext = nIdx >= 0 && lines.get(nIdx).page == line.page;
+
+            if (!samePagePrev && samePageNext) {
+                assigned[i] = nIdx;
+            } else if (!samePageNext) {
+                assigned[i] = pIdx;
+            } else {
+                LineRow prev = lines.get(pIdx);
+                LineRow next = lines.get(nIdx);
+                boolean nextInlineStartsPos = POS_PREFIX_PATTERN.matcher(next.definition()).matches();
+                if (nextInlineStartsPos) {
+                    assigned[i] = pIdx;
+                } else {
+                    boolean lineStartsPos = POS_PREFIX_PATTERN.matcher(line.definition()).matches();
+                    float distPrev = Math.abs(line.y - prev.y);
+                    float distNext = Math.abs(next.y - line.y);
+                    boolean attachNext = (lineStartsPos && distNext <= 35.0f)
+                            || (distNext + 0.5f < distPrev && distNext <= 32.0f)
+                            || (i > 0 && assigned[i - 1] == nIdx);
+                    assigned[i] = attachNext ? nIdx : pIdx;
                 }
             }
         }
-        if (currentEntry != null) {
-            entries.add(currentEntry.toImmutable(corrections, warnings));
+        return assigned;
+    }
+
+    /**
+     * Appends definition lines assigned to {@code anchorIdx} that visually precede {@code anchorIdx}.
+     *
+     * @param lines extracted lines
+     * @param assignedAnchor line-to-anchor assignment array
+     * @param anchorIdx current anchor line index
+     * @param target definition buffer
+     */
+    private static void appendAssignedDefinitionBefore(
+            List<LineRow> lines,
+            int[] assignedAnchor,
+            int anchorIdx,
+            StringBuilder target) {
+        int start = anchorIdx;
+        while (start > 0 && lines.get(start - 1).page == lines.get(anchorIdx).page
+                && assignedAnchor[start - 1] == anchorIdx) {
+            start--;
         }
-        return entries;
+        for (int j = start; j < anchorIdx; j++) {
+            appendDefinitionFragment(target, lines.get(j).definition());
+        }
+    }
+
+    /**
+     * Appends definition lines assigned to {@code anchorIdx} that visually follow {@code anchorIdx}.
+     *
+     * @param lines extracted lines
+     * @param assignedAnchor line-to-anchor assignment array
+     * @param anchorIdx current anchor line index
+     * @param target definition buffer
+     */
+    private static void appendAssignedDefinitionAfter(
+            List<LineRow> lines,
+            int[] assignedAnchor,
+            int anchorIdx,
+            StringBuilder target) {
+        int page = lines.get(anchorIdx).page;
+        for (int j = anchorIdx + 1; j < lines.size(); j++) {
+            if (lines.get(j).page != page && assignedAnchor[j] != anchorIdx) {
+                break;
+            }
+            if (assignedAnchor[j] == anchorIdx) {
+                appendDefinitionFragment(target, lines.get(j).definition());
+            } else if (!lines.get(j).word().isEmpty() || lines.get(j).pinyin().startsWith("also:")) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * Appends a non-empty definition text fragment to a buffer separated by a space.
+     *
+     * @param target destination string builder
+     * @param fragment definition text fragment
+     */
+    private static void appendDefinitionFragment(StringBuilder target, String fragment) {
+        if (fragment == null || fragment.isBlank()) {
+            return;
+        }
+        if (!target.isEmpty()) {
+            target.append(' ');
+        }
+        target.append(fragment.trim());
     }
 
     /**
@@ -390,7 +552,7 @@ public final class PdfVocabularyExtractor {
         private final String word;
 
         /**
-         * HSK 3.0 level (1–3).
+         * HSK 3.0 level ({@code 1..6}, or {@code 7} for Levels 7–9).
          */
         private final int level;
 
@@ -418,7 +580,8 @@ public final class PdfVocabularyExtractor {
         }
 
         /**
-         * Finalizes this entry, normalizing pinyin and parsing part-of-speech tags.
+         * Finalizes this entry, normalizing pinyin, splitting slash-separated readings, deduplicating
+         * identical readings, and parsing part-of-speech tags.
          *
          * @param corrections audit list for pinyin spacing repairs
          * @param warnings audit list for unvalidated syllables
@@ -426,21 +589,36 @@ public final class PdfVocabularyExtractor {
          */
         private VocabularyEntry toImmutable(List<String> corrections, List<String> warnings) {
             List<VocabularyReading> finalReadings = new ArrayList<>(readings.size());
+            java.util.Set<String> seenReadings = new java.util.HashSet<>();
             for (MutableReading r : readings) {
-                String repaired = PinyinNormalizer.repairPdfPinyin(
-                        r.pinyin.toString(), corrections, word);
-                if (!PinyinNormalizer.areSyllablesValid(repaired)) {
-                    warnings.add("L" + level + " " + word + ": suspicious pinyin '" + repaired + "'");
+                String rawPinyin = r.pinyin.toString().trim();
+                String[] pinyinVariants = rawPinyin.contains("/") ? rawPinyin.split("/") : new String[]{rawPinyin};
+                String cleanDef = r.definition.toString().trim().replaceAll("\\s+", " ");
+                PosAndGloss pg = splitPosAndGloss(cleanDef);
+
+                for (int idx = 0; idx < pinyinVariants.length; idx++) {
+                    String variant = pinyinVariants[idx].trim();
+                    if (variant.isEmpty()) {
+                        continue;
+                    }
+                    String repaired = PinyinNormalizer.repairPdfPinyin(variant, corrections, word);
+                    if (!PinyinNormalizer.areSyllablesValid(repaired)) {
+                        warnings.add("L" + level + " " + word + ": suspicious pinyin '" + repaired + "'");
+                    }
+                    String dedupeKey = repaired.toLowerCase(java.util.Locale.ROOT) + "\t" + cleanDef;
+                    if (!seenReadings.add(dedupeKey)) {
+                        continue;
+                    }
+                    boolean isPrimary = finalReadings.isEmpty() && r.primary && idx == 0;
+                    finalReadings.add(new VocabularyReading(
+                            isPrimary,
+                            repaired,
+                            PinyinNormalizer.toNumberedPinyin(repaired),
+                            PinyinNormalizer.toPlainPinyin(repaired),
+                            pg.pos(),
+                            pg.gloss(),
+                            cleanDef));
                 }
-                PosAndGloss pg = splitPosAndGloss(r.definition.toString());
-                finalReadings.add(new VocabularyReading(
-                        r.primary,
-                        repaired,
-                        PinyinNormalizer.toNumberedPinyin(repaired),
-                        PinyinNormalizer.toPlainPinyin(repaired),
-                        pg.pos(),
-                        pg.gloss(),
-                        r.definition.toString().trim().replaceAll("\\s+", " ")));
             }
             String entryType = word.codePointCount(0, word.length()) == 1 ? "character" : "word";
             return new VocabularyEntry(word, level, entryType, sourceOrder, finalReadings);
@@ -510,7 +688,7 @@ public final class PdfVocabularyExtractor {
      * Normalized HSK 3.0 vocabulary entry extracted from a level PDF.
      *
      * @param simplified simplified Chinese word or character
-     * @param hskLevel HSK 3.0 level (1–3)
+     * @param hskLevel HSK 3.0 level ({@code 1..6}, or {@code 7} for Levels 7–9)
      * @param entryType {@code "character"} or {@code "word"}
      * @param sourceOrder one-based position in the source level PDF
      * @param readings primary and alternate pronunciations/definitions
@@ -526,7 +704,7 @@ public final class PdfVocabularyExtractor {
     /**
      * Complete extraction payload including audit metadata.
      *
-     * @param entries all extracted vocabulary entries across Levels 1–3
+     * @param entries all extracted vocabulary entries across Levels 1–9
      * @param countsByLevel entry count per HSK level
      * @param pinyinCorrections audit messages for repaired pinyin strings
      * @param warnings audit messages for any remaining anomalous pinyin strings

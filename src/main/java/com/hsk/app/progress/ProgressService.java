@@ -49,7 +49,7 @@ public class ProgressService {
 
     /**
      * Aggregates level mastery, review streaks, retention, handwriting accuracy, quiz stats,
-     * and weak items across HSK 1–3.
+     * and weak items across HSK 1–9.
      *
      * @return complete progress summary response
      */

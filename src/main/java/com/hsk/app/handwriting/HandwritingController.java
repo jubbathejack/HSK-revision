@@ -45,7 +45,7 @@ public class HandwritingController {
     /**
      * Lists HSK characters available for handwriting practice.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param limit page size (1–200)
      * @param offset pagination offset
      * @return list of character summaries

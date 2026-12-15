@@ -3,9 +3,12 @@ package com.hsk.app.lesson;
 import java.io.IOException;
 import java.io.InputStream;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -16,9 +19,8 @@ import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.core.annotation.Order;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.databind.JsonNode;
@@ -43,12 +45,17 @@ public class LessonSeeder implements ApplicationRunner {
     private static final int MAX_PHRASES_PER_LESSON = 6;
 
     /**
+     * Batch chunk size for bulk-inserting lesson rows and link tables.
+     */
+    private static final int BATCH_SIZE = 2000;
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
 
     /**
-     * Jackson mapper used to read {@code data/lessons-1-3.json}.
+     * Jackson mapper used to read {@code data/lessons-1-9.json}.
      */
     private final ObjectMapper objectMapper;
 
@@ -64,8 +71,8 @@ public class LessonSeeder implements ApplicationRunner {
     }
 
     /**
-     * Populates {@code lessons}, {@code lesson_entries}, {@code lesson_characters}, and
-     * {@code lesson_phrases} when the {@code lessons} table is empty.
+     * Incrementally populates missing lessons from {@code data/lessons-1-9.json} keyed by
+     * {@code slug}, along with {@code lesson_entries}, {@code lesson_characters}, and {@code lesson_phrases}.
      *
      * @param args Spring Boot application arguments
      * @throws IOException if the curriculum resource cannot be read
@@ -73,26 +80,71 @@ public class LessonSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) throws IOException {
-        Integer existing = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM lessons", Integer.class);
-        if (existing != null && existing > 0) {
-            LOG.info("Lessons already seeded ({} lessons).", existing);
+        Map<String, Long> existingBySlug = loadExistingLessonsBySlug();
+
+        JsonNode root;
+        try (InputStream in = new ClassPathResource("data/lessons-1-9.json").getInputStream()) {
+            root = objectMapper.readTree(in);
+        }
+
+        JsonNode lessonsNode = root.get("lessons");
+        List<JsonNode> missingLessons = new ArrayList<>();
+        for (JsonNode lessonNode : lessonsNode) {
+            String slug = lessonNode.get("slug").asString();
+            if (!existingBySlug.containsKey(slug)) {
+                missingLessons.add(lessonNode);
+            }
+        }
+        if (missingLessons.isEmpty()) {
+            LOG.info("Lessons already up to date ({} lessons).", existingBySlug.size());
             return;
         }
 
         long startMs = System.currentTimeMillis();
         Map<String, Long> entryKeyToId = loadEntryLookup();
         Set<String> availableHanzi = loadAvailableHanzi();
-        Set<String> seenCharacters = new HashSet<>();
+        Map<Long, List<Long>> entryToPhraseIds = loadEntryToPhraseIds();
+        Map<Long, PhraseMeta> phraseMetaById = loadPhraseMeta();
 
-        JsonNode root;
-        try (InputStream in = new ClassPathResource("data/lessons-1-3.json").getInputStream()) {
-            root = objectMapper.readTree(in);
+        // Batch insert missing lesson header rows, then reload slug -> id once.
+        for (int start = 0; start < missingLessons.size(); start += BATCH_SIZE) {
+            List<JsonNode> chunk = missingLessons.subList(start, Math.min(missingLessons.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "INSERT INTO lessons (slug, hsk_level, lesson_number, title, summary, "
+                            + "objectives_json, grammar_notes_json, estimated_minutes) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            JsonNode n = chunk.get(i);
+                            ps.setString(1, n.get("slug").asString());
+                            ps.setInt(2, n.get("hskLevel").asInt());
+                            ps.setInt(3, n.get("lessonNumber").asInt());
+                            ps.setString(4, n.get("title").asString());
+                            ps.setString(5, n.get("summary").asString());
+                            ps.setString(6, objectMapper.writeValueAsString(n.get("objectives")));
+                            ps.setString(7, objectMapper.writeValueAsString(n.get("grammarNotes")));
+                            ps.setInt(8, n.get("estimatedMinutes").asInt());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
         }
 
-        JsonNode lessonsNode = root.get("lessons");
-        int totalEntriesLinked = 0;
+        Map<String, Long> slugToId = loadExistingLessonsBySlug();
+        Set<String> seenCharacters = new HashSet<>();
+        List<LessonEntryLink> entryLinks = new ArrayList<>();
+        List<LessonCharLink> charLinks = new ArrayList<>();
+        List<LessonPhraseLink> phraseLinks = new ArrayList<>();
+
         for (JsonNode lessonNode : lessonsNode) {
-            long lessonId = insertLesson(lessonNode);
+            String slug = lessonNode.get("slug").asString();
+            boolean shouldSeedLinks = !existingBySlug.containsKey(slug);
+            Long lessonId = slugToId.get(slug);
+
             List<Long> lessonEntryIds = new ArrayList<>();
             Set<String> lessonChars = new LinkedHashSet<>();
 
@@ -101,26 +153,57 @@ public class LessonSeeder implements ApplicationRunner {
                 int level = ref.get("hskLevel").asInt();
                 int sourceOrder = ref.get("sourceOrder").asInt();
                 String simplified = ref.get("simplified").asString();
+                collectHanziCharacters(simplified, availableHanzi, lessonChars);
+
                 Long entryId = entryKeyToId.get(level + ":" + sourceOrder);
                 if (entryId == null) {
                     continue;
                 }
                 entryOrder++;
-                totalEntriesLinked++;
                 lessonEntryIds.add(entryId);
-                jdbcTemplate.update(
-                        "INSERT OR IGNORE INTO lesson_entries (lesson_id, entry_id, display_order) VALUES (?, ?, ?)",
-                        lessonId, entryId, entryOrder);
-
-                collectHanziCharacters(simplified, availableHanzi, lessonChars);
+                if (shouldSeedLinks && lessonId != null) {
+                    entryLinks.add(new LessonEntryLink(lessonId, entryId, entryOrder));
+                }
             }
 
-            linkLessonCharacters(lessonId, lessonChars, seenCharacters);
-            linkLessonPhrases(lessonId, lessonEntryIds);
+            int charOrder = 0;
+            for (String ch : lessonChars) {
+                charOrder++;
+                boolean isNew = seenCharacters.add(ch);
+                if (shouldSeedLinks && lessonId != null) {
+                    charLinks.add(new LessonCharLink(lessonId, ch, isNew ? 1 : 0, charOrder));
+                }
+            }
+
+            if (shouldSeedLinks && lessonId != null) {
+                List<Long> topPhraseIds = rankPhrasesForLesson(lessonEntryIds, entryToPhraseIds, phraseMetaById);
+                int phraseOrder = 0;
+                for (Long phraseId : topPhraseIds) {
+                    phraseOrder++;
+                    phraseLinks.add(new LessonPhraseLink(lessonId, phraseId, phraseOrder));
+                }
+            }
         }
 
-        LOG.info("Seeded {} lessons ({} entry links) in {} ms.",
-                lessonsNode.size(), totalEntriesLinked, System.currentTimeMillis() - startMs);
+        batchInsertEntryLinks(entryLinks);
+        batchInsertCharLinks(charLinks);
+        batchInsertPhraseLinks(phraseLinks);
+
+        LOG.info("Seeded {} lessons ({} entry links, total lessons: {}) in {} ms.",
+                missingLessons.size(), entryLinks.size(), slugToId.size(), System.currentTimeMillis() - startMs);
+    }
+
+    /**
+     * Loads existing lesson primary keys keyed by stable {@code slug}.
+     *
+     * @return map from lesson slug to ID
+     */
+    private Map<String, Long> loadExistingLessonsBySlug() {
+        Map<String, Long> map = new HashMap<>();
+        jdbcTemplate.query("SELECT id, slug FROM lessons", rs -> {
+            map.put(rs.getString("slug"), rs.getLong("id"));
+        });
+        return map;
     }
 
     /**
@@ -151,40 +234,75 @@ public class LessonSeeder implements ApplicationRunner {
     }
 
     /**
-     * Inserts one lesson header row and returns its generated primary key.
+     * Preloads all {@code entry_phrases} associations keyed by {@code entry_id}.
      *
-     * @param lessonNode JSON node describing the lesson
-     * @return generated {@code lessons.id}
+     * @return map from HSK entry ID to linked phrase IDs
      */
-    private long insertLesson(JsonNode lessonNode) {
-        String slug = lessonNode.get("slug").asString();
-        int hskLevel = lessonNode.get("hskLevel").asInt();
-        int lessonNumber = lessonNode.get("lessonNumber").asInt();
-        String title = lessonNode.get("title").asString();
-        String summary = lessonNode.get("summary").asString();
-        int estimatedMinutes = lessonNode.get("estimatedMinutes").asInt();
-        String objectivesJson = objectMapper.writeValueAsString(lessonNode.get("objectives"));
-        String grammarJson = objectMapper.writeValueAsString(lessonNode.get("grammarNotes"));
+    private Map<Long, List<Long>> loadEntryToPhraseIds() {
+        Map<Long, List<Long>> map = new HashMap<>();
+        jdbcTemplate.query("SELECT entry_id, phrase_id FROM entry_phrases", rs -> {
+            map.computeIfAbsent(rs.getLong("entry_id"), k -> new ArrayList<>())
+                    .add(rs.getLong("phrase_id"));
+        });
+        return map;
+    }
 
-        KeyHolder keyHolder = new GeneratedKeyHolder();
-        jdbcTemplate.update(con -> {
-            PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO lessons (slug, hsk_level, lesson_number, title, summary, "
-                            + "objectives_json, grammar_notes_json, estimated_minutes) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    new String[]{"id"});
-            ps.setString(1, slug);
-            ps.setInt(2, hskLevel);
-            ps.setInt(3, lessonNumber);
-            ps.setString(4, title);
-            ps.setString(5, summary);
-            ps.setString(6, objectivesJson);
-            ps.setString(7, grammarJson);
-            ps.setInt(8, estimatedMinutes);
-            return ps;
-        }, keyHolder);
-        Number key = keyHolder.getKey();
-        return key == null ? 0L : key.longValue();
+    /**
+     * Preloads phrase ranking metadata ({@code hsk_level} and character length) keyed by phrase ID.
+     *
+     * @return map from phrase ID to {@link PhraseMeta}
+     */
+    private Map<Long, PhraseMeta> loadPhraseMeta() {
+        Map<Long, PhraseMeta> map = new HashMap<>();
+        jdbcTemplate.query("SELECT id, hsk_level, LENGTH(chinese_text) AS text_len FROM example_phrases", rs -> {
+            map.put(rs.getLong("id"), new PhraseMeta(rs.getInt("hsk_level"), rs.getInt("text_len")));
+        });
+        return map;
+    }
+
+    /**
+     * Ranks candidate example phrases for a lesson in memory, prioritizing phrases matching multiple
+     * lesson entries, lower HSK levels, and concise text length.
+     *
+     * @param lessonEntryIds HSK entry IDs in the lesson
+     * @param entryToPhraseIds entry-to-phrase lookup map
+     * @param phraseMetaById phrase metadata lookup map
+     * @return ordered list of up to {@link #MAX_PHRASES_PER_LESSON} phrase IDs
+     */
+    private List<Long> rankPhrasesForLesson(
+            List<Long> lessonEntryIds,
+            Map<Long, List<Long>> entryToPhraseIds,
+            Map<Long, PhraseMeta> phraseMetaById) {
+        if (lessonEntryIds.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Integer> matchCounts = new LinkedHashMap<>();
+        for (Long entryId : lessonEntryIds) {
+            List<Long> phrases = entryToPhraseIds.get(entryId);
+            if (phrases == null) {
+                continue;
+            }
+            for (Long phraseId : phrases) {
+                matchCounts.merge(phraseId, 1, Integer::sum);
+            }
+        }
+        if (matchCounts.isEmpty()) {
+            return List.of();
+        }
+        return matchCounts.entrySet().stream()
+                .sorted(Comparator.<Map.Entry<Long, Integer>>comparingInt(Map.Entry::getValue).reversed()
+                        .thenComparingInt(e -> {
+                            PhraseMeta meta = phraseMetaById.get(e.getKey());
+                            return meta == null ? Integer.MAX_VALUE : meta.hskLevel();
+                        })
+                        .thenComparingInt(e -> {
+                            PhraseMeta meta = phraseMetaById.get(e.getKey());
+                            return meta == null ? Integer.MAX_VALUE : meta.textLen();
+                        })
+                        .thenComparingLong(Map.Entry::getKey))
+                .limit(MAX_PHRASES_PER_LESSON)
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     /**
@@ -206,68 +324,125 @@ public class LessonSeeder implements ApplicationRunner {
     }
 
     /**
-     * Links characters to a lesson and records whether each character is newly introduced.
+     * Batch-inserts {@code lesson_entries} join rows in chunks.
      *
-     * @param lessonId lesson ID
-     * @param lessonChars ordered unique characters in the lesson
-     * @param seenCharacters cumulative set of characters introduced in earlier lessons
+     * @param links rows to insert
      */
-    private void linkLessonCharacters(long lessonId, Set<String> lessonChars, Set<String> seenCharacters) {
-        int order = 0;
-        for (String ch : lessonChars) {
-            order++;
-            boolean isNew = seenCharacters.add(ch);
-            jdbcTemplate.update(
+    private void batchInsertEntryLinks(List<LessonEntryLink> links) {
+        for (int start = 0; start < links.size(); start += BATCH_SIZE) {
+            List<LessonEntryLink> chunk = links.subList(start, Math.min(links.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "INSERT OR IGNORE INTO lesson_entries (lesson_id, entry_id, display_order) VALUES (?, ?, ?)",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            LessonEntryLink link = chunk.get(i);
+                            ps.setLong(1, link.lessonId());
+                            ps.setLong(2, link.entryId());
+                            ps.setInt(3, link.displayOrder());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+    }
+
+    /**
+     * Batch-inserts {@code lesson_characters} join rows in chunks.
+     *
+     * @param links rows to insert
+     */
+    private void batchInsertCharLinks(List<LessonCharLink> links) {
+        for (int start = 0; start < links.size(); start += BATCH_SIZE) {
+            List<LessonCharLink> chunk = links.subList(start, Math.min(links.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
                     "INSERT OR IGNORE INTO lesson_characters "
                             + "(lesson_id, char_utf8, is_new_in_lesson, display_order) VALUES (?, ?, ?, ?)",
-                    lessonId, ch, isNew ? 1 : 0, order);
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            LessonCharLink link = chunk.get(i);
+                            ps.setLong(1, link.lessonId());
+                            ps.setString(2, link.charUtf8());
+                            ps.setInt(3, link.isNewInLesson());
+                            ps.setInt(4, link.displayOrder());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
         }
     }
 
     /**
-     * Selects up to {@link #MAX_PHRASES_PER_LESSON} contextual phrases matching the lesson's entries,
-     * prioritizing phrases that cover multiple lesson words with concise text.
+     * Batch-inserts {@code lesson_phrases} join rows in chunks.
      *
-     * @param lessonId lesson ID
-     * @param lessonEntryIds HSK entry IDs belonging to the lesson
+     * @param links rows to insert
      */
-    private void linkLessonPhrases(long lessonId, List<Long> lessonEntryIds) {
-        if (lessonEntryIds.isEmpty()) {
-            return;
-        }
-        String placeholders = String.join(",", java.util.Collections.nCopies(lessonEntryIds.size(), "?"));
-        List<Long> phraseIds = jdbcTemplate.queryForList(
-                "SELECT p.id FROM example_phrases p "
-                        + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
-                        + "WHERE ep.entry_id IN (" + placeholders + ") "
-                        + "GROUP BY p.id "
-                        + "ORDER BY COUNT(DISTINCT ep.entry_id) DESC, p.hsk_level ASC, LENGTH(p.chinese_text) ASC "
-                        + "LIMIT ?",
-                Long.class,
-                appendLimit(lessonEntryIds, MAX_PHRASES_PER_LESSON));
-
-        int order = 0;
-        for (Long phraseId : phraseIds) {
-            order++;
-            jdbcTemplate.update(
+    private void batchInsertPhraseLinks(List<LessonPhraseLink> links) {
+        for (int start = 0; start < links.size(); start += BATCH_SIZE) {
+            List<LessonPhraseLink> chunk = links.subList(start, Math.min(links.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
                     "INSERT OR IGNORE INTO lesson_phrases (lesson_id, phrase_id, display_order) VALUES (?, ?, ?)",
-                    lessonId, phraseId, order);
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            LessonPhraseLink link = chunk.get(i);
+                            ps.setLong(1, link.lessonId());
+                            ps.setLong(2, link.phraseId());
+                            ps.setInt(3, link.displayOrder());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
         }
     }
 
     /**
-     * Appends an integer limit parameter to an entry ID array for positional JDBC binding.
+     * Lightweight phrase ranking metadata projection.
      *
-     * @param entryIds list of entry IDs
-     * @param limit trailing limit value
-     * @return combined parameter array
+     * @param hskLevel estimated phrase HSK level
+     * @param textLen Chinese text character count
      */
-    private Object[] appendLimit(List<Long> entryIds, int limit) {
-        Object[] params = new Object[entryIds.size() + 1];
-        for (int i = 0; i < entryIds.size(); i++) {
-            params[i] = entryIds.get(i);
-        }
-        params[entryIds.size()] = limit;
-        return params;
+    private record PhraseMeta(int hskLevel, int textLen) {
+    }
+
+    /**
+     * Pending {@code lesson_entries} batch-insert tuple.
+     *
+     * @param lessonId owning lesson ID
+     * @param entryId HSK entry ID
+     * @param displayOrder 1-based position within lesson
+     */
+    private record LessonEntryLink(long lessonId, long entryId, int displayOrder) {
+    }
+
+    /**
+     * Pending {@code lesson_characters} batch-insert tuple.
+     *
+     * @param lessonId owning lesson ID
+     * @param charUtf8 single UTF-8 CJK character
+     * @param isNewInLesson {@code 1} if newly introduced in this lesson, {@code 0} otherwise
+     * @param displayOrder 1-based position within lesson
+     */
+    private record LessonCharLink(long lessonId, String charUtf8, int isNewInLesson, int displayOrder) {
+    }
+
+    /**
+     * Pending {@code lesson_phrases} batch-insert tuple.
+     *
+     * @param lessonId owning lesson ID
+     * @param phraseId example phrase ID
+     * @param displayOrder 1-based position within lesson
+     */
+    private record LessonPhraseLink(long lessonId, long phraseId, int displayOrder) {
     }
 }

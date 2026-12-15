@@ -27,15 +27,45 @@ public final class PinyinNormalizer {
     private static final Map<Character, ToneReplacement> TONE_CHAR_MAP = buildToneCharMap();
 
     /**
+     * Pattern matching stray CJK characters and Chinese punctuation accidentally placed in PDF pinyin cells.
+     */
+    private static final Pattern STRAY_CJK_NOISE = Pattern.compile("[\\p{IsHan}、，。；：]+");
+
+    /**
      * Known syllable-boundary spacing typos present in the source HSK 3.0 PDFs mapped to corrected pinyin.
      */
-    private static final Map<String, String> KNOWN_PDF_TYPOS = Map.of(
-            "fàng uǎn", "fàn guǎn",
-            "bàng ōng shì", "bàn gōng shì",
-            "bīng uǎn", "bīn guǎn",
-            "dàng āo", "dàn gāo",
-            "náng uò", "nán guò",
-            "shēng āo", "shēn gāo"
+    private static final Map<String, String> KNOWN_PDF_TYPOS = Map.ofEntries(
+            Map.entry("fàng uǎn", "fàn guǎn"),
+            Map.entry("bàng ōng shì", "bàn gōng shì"),
+            Map.entry("bīng uǎn", "bīn guǎn"),
+            Map.entry("dàng āo", "dàn gāo"),
+            Map.entry("náng uò", "nán guò"),
+            Map.entry("shēng āo", "shēn gāo"),
+            Map.entry("gāolíng", "gāo líng"),
+            Map.entry("gǎ nēn", "gǎn ēn"),
+            Map.entry("yáng é", "yán gé"),
+            Map.entry("mǐng ǎn", "mǐn gǎn"),
+            Map.entry("zhuǎng ào", "zhuǎn gào"),
+            Map.entry("gāng à", "gān gà"),
+            Map.entry("jiàng é", "jiàn gé"),
+            Map.entry("míng ē", "mín gē"),
+            Map.entry("biàng é", "biàn gé"),
+            Map.entry("biàng ēng", "biàn gēng"),
+            Map.entry("dāng e", "dān ge"),
+            Map.entry("fǎng ǎn", "fǎn gǎn"),
+            Map.entry("fēng ē", "fēn gē"),
+            Map.entry("gāng ē", "gān gē"),
+            Map.entry("guāng ǎn", "guān gǎn"),
+            Map.entry("guàng ài", "guàn gài"),
+            Map.entry("háng ài", "hán gài"),
+            Map.entry("láng ān", "lán gān"),
+            Map.entry("quàng ào", "quàn gào"),
+            Map.entry("réng é", "rén gé"),
+            Map.entry("shuǐ zhǎng chuáng āo", "shuǐ zhǎng chuán gāo"),
+            Map.entry("xīng ān qíng yuàn", "xīn gān qíng yuàn"),
+            Map.entry("xuāng ào", "xuān gào"),
+            Map.entry("yǎng ài", "yǎn gài"),
+            Map.entry("yuáng ào", "yuán gào")
     );
 
     /**
@@ -48,7 +78,7 @@ public final class PinyinNormalizer {
     );
 
     /**
-     * Valid Mandarin finals (with {@code v} representing {@code ü}) used to spot split-consonant typos.
+     * Valid Mandarin finals (with {@code v} representing {@code ü}) permitted after an initial consonant.
      */
     private static final Set<String> VALID_FINALS = Set.of(
             "a", "o", "e", "i", "u", "v", "er",
@@ -60,6 +90,13 @@ public final class PinyinNormalizer {
     );
 
     /**
+     * Valid Mandarin zero-initial syllables permitted without a preceding initial consonant.
+     */
+    private static final Set<String> STANDALONE_FINALS = Set.of(
+            "a", "o", "e", "er", "ai", "ei", "ao", "ou", "an", "en", "ang", "eng", "m", "n", "ng", "r"
+    );
+
+    /**
      * Prevents instantiation of utility class.
      */
     private PinyinNormalizer() {
@@ -67,26 +104,94 @@ public final class PinyinNormalizer {
     }
 
     /**
-     * Normalizes raw PDF pinyin text, repairing known syllable-boundary spacing errors.
+     * Normalizes raw PDF pinyin text, removing stray CJK artifacts and repairing known or structurally
+     * invalid syllable-boundary spacing errors.
      *
      * @param rawPinyin raw pinyin string extracted from a PDF cell
-     * @param corrections list populated with an audit note whenever a known typo is repaired
+     * @param corrections list populated with an audit note whenever a typo is repaired
      * @param word the associated Chinese word for audit logging
      * @return normalized tone-marked pinyin string
      */
     public static String repairPdfPinyin(String rawPinyin, List<String> corrections, String word) {
-        String trimmed = rawPinyin == null ? "" : rawPinyin.trim().replaceAll("\\s+", " ");
+        String cleaned = rawPinyin == null ? "" : STRAY_CJK_NOISE.matcher(rawPinyin).replaceAll(" ");
+        String trimmed = Normalizer.normalize(cleaned.trim().replaceAll("\\s+", " "), Normalizer.Form.NFC);
+        if (trimmed.isEmpty()) {
+            return trimmed;
+        }
         String lower = trimmed.toLowerCase(Locale.ROOT);
         for (Map.Entry<String, String> entry : KNOWN_PDF_TYPOS.entrySet()) {
             if (lower.equals(entry.getKey())) {
                 String fixed = entry.getValue();
                 if (corrections != null) {
-                    corrections.add(word + ": '" + trimmed + "' -> '" + fixed + "'");
+                    corrections.add(word + ": '" + rawPinyin.trim() + "' -> '" + fixed + "'");
                 }
                 return fixed;
             }
         }
-        return trimmed;
+
+        String algorithmicallyRepaired = repairSplitSyllables(trimmed);
+        if (!algorithmicallyRepaired.equals(rawPinyin == null ? "" : rawPinyin.trim().replaceAll("\\s+", " "))) {
+            if (corrections != null) {
+                corrections.add(word + ": '" + rawPinyin.trim() + "' -> '" + algorithmicallyRepaired + "'");
+            }
+        }
+        return algorithmicallyRepaired;
+    }
+
+    /**
+     * Repairs deterministic PDF syllable-splitting artifacts across adjacent pinyin tokens, including
+     * split {@code lü e} / {@code nü e} pairs and split {@code -ng <invalid vowel-initial>} boundaries.
+     *
+     * @param normalizedPinyin whitespace-normalized NFC pinyin string
+     * @return repaired pinyin string
+     */
+    private static String repairSplitSyllables(String normalizedPinyin) {
+        String[] rawTokens = normalizedPinyin.split(" ");
+        if (rawTokens.length < 2) {
+            return normalizedPinyin;
+        }
+        List<String> out = new ArrayList<>(rawTokens.length);
+        int i = 0;
+        while (i < rawTokens.length) {
+            String cur = rawTokens[i];
+            if (i + 1 < rawTokens.length) {
+                String next = rawTokens[i + 1];
+                String curLower = cur.toLowerCase(Locale.ROOT);
+                String nextLower = next.toLowerCase(Locale.ROOT);
+                if (("lü".equals(curLower) || "nü".equals(curLower))
+                        && ("e".equals(nextLower) || "ē".equals(nextLower) || "é".equals(nextLower)
+                                || "ě".equals(nextLower) || "è".equals(nextLower))) {
+                    out.add(cur + next);
+                    i += 2;
+                    continue;
+                }
+                if (curLower.endsWith("ng") && curLower.length() >= 4
+                        && !isTokenValid(next)
+                        && isTokenValid("g" + next)) {
+                    out.add(cur.substring(0, cur.length() - 1));
+                    out.add("g" + next);
+                    i += 2;
+                    continue;
+                }
+            }
+            out.add(cur);
+            i++;
+        }
+        return String.join(" ", out);
+    }
+
+    /**
+     * Checks whether a single pinyin token (tone-marked or numbered) is structurally valid.
+     *
+     * @param token single pinyin token
+     * @return {@code true} if valid
+     */
+    private static boolean isTokenValid(String token) {
+        String numbered = convertSyllableToNumbered(token);
+        if (numbered.isEmpty()) {
+            return false;
+        }
+        return isSingleSyllableValid(numbered.replaceAll("[1-5]$", ""));
     }
 
     /**
@@ -256,13 +361,17 @@ public final class PinyinNormalizer {
                 return i;
             }
         }
-        return -1;
+        int nIdx = syllable.indexOf('n');
+        if (nIdx >= 0) {
+            return nIdx;
+        }
+        return syllable.indexOf('m');
     }
 
     /**
-     * Applies a tone diacritic (1–4) to a base Mandarin vowel.
+     * Applies a tone diacritic (1–4) to a base Mandarin vowel or syllabic nasal ({@code n}, {@code m}).
      *
-     * @param vowel base vowel ({@code a, e, i, o, u, ü})
+     * @param vowel base vowel ({@code a, e, i, o, u, ü}) or nasal ({@code n, m})
      * @param tone tone number (1–4)
      * @return Unicode tone-marked vowel character
      */
@@ -274,6 +383,8 @@ public final class PinyinNormalizer {
             case 'o' -> "ōóǒò";
             case 'u' -> "ūúǔù";
             case 'ü' -> "ǖǘǚǜ";
+            case 'n' -> "nńňǹ";
+            case 'm' -> "mḿmm";
             default -> null;
         };
         if (marks == null) {
@@ -289,13 +400,13 @@ public final class PinyinNormalizer {
      * @return {@code true} if valid
      */
     private static boolean isSingleSyllableValid(String base) {
-        if (VALID_FINALS.contains(base)) {
+        if (STANDALONE_FINALS.contains(base)) {
             return true;
         }
         String trimmed = base.endsWith("r") && base.length() > 2 && !base.equals("er")
                 ? base.substring(0, base.length() - 1)
                 : base;
-        if (VALID_FINALS.contains(trimmed)) {
+        if (STANDALONE_FINALS.contains(trimmed)) {
             return true;
         }
         for (String init : List.of("zh", "ch", "sh")) {
@@ -322,13 +433,18 @@ public final class PinyinNormalizer {
                 {"i", "īíǐì"},
                 {"o", "ōóǒò"},
                 {"u", "ūúǔù"},
-                {"v", "ǖǘǚǜ"}
+                {"v", "ǖǘǚǜ"},
+                {"n", "nńňǹ"},
+                {"m", "mḿmm"}
         };
         for (String[] g : groups) {
             char base = g[0].charAt(0);
             String accented = g[1];
             for (int t = 0; t < 4; t++) {
-                map.put(accented.charAt(t), new ToneReplacement(base, t + 1));
+                char ch = accented.charAt(t);
+                if (ch != base) {
+                    map.put(ch, new ToneReplacement(base, t + 1));
+                }
             }
         }
         return Map.copyOf(map);

@@ -72,7 +72,7 @@ public class LessonRepository {
     /**
      * Lists ordered lesson summaries optionally filtered by HSK level.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @return ordered list of lesson summaries with progress snapshots
      */
     public List<LessonSummaryDto> findSummaries(int level) {

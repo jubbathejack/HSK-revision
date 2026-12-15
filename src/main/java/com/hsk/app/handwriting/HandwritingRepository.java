@@ -47,7 +47,7 @@ public class HandwritingRepository {
     /**
      * Lists characters available for handwriting practice, optionally filtered by HSK level.
      *
-     * @param level HSK level filter ({@code 0} for all HSK 1–3 characters)
+     * @param level HSK level filter ({@code 0} for all HSK 1–9 characters)
      * @param limit maximum characters to return
      * @param offset pagination offset
      * @return ordered list of character practice summaries

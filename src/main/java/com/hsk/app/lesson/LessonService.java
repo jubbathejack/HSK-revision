@@ -71,7 +71,7 @@ public class LessonService {
     /**
      * Lists lessons filtered by HSK level alongside completion totals and next recommendation.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @return lesson directory response
      */
     public LessonListResponse listLessons(int level) {

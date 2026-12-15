@@ -35,7 +35,7 @@ public class PracticeRepository {
     /**
      * Loads candidate HSK entries with primary readings for quiz generation.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param focusWeak whether to sort weak items first
      * @param limit max candidate rows
      * @return list of candidate entries
@@ -48,7 +48,7 @@ public class PracticeRepository {
      * Loads candidate HSK entries with primary readings for quiz generation, optionally requiring an
      * indexed offline audio clip.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param focusWeak whether to sort weak items first
      * @param requireAudio whether to restrict candidates to readings with an {@code audio_clip_key}
      * @param limit max candidate rows

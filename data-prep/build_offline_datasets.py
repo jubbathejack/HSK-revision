@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Builds compact, normalized offline datasets for the HSK 3.0 application from:
-- src/main/resources/data/hsk-vocab-1-3.json (extracted from the 3 PDFs)
-- CC-CEDICT (cedict.txt.gz)
+- src/main/resources/data/hsk-vocab-1-9.json (extracted from the 7 PDFs covering Levels 1–9)
+- CC-CEDICT (cedict.txt.gz or existing cedict-simplified.tsv.gz)
 - Make Me a Hanzi (mmh-dictionary.txt, mmh-graphics.txt)
 - Tatoeba Mandarin-English parallel corpus (cmn_sentences.tsv.bz2, eng_sentences.tsv.bz2, cmn-eng_links.tsv.bz2)
 """
@@ -10,12 +10,13 @@ Builds compact, normalized offline datasets for the HSK 3.0 application from:
 import bz2
 import gzip
 import json
+import os
 import re
 from collections import defaultdict
 from pathlib import Path
 
-CACHE_DIR = Path("/home/workshop/.cache/hsk-datasets")
-DATA_OUT = Path("/project/src/main/resources/data")
+CACHE_DIR = Path(os.environ.get("HSK_DATA_CACHE", "/tmp/hsk-datasets-cache"))
+DATA_OUT = Path(__file__).resolve().parent.parent / "src" / "main" / "resources" / "data"
 
 TONE_MAP = {
     "a": "āáǎàa",
@@ -63,7 +64,7 @@ def numbered_to_tone(pinyin_num: str) -> str:
 
 
 def main() -> None:
-    vocab_json = json.loads((DATA_OUT / "hsk-vocab-1-3.json").read_text(encoding="utf-8"))
+    vocab_json = json.loads((DATA_OUT / "hsk-vocab-1-9.json").read_text(encoding="utf-8"))
     hsk_entries = vocab_json["entries"]
 
     hsk_words_by_text: dict[str, dict] = {}
@@ -79,33 +80,52 @@ def main() -> None:
 
     print(f"Loaded {len(hsk_entries)} HSK entries ({len(hsk_words_by_text)} unique words, {len(hsk_chars)} unique chars)")
 
-    # 1. Process CC-CEDICT and build Traditional->Simplified char map + word dictionary
+    # 1. Process CC-CEDICT (or reuse existing cedict-simplified.tsv.gz) and build T->S map + word dictionary
     trad_to_simp_char: dict[str, set[str]] = defaultdict(set)
     cedict_word_pinyin: dict[str, str] = {}
-    cedict_rows: list[str] = []
+    cedict_raw_path = CACHE_DIR / "cedict.txt.gz"
+    cedict_out_path = DATA_OUT / "cedict-simplified.tsv.gz"
 
-    with gzip.open(CACHE_DIR / "cedict.txt.gz", "rt", encoding="utf-8") as f:
-        for line in f:
-            if line.startswith("#") or not line.strip():
-                continue
-            m = CEDICT_RE.match(line.strip())
-            if not m:
-                continue
-            trad, simp, py_num, defs = m.groups()
-            if len(trad) == 1 and len(simp) == 1 and is_cjk(trad) and is_cjk(simp):
-                trad_to_simp_char[trad].add(simp)
-            py_tone = numbered_to_tone(py_num)
-            py_plain = re.sub(r"[1-5\s]", "", py_num.lower().replace("u:", "v"))
-            defs_clean = "; ".join(d.strip() for d in defs.split("/") if d.strip())
-            if not defs_clean:
-                continue
-            cedict_rows.append(f"{simp}\t{trad}\t{py_tone}\t{py_num}\t{py_plain}\t{defs_clean}")
-            if simp not in cedict_word_pinyin:
-                cedict_word_pinyin[simp] = py_tone
+    if cedict_raw_path.exists():
+        cedict_rows: list[str] = []
+        with gzip.open(cedict_raw_path, "rt", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("#") or not line.strip():
+                    continue
+                m = CEDICT_RE.match(line.strip())
+                if not m:
+                    continue
+                trad, simp, py_num, defs = m.groups()
+                if len(trad) == 1 and len(simp) == 1 and is_cjk(trad) and is_cjk(simp):
+                    trad_to_simp_char[trad].add(simp)
+                py_tone = numbered_to_tone(py_num)
+                py_plain = re.sub(r"[1-5\s]", "", py_num.lower().replace("u:", "v"))
+                defs_clean = "; ".join(d.strip() for d in defs.split("/") if d.strip())
+                if not defs_clean:
+                    continue
+                cedict_rows.append(f"{simp}\t{trad}\t{py_tone}\t{py_num}\t{py_plain}\t{defs_clean}")
+                if simp not in cedict_word_pinyin:
+                    cedict_word_pinyin[simp] = py_tone
 
-    with gzip.open(DATA_OUT / "cedict-simplified.tsv.gz", "wt", encoding="utf-8") as out_f:
-        out_f.write("\n".join(cedict_rows))
-    print(f"Wrote {len(cedict_rows)} CC-CEDICT entries to cedict-simplified.tsv.gz")
+        with gzip.open(cedict_out_path, "wt", encoding="utf-8") as out_f:
+            out_f.write("\n".join(cedict_rows))
+        print(f"Wrote {len(cedict_rows)} CC-CEDICT entries to cedict-simplified.tsv.gz")
+    elif cedict_out_path.exists():
+        cedict_count = 0
+        with gzip.open(cedict_out_path, "rt", encoding="utf-8") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) < 6:
+                    continue
+                cedict_count += 1
+                simp, trad, py_tone = parts[0], parts[1], parts[2]
+                if len(trad) == 1 and len(simp) == 1 and is_cjk(trad) and is_cjk(simp):
+                    trad_to_simp_char[trad].add(simp)
+                if simp not in cedict_word_pinyin:
+                    cedict_word_pinyin[simp] = py_tone
+        print(f"Reused {cedict_count} CC-CEDICT entries from existing cedict-simplified.tsv.gz")
+    else:
+        raise FileNotFoundError(f"Missing both {cedict_raw_path} and {cedict_out_path}")
 
     # Unambiguous single-character Traditional -> Simplified map
     unambiguous_t2s = {
@@ -159,9 +179,35 @@ def main() -> None:
             if len(parts) >= 3:
                 eng_map[parts[0]] = parts[2].strip()
 
-    # Keep candidate pairs
-    candidates: list[tuple[str, str, list[str], float, int]] = []
+    # Preserve existing L1-3 phrases first so existing L1-3 audio clip keys continue to link cleanly
+    word_phrase_counts: dict[str, int] = defaultdict(int)
+    selected_phrases: list[dict] = []
     seen_cmn: set[str] = set()
+    existing_phrases_path = DATA_OUT / "example-phrases.json.gz"
+    if existing_phrases_path.exists():
+        with gzip.open(existing_phrases_path, "rt", encoding="utf-8") as f:
+            existing_phrases = json.load(f)
+        for p in existing_phrases:
+            text = p["chineseText"]
+            if text in seen_cmn:
+                continue
+            seen_cmn.add(text)
+            tokens = segment_sentence(text)
+            cjk_tokens = list(dict.fromkeys(t for t in tokens if t in hsk_words_by_text))
+            for w in cjk_tokens:
+                word_phrase_counts[w] += 1
+            selected_phrases.append({
+                "hskLevel": p["hskLevel"],
+                "chineseText": text,
+                "pinyinTone": p["pinyinTone"],
+                "englishTranslation": p["englishTranslation"],
+                "tokens": p.get("tokens") or tokens,
+                "matchedWords": list(dict.fromkeys((p.get("matchedWords") or []) + cjk_tokens)),
+            })
+        print(f"Preserved {len(selected_phrases)} existing example phrases for L1-3 audio compatibility.")
+
+    # Evaluate Tatoeba candidate pairs for HSK 1-9 coverage
+    candidates: list[tuple[str, str, list[str], float, int]] = []
     with bz2.open(CACHE_DIR / "cmn-eng_links.tsv.bz2", "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
@@ -172,7 +218,7 @@ def main() -> None:
             eng = eng_map.get(eid)
             if not cmn_raw or not eng:
                 continue
-            if len(cmn_raw) < 4 or len(cmn_raw) > 28 or len(eng) > 120:
+            if len(cmn_raw) < 4 or len(cmn_raw) > 32 or len(eng) > 140:
                 continue
             cmn_simp = to_simplified(cmn_raw)
             if cmn_simp in seen_cmn:
@@ -193,13 +239,9 @@ def main() -> None:
             seen_cmn.add(cmn_simp)
             candidates.append((cmn_simp, eng, tokens, ratio, max_lvl))
 
-    # Sort best beginner-friendly sentences first (highest HSK 1-3 coverage, concise length)
+    # Sort best HSK-aligned concise sentences first
     candidates.sort(key=lambda item: (-item[3], item[4], len(item[0])))
-    print(f"Evaluated {len(candidates)} candidate Tatoeba pairs")
-
-    # Select up to 3 phrases per HSK 1-3 word, capping total phrases reasonably (~2500)
-    word_phrase_counts: dict[str, int] = defaultdict(int)
-    selected_phrases: list[dict] = []
+    print(f"Evaluated {len(candidates)} additional candidate Tatoeba pairs")
 
     hsk_reading_pinyin: dict[str, str] = {}
     for e in hsk_entries:
@@ -221,12 +263,16 @@ def main() -> None:
                 parts.append(tok)
         return " ".join(parts)
 
+    # Select phrases prioritizing uncovered words (starting with L1-6 then L7-9)
+    max_total_phrases = 7500
     for cmn_simp, eng, tokens, ratio, max_lvl in candidates:
+        if len(selected_phrases) >= max_total_phrases:
+            break
         cjk_tokens = list(dict.fromkeys(t for t in tokens if t in hsk_words_by_text))
-        needed_by = [w for w in cjk_tokens if word_phrase_counts[w] < 2]
+        needed_by = [w for w in cjk_tokens if word_phrase_counts[w] < 1]
         if not needed_by:
             continue
-        if ratio < 0.45 and len(selected_phrases) > 800:
+        if ratio < 0.45 and len(selected_phrases) > 3000:
             continue
         for w in cjk_tokens:
             word_phrase_counts[w] += 1
@@ -238,12 +284,10 @@ def main() -> None:
             "tokens": tokens,
             "matchedWords": cjk_tokens,
         })
-        if len(selected_phrases) >= 2400:
-            break
 
-    # Ensure every HSK 1-3 word has at least 1 matched phrase if any candidate exists
+    # Second pass: catch any remaining uncovered HSK 1-9 words regardless of ratio if space remains
     covered_words = {w for w, c in word_phrase_counts.items() if c > 0}
-    if len(covered_words) < len(hsk_words_by_text):
+    if len(covered_words) < len(hsk_words_by_text) and len(selected_phrases) < max_total_phrases + 1000:
         for cmn_simp, eng, tokens, ratio, max_lvl in candidates:
             cjk_tokens = list(dict.fromkeys(t for t in tokens if t in hsk_words_by_text))
             missing_hits = [w for w in cjk_tokens if w not in covered_words]
@@ -263,9 +307,9 @@ def main() -> None:
 
     with gzip.open(DATA_OUT / "example-phrases.json.gz", "wt", encoding="utf-8") as f:
         json.dump(selected_phrases, f, ensure_ascii=False)
-    print(f"Wrote {len(selected_phrases)} example phrases covering {len(covered_words)}/{len(hsk_words_by_text)} unique HSK 1-3 words")
+    print(f"Wrote {len(selected_phrases)} example phrases covering {len(covered_words)}/{len(hsk_words_by_text)} unique HSK 1-9 words")
 
-    # 3. Extract Make Me a Hanzi strokes for all HSK 1-3 chars + phrase chars + top 2000 common chars
+    # 3. Extract Make Me a Hanzi strokes for all HSK 1-9 chars + phrase chars + top 2200 common chars
     needed_chars = set(hsk_chars)
     for p in selected_phrases:
         for ch in p["chineseText"]:
@@ -301,8 +345,8 @@ def main() -> None:
     with gzip.open(DATA_OUT / "hanzi-strokes.json.gz", "wt", encoding="utf-8") as f:
         json.dump(hanzi_items, f, ensure_ascii=False)
 
-    missing_hsk_chars = [c for c in hsk_chars if c not in {h["character"] for h in hanzi_items}]
-    print(f"Wrote {len(hanzi_items)} Hanzi stroke records (missing HSK 1-3 chars: {len(missing_hsk_chars)}: {missing_hsk_chars})")
+    missing_hsk_chars = sorted(c for c in hsk_chars if c not in {h["character"] for h in hanzi_items})
+    print(f"Wrote {len(hanzi_items)} Hanzi stroke records (missing HSK 1-9 chars: {len(missing_hsk_chars)}: {missing_hsk_chars[:30]})")
 
 
 if __name__ == "__main__":

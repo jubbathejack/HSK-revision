@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Builds the offline HSK 1-3 MP3 audio pack and audio-manifest.json using sherpa-onnx
+Builds the offline HSK 1-9 MP3 audio pack and audio-manifest.json using sherpa-onnx
 (matcha-icefall-zh-baker + vocos-22khz-univ) and ffmpeg.
 
 Clip key formula (must match com.hsk.app.audio.AudioKeyGenerator byte-for-byte):
@@ -42,9 +42,12 @@ for _base, _accented in [
     ("o", "ōóǒò"),
     ("u", "ūúǔù"),
     ("v", "ǖǘǚǜ"),
+    ("n", "nńňǹ"),
+    ("m", "mḿmm"),
 ]:
     for _idx, _ch in enumerate(_accented):
-        TONE_CHAR_MAP[_ch] = (_base, _idx + 1)
+        if _ch != _base:
+            TONE_CHAR_MAP[_ch] = (_base, _idx + 1)
 
 SPECIAL_SYLLABLE_MAP: dict[str, list[str]] = {
     "shei2": ["shui2"],
@@ -143,11 +146,17 @@ def map_pinyin_to_tts_tokens(pinyin_numbered: str, valid_tokens: set[str]) -> li
     return mapped
 
 
-def collect_clip_specs(data_dir: Path, valid_tokens: set[str]) -> list[ClipSpec]:
+def collect_clip_specs(
+    data_dir: Path,
+    valid_tokens: set[str],
+    allowed_levels: set[int] | None = None,
+) -> list[ClipSpec]:
     specs: dict[str, ClipSpec] = {}
 
-    vocab_data = json.loads((data_dir / "hsk-vocab-1-3.json").read_text(encoding="utf-8"))
+    vocab_data = json.loads((data_dir / "hsk-vocab-1-9.json").read_text(encoding="utf-8"))
     for entry in vocab_data["entries"]:
+        if allowed_levels is not None and entry["hskLevel"] not in allowed_levels:
+            continue
         simplified = entry["simplified"].strip()
         for reading in entry["readings"]:
             pinyin_num = " ".join(reading["pinyinNumbered"].strip().lower().split())
@@ -159,14 +168,18 @@ def collect_clip_specs(data_dir: Path, valid_tokens: set[str]) -> list[ClipSpec]
     with gzip.open(data_dir / "example-phrases.json.gz", "rt", encoding="utf-8") as fp:
         phrases_data = json.load(fp)
     for phrase in phrases_data:
+        if allowed_levels is not None and phrase["hskLevel"] not in allowed_levels:
+            continue
         text = phrase["chineseText"].strip()
         pinyin_num = to_numbered_pinyin(phrase.get("pinyinTone", ""))
         key = compute_clip_key("phrase", text, pinyin_num)
         if key not in specs:
             specs[key] = ClipSpec(key, "phrase", text, pinyin_num, None)
 
-    lessons_data = json.loads((data_dir / "lessons-1-3.json").read_text(encoding="utf-8"))
+    lessons_data = json.loads((data_dir / "lessons-1-9.json").read_text(encoding="utf-8"))
     for lesson in lessons_data["lessons"]:
+        if allowed_levels is not None and lesson["hskLevel"] not in allowed_levels:
+            continue
         for note in lesson.get("grammarNotes", []):
             for ex in note.get("examples", []):
                 text = ex["chinese"].strip()
@@ -278,28 +291,10 @@ def build_augmented_lexicon(specs: list[ClipSpec], base_lexicon: Path, dest_lexi
     return pua_map
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate offline HSK 1-3 MP3 pronunciation clips.")
-    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
-    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
-    parser.add_argument("--overrides-dir", type=Path, default=DEFAULT_OVERRIDES_DIR)
-    parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of clips for smoke testing")
-    parser.add_argument("--workers", type=int, default=4, help="Parallel ffmpeg encoding workers")
-    parser.add_argument("--force", action="store_true", help="Regenerate existing MP3 clips")
-    args = parser.parse_args()
+MAX_PUA_BATCH_SIZE = 5000
 
-    t0 = time.monotonic()
-    tokens_path = MODEL_DIR / "tokens.txt"
-    valid_tokens = {line.strip().split()[0] for line in tokens_path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
-    specs = collect_clip_specs(args.data_dir, valid_tokens)
-    if args.limit > 0:
-        specs = specs[: args.limit]
-
-    args.out_dir.mkdir(parents=True, exist_ok=True)
-    augmented_lexicon = Path("/tmp/matcha-lexicon-augmented.txt")
-    pua_map = build_augmented_lexicon(specs, MODEL_DIR / "lexicon.txt", augmented_lexicon)
-
+def create_tts_engine(augmented_lexicon: Path, tokens_path: Path) -> sherpa_onnx.OfflineTts:
     tts_config = sherpa_onnx.OfflineTtsConfig(
         model=sherpa_onnx.OfflineTtsModelConfig(
             matcha=sherpa_onnx.OfflineTtsMatchaModelConfig(
@@ -314,11 +309,50 @@ def main() -> None:
         ),
         rule_fsts=f"{MODEL_DIR}/phone.fst,{MODEL_DIR}/date.fst,{MODEL_DIR}/number.fst",
     )
-    tts = sherpa_onnx.OfflineTts(tts_config)
+    return sherpa_onnx.OfflineTts(tts_config)
+
+
+def parse_levels_arg(raw: str | None) -> set[int] | None:
+    if not raw or not raw.strip():
+        return None
+    levels: set[int] = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        lvl = int(part)
+        if not 1 <= lvl <= 7:
+            raise ValueError(f"Invalid HSK level '{part}'; expected 1..7 (7=HSK 7-9)")
+        levels.add(lvl)
+    return levels or None
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Generate offline HSK 1-9 MP3 pronunciation clips.")
+    parser.add_argument("--data-dir", type=Path, default=DEFAULT_DATA_DIR)
+    parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument("--overrides-dir", type=Path, default=DEFAULT_OVERRIDES_DIR)
+    parser.add_argument("--levels", type=str, default=None, help="Comma-separated HSK levels (1..7, default all)")
+    parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of clips for smoke testing")
+    parser.add_argument("--workers", type=int, default=4, help="Parallel ffmpeg encoding workers")
+    parser.add_argument("--force", action="store_true", help="Regenerate existing MP3 clips")
+    args = parser.parse_args()
+
+    t0 = time.monotonic()
+    allowed_levels = parse_levels_arg(args.levels)
+    tokens_path = MODEL_DIR / "tokens.txt"
+    valid_tokens = {line.strip().split()[0] for line in tokens_path.read_text(encoding="utf-8").splitlines() if line.strip()}
+
+    specs = collect_clip_specs(args.data_dir, valid_tokens, allowed_levels)
+    if args.limit > 0:
+        specs = specs[: args.limit]
+
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+    augmented_lexicon = Path("/tmp/matcha-lexicon-augmented.txt")
 
     existing_manifest: dict[str, dict] = {}
     manifest_path = args.out_dir / "audio-manifest.json"
-    if manifest_path.exists() and not args.force:
+    if manifest_path.exists():
         try:
             old = json.loads(manifest_path.read_text(encoding="utf-8"))
             for item in old.get("clips", []):
@@ -326,15 +360,22 @@ def main() -> None:
         except Exception:
             existing_manifest = {}
 
-    manifest_entries: list[dict] = []
+    manifest_by_key: dict[str, dict] = {}
+    if allowed_levels is not None:
+        # Keep previously indexed clips from other levels when generating incrementally.
+        for key, item in existing_manifest.items():
+            if (args.out_dir / item["filePath"]).exists():
+                manifest_by_key[key] = item
+
     encode_futures: list[tuple[ClipSpec, Path, str, int, concurrent.futures.Future]] = []
+    pending_synthesis: list[tuple[ClipSpec, Path, str]] = []
 
     skipped = 0
     overridden = 0
     generated = 0
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.workers)) as pool:
-        for idx, spec in enumerate(specs, start=1):
+        for spec in specs:
             prefix = spec.clip_key.split("_", 1)[0]
             rel_path = f"clips/{prefix}/{spec.clip_key}.mp3"
             out_path = args.out_dir / rel_path
@@ -345,7 +386,7 @@ def main() -> None:
                 shutil.copyfile(override_path, out_path)
                 sha256 = hashlib.sha256(out_path.read_bytes()).hexdigest()
                 duration_ms = probe_mp3_duration_ms(out_path)
-                manifest_entries.append({
+                manifest_by_key[spec.clip_key] = {
                     "clipKey": spec.clip_key,
                     "targetType": spec.target_type,
                     "chineseText": spec.chinese_text,
@@ -355,29 +396,46 @@ def main() -> None:
                     "durationMs": duration_ms,
                     "source": "human",
                     "sha256": sha256,
-                })
+                }
                 overridden += 1
                 continue
 
             if not args.force and out_path.exists() and spec.clip_key in existing_manifest:
-                old_item = existing_manifest[spec.clip_key]
-                manifest_entries.append(old_item)
+                manifest_by_key[spec.clip_key] = existing_manifest[spec.clip_key]
                 skipped += 1
                 continue
 
-            tts_input = pua_map.get(spec.clip_key, spec.chinese_text)
-            audio = tts.generate(tts_input, sid=0, speed=1.0)
-            pcm16, duration_ms = process_samples(audio.samples, audio.sample_rate)
-            fut = pool.submit(encode_pcm_to_mp3, pcm16, audio.sample_rate, out_path)
-            encode_futures.append((spec, out_path, rel_path, duration_ms, fut))
-            generated += 1
+            pending_synthesis.append((spec, out_path, rel_path))
 
-            if idx % 200 == 0:
-                print(f"[{idx}/{len(specs)}] synthesized {generated} clips in {time.monotonic() - t0:.1f}s")
+        # Partition pending synthesis into <= MAX_PUA_BATCH_SIZE chunks so the PUA table never overflows
+        reading_pending = [item for item in pending_synthesis if item[0].tts_tokens is not None]
+        non_pua_pending = [item for item in pending_synthesis if item[0].tts_tokens is None]
+
+        chunks: list[list[tuple[ClipSpec, Path, str]]] = [
+            reading_pending[i : i + MAX_PUA_BATCH_SIZE]
+            for i in range(0, len(reading_pending), MAX_PUA_BATCH_SIZE)
+        ]
+        if not chunks and non_pua_pending:
+            chunks = [[]]
+        if non_pua_pending:
+            chunks[-1].extend(non_pua_pending)
+
+        for chunk_idx, chunk in enumerate(chunks, start=1):
+            pua_map = build_augmented_lexicon([item[0] for item in chunk], MODEL_DIR / "lexicon.txt", augmented_lexicon)
+            tts = create_tts_engine(augmented_lexicon, tokens_path)
+            for spec, out_path, rel_path in chunk:
+                tts_input = pua_map.get(spec.clip_key, spec.chinese_text)
+                audio = tts.generate(tts_input, sid=0, speed=1.0)
+                pcm16, duration_ms = process_samples(audio.samples, audio.sample_rate)
+                fut = pool.submit(encode_pcm_to_mp3, pcm16, audio.sample_rate, out_path)
+                encode_futures.append((spec, out_path, rel_path, duration_ms, fut))
+                generated += 1
+                if generated % 200 == 0:
+                    print(f"[batch {chunk_idx}/{len(chunks)}] synthesized {generated}/{len(pending_synthesis)} clips in {time.monotonic() - t0:.1f}s")
 
         for spec, out_path, rel_path, duration_ms, fut in encode_futures:
             sha256 = fut.result()
-            manifest_entries.append({
+            manifest_by_key[spec.clip_key] = {
                 "clipKey": spec.clip_key,
                 "targetType": spec.target_type,
                 "chineseText": spec.chinese_text,
@@ -387,9 +445,9 @@ def main() -> None:
                 "durationMs": duration_ms,
                 "source": "tts",
                 "sha256": sha256,
-            })
+            }
 
-    manifest_entries.sort(key=lambda c: c["clipKey"])
+    manifest_entries = sorted(manifest_by_key.values(), key=lambda c: c["clipKey"])
     manifest = {
         "version": 1,
         "engine": "sherpa-onnx/matcha-icefall-zh-baker",

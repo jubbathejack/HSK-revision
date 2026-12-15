@@ -88,7 +88,7 @@ public final class ToneReferenceModels {
      * Suggested HSK calibration phrase maximizing coverage across Mandarin tones and sandhi patterns.
      *
      * @param phraseId primary key in {@code example_phrases}
-     * @param hskLevel HSK level (1–3)
+     * @param hskLevel HSK level (1–9)
      * @param chineseText Chinese phrase text
      * @param pinyinTone canonical tone-marked pinyin
      * @param englishTranslation English translation

@@ -6,7 +6,7 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
 - **Stack:** Java 25, Spring Boot `4.1.3`, Spring Security, Spring JDBC (`JdbcTemplate`) + SQLite (`sqlite-jdbc:3.55.0.0`), Flyway migrations, vanilla ES-module frontend (no Node/npm build step).
 - **Zero Runtime Online Dependencies:** Everything—dictionary, stroke vectors, example sentences, lessons, CSS, and JS—must work 100% offline. Never add external CDN links (`https://...`) or online API calls.
 - **Target Deployment:** Local-network Docker container (`hsk-revision:8080`, read-only rootfs + `/data` volume) behind an NGINX HTTPS reverse proxy, usable on iPad (touch + Apple Pencil), iPhone, and desktop browsers.
-- **Scope:** Initial revision targets **HSK 3.0 Levels 1–3** (`1,000` vocabulary entries: L1=300, L2=200, L3=500 across 50 thematic lessons), designed to extend to Levels 4–9.
+- **HSK 3.0 Levels 1–9:** Full curriculum spanning **11,000 vocabulary entries** (`L1=300, L2=200, L3=500, L4=1,000, L5=1,600, L6=1,800, L7–9=5,600`) across **386 thematic lessons** (`HSK 7–9` stored as `hsk_level = 7`), with strict stroke-order geometry for **100% of all 3,088 HSK 1–9 characters**.
 
 ---
 
@@ -15,9 +15,9 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
   - `audio/`: Offline MP3 clip indexing & Range-capable streaming (`AudioProperties`, `AudioKeyGenerator`, `AudioModels`, `AudioRepository`, `AudioSeeder` `@Order(3)`, `AudioService`, `AudioController` `/api/audio/**`).
   - `config/`: `SecurityConfig` (CSP, CSRF cookie, passwordless NGINX compatibility), `HealthController` (`GET /api/health`).
   - `dataprep/`: `PdfVocabularyExtractor`, `PinyinNormalizer`.
-  - `dictionary/`: HSK 1–3 + CC-CEDICT search, FTS5 queries, phrase lookup, `OfflineDataSeeder` (`@Order(1)`).
+  - `dictionary/`: HSK 1–9 + CC-CEDICT search, FTS5 queries, phrase lookup, `OfflineDataSeeder` (`@Order(1)`, incrementally idempotent across upgrades).
   - `handwriting/`: `StrictStrokeMatcher` (strict sequential stroke order `0..N-1`, count, direction, path similarity), `HandwritingController`/`Service`/`Repository`.
-  - `lesson/`: 50 thematic lessons, `LessonSeeder` (`@Order(2)`), `LessonController` (`/api/lessons/**`), `LessonService`, `LessonRepository`, `LessonModels`.
+  - `lesson/`: 386 thematic lessons across Levels 1–9 (`L1=15, L2=10, L3=25, L4=40, L5=64, L6=72, L7–9=160`), `LessonSeeder` (`@Order(2)`), `LessonController` (`/api/lessons/**`), `LessonService`, `LessonRepository`, `LessonModels`.
   - `practice/`: Mixed/mode-specific quizzes (`hanzi_to_meaning`, `meaning_to_hanzi`, `cloze`, `tone`, `handwriting`, `listening`, `speaking`) and lesson checkpoint quizzes.
   - `progress/`: Study analytics, streaks (SRS, handwriting, quizzes, lessons, speaking), weak items (`speechFails`), per-level mastery & lesson completion, JSON export/import backup (`lessonProgress`, `speechAttempts`).
   - `speech/`: Offline Mandarin ASR (`SherpaOnnxSpeechRecognizer` via `sherpa-onnx-jvm`), `WavAudioValidator`, `ToneSandhiNormalizer`, YIN F0 `ToneAnalyzer`, `PronunciationEvaluator`, `SpeechRepository`, `SpeechController` (`/api/speech/**`).
@@ -25,7 +25,7 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
 - `src/main/resources/`
   - `application.yml`: Port `8080`, SQLite datasource (`HSK_DB_PATH`, default `/tmp/hsk-dev.db`), audio directory (`HSK_AUDIO_DIR`, default `data/audio`), speech config (`HSK_SPEECH_*`), Hikari `maximum-pool-size: 1`, SQLite PRAGMAs (`WAL`, `foreign_keys=ON`, `busy_timeout=5000`).
   - `db/migration/`: `V1__initial_schema.sql` (core vocab, strokes, phrases, SRS, handwriting, quizzes), `V2__lessons_schema.sql` (`lessons`, `lesson_entries`, `lesson_characters`, `lesson_phrases`, `lesson_progress`, `quiz_sessions.lesson_id`), `V3__audio_clips_schema.sql` (`audio_clips`, `audio_clip_key` columns on readings and phrases), `V4__speech_attempts_schema.sql` (`speech_attempts`).
-  - `data/`: Bundled offline datasets (`hsk-vocab-1-3.json`, `lessons-1-3.json`, `hanzi-strokes.json.gz`, `example-phrases.json.gz`, `cedict-simplified.tsv.gz`). **Note:** `.gitignore` has `data/`, so `src/main/resources/data/`, `data/audio/`, and `data/models/asr/` files are untracked by git; regenerate lessons with `data-prep/build_lessons.py`, audio clips with `./data-prep/build_audio.sh`, and ASR model with `./data-prep/fetch_asr_model.sh`.
+  - `data/`: Bundled offline datasets (`hsk-vocab-1-9.json`, `lessons-1-9.json`, `hanzi-strokes.json.gz`, `example-phrases.json.gz`, `cedict-simplified.tsv.gz`). **Note:** `.gitignore` has `data/`, so `src/main/resources/data/`, `data/audio/`, and `data/models/asr/` files are untracked by git; regenerate lessons with `data-prep/build_lessons.py`, audio clips with `./data-prep/build_audio.sh [--levels 4,5,6,7]`, and ASR model with `./data-prep/fetch_asr_model.sh`.
   - `static/`: `index.html`, `styles.css`, `manifest.webmanifest`, `icon.svg`, `fonts/` (`LXGWWenKaiGB-Regular.woff2` + `OFL-LXGW-WenKai-GB.txt`), and `js/` (`api.js`, `audio.js`, `canvas.js`, `lessons.js`, `pcm-worklet.js`, `speech.js`, `app.js`).
 - `src/test/java/com/hsk/app/`: `HskApplicationTests` (MockMvc integration), `AudioKeyGeneratorTest`, `AudioServiceTest`, `AudioStreamingIntegrationTest`, `WavAudioValidatorTest`, `ToneSandhiNormalizerTest`, `ToneAnalyzerTest`, `PronunciationEvaluatorTest`, `SpeechControllerIntegrationTest`, `LessonServiceTest`, `StrictStrokeMatcherTest`, `Sm2SrsSchedulerTest`, `PinyinNormalizerTest`.
 - `data-prep/`: `build_offline_datasets.py`, `build_lessons.py`, `build_font.py`, `build_audio.py`, `build_audio.sh`, `Dockerfile.audio`, `fetch_asr_model.sh`.
@@ -48,7 +48,7 @@ High-signal context for AI coding agents working in `/home/jack/git/HSK-revision
   ```bash
   python3 data-prep/build_lessons.py
   ```
-  Produces `src/main/resources/data/lessons-1-3.json` (50 lessons covering all 1,000 HSK 1–3 entries).
+  Produces `src/main/resources/data/lessons-1-9.json` (386 lessons covering all 11,000 HSK 1–9 entries).
 - **Regenerating bundled WOFF2 font subset (`LXGW WenKai GB`):**
   ```bash
   uv run --with fonttools --with brotli python3 data-prep/build_font.py

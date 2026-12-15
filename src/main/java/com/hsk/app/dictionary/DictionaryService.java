@@ -44,7 +44,7 @@ public class DictionaryService {
     }
 
     /**
-     * Searches or browses the offline dictionary across HSK 1–3 entries and optional CC-CEDICT entries.
+     * Searches or browses the offline dictionary across HSK 1–9 entries and optional CC-CEDICT entries.
      *
      * @param rawQuery user search query (may be blank)
      * @param level HSK level filter ({@code 0} for all, or {@code 1..9})
@@ -116,7 +116,7 @@ public class DictionaryService {
     }
 
     /**
-     * Looks up a specific Chinese word tapped inside a sentence or phrase across HSK 1–3 and CC-CEDICT.
+     * Looks up a specific Chinese word tapped inside a sentence or phrase across HSK 1–9 and CC-CEDICT.
      *
      * @param word Chinese word token
      * @return combined lookup response with character stroke summaries

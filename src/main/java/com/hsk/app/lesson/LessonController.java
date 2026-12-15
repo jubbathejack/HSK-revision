@@ -48,7 +48,7 @@ public class LessonController {
     /**
      * Lists thematic lessons optionally filtered by HSK level.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3, or {@code 1..9})
+     * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
      * @return lesson directory summary with completion counts and next recommendation
      */
     @GetMapping

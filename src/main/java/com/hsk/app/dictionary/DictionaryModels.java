@@ -79,7 +79,7 @@ public final class DictionaryModels {
      * Example phrase or sentence linked to HSK vocabulary.
      *
      * @param id phrase ID
-     * @param hskLevel estimated HSK level (1–3)
+     * @param hskLevel estimated HSK level (1–9)
      * @param chineseText Simplified Chinese sentence
      * @param pinyinTone tone-marked pinyin
      * @param englishTranslation English translation
@@ -141,7 +141,7 @@ public final class DictionaryModels {
     }
 
     /**
-     * Combined dictionary search response containing core HSK 1–3 matches and optional CC-CEDICT matches.
+     * Combined dictionary search response containing core HSK 1–9 matches and optional CC-CEDICT matches.
      *
      * @param query normalized search string
      * @param totalHsk total matching HSK entries
@@ -159,7 +159,7 @@ public final class DictionaryModels {
      * Tap-to-define word lookup response combining HSK, CC-CEDICT, and character stroke info.
      *
      * @param word queried Chinese word
-     * @param hskMatches matching HSK 1–3 entries
+     * @param hskMatches matching HSK 1–9 entries
      * @param cedictMatches matching CC-CEDICT entries
      * @param characters character stroke summaries
      */

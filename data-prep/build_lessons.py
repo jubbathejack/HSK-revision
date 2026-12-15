@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """
-Builds the offline HSK 3.0 Levels 1-3 thematic lesson curriculum (`lessons-1-3.json`)
-covering 100% of the 1,000 vocabulary entries from `hsk-vocab-1-3.json` across 50 lessons
-(15 Level 1, 10 Level 2, 25 Level 3) with authored grammar notes and learning objectives.
+Builds the offline HSK 3.0 Levels 1-9 thematic lesson curriculum (`lessons-1-9.json`)
+covering 100% of the 11,000 vocabulary entries from `hsk-vocab-1-9.json` across 386 lessons
+(15 Level 1, 10 Level 2, 25 Level 3, 40 Level 4, 64 Level 5, 72 Level 6, 160 Level 7-9)
+with authored grammar notes and learning objectives.
 """
 
+import gzip
 import json
+import re
+from collections import defaultdict
 from pathlib import Path
 
 DATA_DIR = Path(__file__).resolve().parent.parent / "src" / "main" / "resources" / "data"
-VOCAB_PATH = DATA_DIR / "hsk-vocab-1-3.json"
-OUT_PATH = DATA_DIR / "lessons-1-3.json"
+VOCAB_PATH = DATA_DIR / "hsk-vocab-1-9.json"
+PHRASES_PATH = DATA_DIR / "example-phrases.json.gz"
+OUT_PATH = DATA_DIR / "lessons-1-9.json"
 
 
 def g(title: str, pattern: str, explanation: str, examples: list[tuple[str, str, str]]) -> dict:
@@ -812,15 +817,289 @@ def resolve_specs(entries: list[dict], specs: list[tuple], level: int) -> list[d
     return lessons
 
 
+UPPER_LEVEL_COUNTS = {4: 40, 5: 64, 6: 72, 7: 160}
+
+UPPER_THEMES: list[tuple[str, str, tuple[str, ...]]] = [
+    ("idioms", "Idioms & Literary Expressions", ("idiom",)),
+    ("law_gov", "Governance, Law & Society", (
+        "law", "legal", "court", "judge", "crime", "criminal", "police", "punish", "prison",
+        "govern", "policy", "nation", "state", "citizen", "right", "duty", "vote", "election",
+        "military", "army", "war", "peace", "treaty", "constitution", "justice", "official",
+        "regime", "parliament", "public", "republic", "diplomacy", "tax", "regulate", "rule",
+    )),
+    ("econ_finance", "Economy, Trade & Finance", (
+        "economy", "economic", "finance", "financial", "bank", "money", "fund", "price", "cost",
+        "profit", "trade", "market", "commerce", "company", "enterprise", "invest", "stock",
+        "debt", "salary", "wage", "budget", "wealth", "poverty", "currency", "contract",
+        "consume", "retail", "export", "import", "loan", "interest", "tax", "asset",
+    )),
+    ("work_mgmt", "Careers, Management & Industry", (
+        "work", "job", "career", "employ", "profession", "manage", "supervise", "office",
+        "factory", "industry", "project", "plan", "organize", "produce", "manufacture",
+        "efficiency", "cooperate", "negotiate", "colleague", "leader", "staff", "promote",
+        "retire", "duty", "task", "craft", "skill", "enterprise", "business",
+    )),
+    ("science_tech", "Science, Engineering & Tech", (
+        "science", "scientific", "technology", "technical", "machine", "device", "engine",
+        "electric", "electronic", "digital", "data", "network", "internet", "software",
+        "signal", "energy", "nuclear", "chemical", "physics", "math", "experiment",
+        "invent", "laboratory", "satellite", "robot", "computer", "program", "system",
+    )),
+    ("nature_ecology", "Nature, Geography & Ecology", (
+        "nature", "natural", "earth", "mountain", "river", "sea", "ocean", "lake", "forest",
+        "tree", "plant", "flower", "animal", "bird", "fish", "insect", "weather", "climate",
+        "wind", "rain", "snow", "star", "environment", "ecology", "pollution", "soil",
+        "mineral", "desert", "island", "valley", "continent", "coast", "harvest", "crop",
+    )),
+    ("health_body", "Health, Medicine & Body", (
+        "health", "medical", "medicine", "doctor", "hospital", "disease", "ill", "sick",
+        "cure", "treat", "symptom", "pain", "hurt", "wound", "blood", "bone", "heart",
+        "lung", "stomach", "brain", "eye", "ear", "muscle", "breath", "sleep", "awake",
+        "nutrition", "diet", "virus", "patient", "clinic", "surgery", "pulse",
+    )),
+    ("home_daily", "Daily Living, Food & Travel", (
+        "house", "room", "home", "kitchen", "furniture", "door", "window", "clothes", "wear",
+        "dress", "shoe", "wash", "clean", "cook", "food", "meal", "fruit", "vegetable",
+        "meat", "drink", "tea", "wine", "shop", "travel", "hotel", "traffic", "road",
+        "vehicle", "station", "ticket", "luggage", "apartment", "neighborhood",
+    )),
+    ("arts_media", "Arts, Media & Culture", (
+        "art", "music", "song", "dance", "paint", "draw", "film", "movie", "theater", "stage",
+        "novel", "poem", "poetry", "literature", "literary", "book", "publish", "press",
+        "news", "broadcast", "report", "photo", "museum", "tradition", "culture", "custom",
+        "festival", "religion", "sculpture", "opera", "rhythm",
+    )),
+    ("edu_thought", "Knowledge, Research & Thought", (
+        "school", "university", "study", "learn", "teach", "exam", "knowledge", "theory",
+        "concept", "logic", "reason", "think", "thought", "mind", "memory", "understand",
+        "analyze", "summarize", "prove", "principle", "philosophy", "history", "language",
+        "research", "academic", "scholar", "wisdom", "method", "inspect",
+    )),
+    ("emotion_trait", "Emotions, Character & Attitudes", (
+        "feel", "emotion", "mood", "happy", "joy", "sad", "sorrow", "angry", "fear", "worry",
+        "anxious", "nervous", "surprise", "proud", "shy", "honest", "brave", "kind", "generous",
+        "selfish", "lazy", "diligent", "patient", "attitude", "temper", "regret", "hope",
+        "confident", "modest", "stubborn", "enthusiasm",
+    )),
+    ("social_rel", "Relationships & Social Life", (
+        "family", "parent", "father", "mother", "child", "husband", "wife", "friend",
+        "neighbor", "guest", "host", "marry", "wedding", "greet", "invite", "visit",
+        "respect", "apologize", "praise", "blame", "criticize", "persuade", "encourage",
+        "promise", "trust", "quarrel", "forgive", "reputation", "manner",
+    )),
+    ("comm_language", "Communication & Discourse", (
+        "say", "speak", "talk", "tell", "ask", "answer", "reply", "discuss", "argue",
+        "debate", "explain", "describe", "express", "declare", "announce", "inform",
+        "whisper", "shout", "statement", "meaning", "symbol", "tone", "emphatically",
+    )),
+    ("time_change", "Time, Process & Degree", (
+        "time", "period", "era", "century", "future", "past", "recent", "sudden", "gradual",
+        "permanent", "temporary", "increase", "decrease", "grow", "develop", "change",
+        "transform", "vary", "maintain", "continue", "begin", "end", "degree", "extent",
+        "proportion", "frequency", "originally", "eventually", "meanwhile",
+    )),
+    ("action_motion", "Actions, Motion & Physical Dynamics", (
+        "move", "push", "pull", "throw", "catch", "hold", "grab", "break", "build", "open",
+        "close", "cut", "hit", "run", "jump", "climb", "fall", "rise", "carry", "turn",
+        "press", "strike", "chase", "escape", "scatter", "collect", "hide", "search",
+    )),
+    ("core_structure", "Essential Vocabulary & Expressions", ()),
+]
+
+
+def load_phrases_by_word() -> dict[str, list[dict]]:
+    by_word: dict[str, list[dict]] = defaultdict(list)
+    if not PHRASES_PATH.exists():
+        return by_word
+    with gzip.open(PHRASES_PATH, "rt", encoding="utf-8") as f:
+        phrases = json.load(f)
+    for p in phrases:
+        for w in p.get("matchedWords") or []:
+            by_word[w].append(p)
+    for w in by_word:
+        by_word[w].sort(key=lambda item: (item.get("hskLevel", 7), len(item.get("chineseText", ""))))
+    return by_word
+
+
+def classify_upper_entry(entry: dict) -> str:
+    reading = entry["readings"][0]
+    pos = (reading.get("posTags") or "").lower()
+    text = (reading.get("fullDefinition") or "").lower()
+    if "idiom" in pos or "idiom" in text or (len(entry["simplified"]) == 4 and entry["hskLevel"] >= 6):
+        return "idioms"
+    tokens = set(re.findall(r"[a-z]+", text))
+    best_theme = "core_structure"
+    best_hits = 0
+    for key, _, kws in UPPER_THEMES[:-1]:
+        if key == "idioms":
+            continue
+        hits = sum(1 for kw in kws if kw in tokens or (len(kw) >= 6 and kw in text))
+        if hits > best_hits:
+            best_hits = hits
+            best_theme = key
+    if best_hits == 0 and ("v." in pos):
+        return "action_motion"
+    return best_theme
+
+
+def build_upper_level_lessons(
+    entries: list[dict],
+    phrases_by_word: dict[str, list[dict]],
+    level: int,
+    target_count: int,
+) -> list[dict]:
+    level_entries = sorted(
+        (e for e in entries if e["hskLevel"] == level),
+        key=lambda e: e["sourceOrder"],
+    )
+    total = len(level_entries)
+    level_label = "7–9" if level == 7 else str(level)
+    est_minutes = {4: 20, 5: 22, 6: 25, 7: 30}[level]
+
+    theme_labels = {k: lbl for k, lbl, _ in UPPER_THEMES}
+    buckets: dict[str, list[dict]] = {k: [] for k, _, _ in UPPER_THEMES}
+    for e in level_entries:
+        buckets[classify_upper_entry(e)].append(e)
+
+    ordered_pool: list[tuple[str, dict]] = []
+    for key, _, _ in UPPER_THEMES:
+        bucket = buckets[key]
+        bucket.sort(key=lambda e: (e["readings"][0].get("posTags") or "", e["sourceOrder"]))
+        for e in bucket:
+            ordered_pool.append((key, e))
+
+    # Partition into exactly `target_count` balanced chunks while tracking each chunk's dominant theme
+    base_size, rem = divmod(total, target_count)
+    chunks: list[tuple[str, list[dict]]] = []
+    cursor = 0
+    for i in range(target_count):
+        sz = base_size + (1 if i < rem else 0)
+        slice_pairs = ordered_pool[cursor : cursor + sz]
+        cursor += sz
+        counts_in_slice: dict[str, int] = defaultdict(int)
+        for theme_key, _ in slice_pairs:
+            counts_in_slice[theme_key] += 1
+        dominant_key = max(counts_in_slice.items(), key=lambda kv: kv[1])[0]
+        chunks.append((dominant_key, [e for _, e in slice_pairs]))
+
+    # Number repeated dominant themes sequentially (e.g., I, II, III or Part 1..)
+    theme_totals: dict[str, int] = defaultdict(int)
+    for key, _ in chunks:
+        theme_totals[key] += 1
+    theme_seen: dict[str, int] = defaultdict(int)
+
+    lessons: list[dict] = []
+    for lesson_num, (theme_key, chunk_entries) in enumerate(chunks, start=1):
+        theme_seen[theme_key] += 1
+        part_num = theme_seen[theme_key]
+        total_parts = theme_totals[theme_key]
+        theme_name = theme_labels[theme_key]
+        title = f"{theme_name} ({part_num}/{total_parts})" if total_parts > 1 else theme_name
+
+        samples = [e["simplified"] for e in chunk_entries[:5]]
+        summary = (
+            f"Build HSK {level_label} fluency in {theme_name.lower()} with terms such as "
+            + ", ".join(samples)
+            + "."
+        )
+
+        pos_counts: dict[str, int] = defaultdict(int)
+        for e in chunk_entries:
+            pos = (e["readings"][0].get("posTags") or "word").lower()
+            pos_counts[pos] += 1
+
+        objectives = [
+            f"Recognize and recall all {len(chunk_entries)} HSK {level_label} entries in this {theme_name.lower()} unit.",
+            f"Use core items like {samples[0]} and {samples[1]} accurately with proper collocations and tones.",
+            "Master stroke order for newly introduced characters and verify comprehension in context.",
+        ]
+
+        # Collect up to 2 grounded contextual example sentences from Tatoeba phrases
+        grounded_examples: list[tuple[str, str, str]] = []
+        used_texts: set[str] = set()
+        for e in chunk_entries:
+            for ph in phrases_by_word.get(e["simplified"], []):
+                txt = ph["chineseText"]
+                if txt in used_texts:
+                    continue
+                used_texts.add(txt)
+                grounded_examples.append((txt, ph["pinyinTone"], ph["englishTranslation"]))
+                break
+            if len(grounded_examples) >= 3:
+                break
+
+        if not grounded_examples:
+            e0 = chunk_entries[0]
+            r0 = e0["readings"][0]
+            grounded_examples.append((e0["simplified"], r0["pinyinTone"], r0["fullDefinition"]))
+
+        if theme_key == "idioms":
+            notes = [
+                g(
+                    f"HSK {level_label} Idioms & Compact Expressions",
+                    "Four-Character Idiom (成语) / Formal Predicate or Modifier",
+                    "Chinese idioms condense historical or metaphorical meaning into fixed four-syllable blocks. Observe whether each idiom functions as a predicate verb, adverbial modifier (with 地), or attributive modifier (with 的).",
+                    grounded_examples[:2],
+                )
+            ]
+        else:
+            focus_a = chunk_entries[0]
+            focus_b = chunk_entries[min(1, len(chunk_entries) - 1)]
+            notes = [
+                g(
+                    f"{theme_name}: Collocation & Register",
+                    f"{focus_a['simplified']} ({focus_a['readings'][0]['pinyinTone']}) · {focus_b['simplified']} ({focus_b['readings'][0]['pinyinTone']})",
+                    f"At HSK {level_label}, pay attention to part-of-speech shifts and formal vs. spoken register when pairing {theme_name.lower()} vocabulary with objects, complements, and clause connectors.",
+                    grounded_examples[:2],
+                )
+            ]
+            if len(grounded_examples) >= 3:
+                notes.append(
+                    g(
+                        "Contextual Sentence Synthesis",
+                        "Topic / Subject + Adverbial + Verb Phrase / Complement",
+                        "Trace how words from this unit combine with time, aspect, or degree markers in natural Mandarin sentences.",
+                        [grounded_examples[2]],
+                    )
+                )
+
+        slug = f"hsk{level}-l{lesson_num:03d}" if level == 7 else f"hsk{level}-l{lesson_num:02d}"
+        lessons.append({
+            "slug": slug,
+            "hskLevel": level,
+            "lessonNumber": lesson_num,
+            "title": title,
+            "summary": summary,
+            "estimatedMinutes": est_minutes,
+            "objectives": objectives,
+            "grammarNotes": notes,
+            "entryRefs": [
+                {
+                    "hskLevel": level,
+                    "sourceOrder": e["sourceOrder"],
+                    "simplified": e["simplified"],
+                }
+                for e in chunk_entries
+            ],
+        })
+
+    return lessons
+
+
 def main() -> None:
     vocab = json.loads(VOCAB_PATH.read_text(encoding="utf-8"))["entries"]
+    phrases_by_word = load_phrases_by_word()
     l1 = resolve_specs(vocab, L1_SPECS, 1)
     l2 = resolve_specs(vocab, L2_SPECS, 2)
     l3 = resolve_specs(vocab, L3_SPECS, 3)
+    upper = [
+        build_upper_level_lessons(vocab, phrases_by_word, lvl, cnt)
+        for lvl, cnt in UPPER_LEVEL_COUNTS.items()
+    ]
 
-    all_lessons = l1 + l2 + l3
+    all_lessons = l1 + l2 + l3 + [item for grp in upper for item in grp]
     seen_keys: set[tuple[int, int]] = set()
-    counts_by_level = {1: 0, 2: 0, 3: 0}
+    counts_by_level = {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0}
     for lesson in all_lessons:
         assert lesson["grammarNotes"], f"Missing grammar notes in {lesson['slug']}"
         assert len(lesson["entryRefs"]) >= 10, f"Too few entries in {lesson['slug']}: {len(lesson['entryRefs'])}"
@@ -830,14 +1109,16 @@ def main() -> None:
             seen_keys.add(key)
             counts_by_level[ref["hskLevel"]] += 1
 
-    assert len(seen_keys) == 1000, f"Expected 1000 total entries, got {len(seen_keys)}"
-    assert counts_by_level == {1: 300, 2: 200, 3: 500}, f"Unexpected counts: {counts_by_level}"
+    expected_counts = {1: 300, 2: 200, 3: 500, 4: 1000, 5: 1600, 6: 1800, 7: 5600}
+    assert len(seen_keys) == 11000, f"Expected 11000 total entries, got {len(seen_keys)}"
+    assert counts_by_level == expected_counts, f"Unexpected counts: {counts_by_level}"
 
     OUT_PATH.write_text(json.dumps({"lessons": all_lessons}, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"Generated {len(all_lessons)} lessons (L1={len(l1)}, L2={len(l2)}, L3={len(l3)}) covering {len(seen_keys)} entries.")
-    for lvl, grp in [(1, l1), (2, l2), (3, l3)]:
+    groups = [(1, l1), (2, l2), (3, l3), (4, upper[0]), (5, upper[1]), (6, upper[2]), (7, upper[3])]
+    print(f"Generated {len(all_lessons)} lessons covering {len(seen_keys)} entries.")
+    for lvl, grp in groups:
         sizes = [len(x["entryRefs"]) for x in grp]
-        print(f"  Level {lvl}: min={min(sizes)}, max={max(sizes)}, sum={sum(sizes)}")
+        print(f"  Level {lvl}: {len(grp)} lessons, min={min(sizes)}, max={max(sizes)}, sum={sum(sizes)}")
 
 
 if __name__ == "__main__":

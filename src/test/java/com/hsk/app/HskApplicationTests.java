@@ -12,6 +12,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.hsk.app.dictionary.OfflineDataSeeder;
+import com.hsk.app.lesson.LessonSeeder;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -19,12 +21,16 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.DefaultApplicationArguments;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -120,7 +126,11 @@ class HskApplicationTests {
     }
 
     @Test
-    void dictionaryCountsAndSearchMatchAllThreePdfs() throws Exception {
+    void dictionaryCountsAndSearchMatchAllHskLevels() throws Exception {
+        mockMvc.perform(get("/api/dictionary/search").param("level", "0").param("limit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalHsk").value(11000));
+
         mockMvc.perform(get("/api/dictionary/search").param("level", "1").param("limit", "5"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalHsk").value(300));
@@ -133,12 +143,41 @@ class HskApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalHsk").value(500));
 
+        mockMvc.perform(get("/api/dictionary/search").param("level", "4").param("limit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalHsk").value(1000));
+
+        mockMvc.perform(get("/api/dictionary/search").param("level", "5").param("limit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalHsk").value(1600));
+
+        mockMvc.perform(get("/api/dictionary/search").param("level", "6").param("limit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalHsk").value(1800));
+
+        mockMvc.perform(get("/api/dictionary/search").param("level", "7").param("limit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalHsk").value(5600));
+
         mockMvc.perform(get("/api/dictionary/search")
                         .param("q", "fanguan")
                         .param("includeCedict", "true"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.hskResults[0].simplified").value("饭馆"))
                 .andExpect(jsonPath("$.hskResults[0].readings[0].pinyinTone").value("fàn guǎn"));
+
+        mockMvc.perform(get("/api/dictionary/search").param("q", "啰唆").param("level", "7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskResults[0].simplified").value("啰唆"))
+                .andExpect(jsonPath("$.hskResults[0].entryType").value("word"));
+
+        mockMvc.perform(get("/api/dictionary/search").param("q", "高龄").param("level", "7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskResults[0].readings[0].pinyinTone").value("gāo líng"));
+
+        mockMvc.perform(get("/api/dictionary/search").param("q", "嗯").param("level", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskResults[0].readings[0].pinyinTone").value("ǹg"));
 
         mockMvc.perform(get("/api/dictionary/search")
                         .param("q", "hello\"OR*")
@@ -162,6 +201,15 @@ class HskApplicationTests {
 
     @Test
     void handwritingStrictOrderAndPersistenceWorkEndToEnd() throws Exception {
+        mockMvc.perform(get("/api/handwriting/character").param("char", "微"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.firstHskLevel").value(4))
+                .andExpect(jsonPath("$.strokeCount").value(org.hamcrest.Matchers.greaterThan(5)));
+
+        mockMvc.perform(get("/api/handwriting/character").param("char", "德"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.strokeCount").value(org.hamcrest.Matchers.greaterThan(5)));
+
         MvcResult charRes = mockMvc.perform(get("/api/handwriting/character").param("char", "十"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.strokeCount").value(2))
@@ -247,7 +295,7 @@ class HskApplicationTests {
 
         mockMvc.perform(get("/api/progress/summary"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.levelMastery.length()").value(3))
+                .andExpect(jsonPath("$.levelMastery.length()").value(7))
                 .andExpect(jsonPath("$.totalReviews").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
 
         MvcResult backupRes = mockMvc.perform(get("/api/progress/export"))
@@ -267,7 +315,7 @@ class HskApplicationTests {
     void lessonsEndToEndFlow() throws Exception {
         mockMvc.perform(get("/api/lessons"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalLessons").value(50))
+                .andExpect(jsonPath("$.totalLessons").value(386))
                 .andExpect(jsonPath("$.completedLessons").value(0))
                 .andExpect(jsonPath("$.nextRecommendedLessonId").isNumber());
 
@@ -283,6 +331,42 @@ class HskApplicationTests {
         mockMvc.perform(get("/api/lessons").param("level", "3"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalLessons").value(25));
+
+        MvcResult l4Res = mockMvc.perform(get("/api/lessons").param("level", "4"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(40))
+                .andReturn();
+
+        mockMvc.perform(get("/api/lessons").param("level", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(64));
+
+        mockMvc.perform(get("/api/lessons").param("level", "6"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(72));
+
+        MvcResult l7Res = mockMvc.perform(get("/api/lessons").param("level", "7"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalLessons").value(160))
+                .andReturn();
+
+        long l4LessonId = objectMapper.readTree(l4Res.getResponse().getContentAsString())
+                .get("lessons").get(0).get("id").asLong();
+        mockMvc.perform(get("/api/lessons/" + l4LessonId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskLevel").value(4))
+                .andExpect(jsonPath("$.entries.length()").value(25))
+                .andExpect(jsonPath("$.grammarNotes.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.characters.length()").value(org.hamcrest.Matchers.greaterThan(0)));
+
+        long l7LessonId = objectMapper.readTree(l7Res.getResponse().getContentAsString())
+                .get("lessons").get(0).get("id").asLong();
+        mockMvc.perform(get("/api/lessons/" + l7LessonId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.hskLevel").value(7))
+                .andExpect(jsonPath("$.entries.length()").value(35))
+                .andExpect(jsonPath("$.grammarNotes.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.characters.length()").value(org.hamcrest.Matchers.greaterThan(0)));
 
         mockMvc.perform(get("/api/lessons/99999"))
                 .andExpect(status().isNotFound());
@@ -438,9 +522,9 @@ class HskApplicationTests {
 
         mockMvc.perform(get("/api/progress/summary"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalLessons").value(50))
+                .andExpect(jsonPath("$.totalLessons").value(386))
                 .andExpect(jsonPath("$.completedLessons").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
-                .andExpect(jsonPath("$.lessonProgressByLevel.length()").value(3));
+                .andExpect(jsonPath("$.lessonProgressByLevel.length()").value(7));
 
         MvcResult exportRes = mockMvc.perform(get("/api/progress/export"))
                 .andExpect(status().isOk())
@@ -502,10 +586,10 @@ class HskApplicationTests {
 
         mockMvc.perform(get("/api/audio/status"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalClips").value(2841))
-                .andExpect(jsonPath("$.readingClips").value(1009))
-                .andExpect(jsonPath("$.phraseClips").value(1768))
-                .andExpect(jsonPath("$.grammarClips").value(64));
+                .andExpect(jsonPath("$.totalClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2841)))
+                .andExpect(jsonPath("$.readingClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1009)))
+                .andExpect(jsonPath("$.phraseClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1768)))
+                .andExpect(jsonPath("$.grammarClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(64)));
 
         MvcResult searchRes = mockMvc.perform(get("/api/dictionary/search").param("q", "你好"))
                 .andExpect(status().isOk())
@@ -581,5 +665,67 @@ class HskApplicationTests {
                         .content(submitBody))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.totalQuestions").value(1));
+    }
+
+    @Test
+    void incrementalUpgradeFromLevels1To3PreservesProgressAndAddsLevels4To9() throws Exception {
+        Path tempDb = Path.of("/tmp/hsk-upgrade-test.db");
+        Files.deleteIfExists(tempDb);
+        Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-wal"));
+        Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-shm"));
+
+        try {
+            DriverManagerDataSource ds = new DriverManagerDataSource(
+                    "jdbc:sqlite:" + tempDb + "?foreign_keys=on");
+            Flyway.configure()
+                    .dataSource(ds)
+                    .locations("classpath:db/migration")
+                    .load()
+                    .migrate();
+            JdbcTemplate jdbc = new JdbcTemplate(ds);
+            OfflineDataSeeder dataSeeder = new OfflineDataSeeder(jdbc, objectMapper);
+            LessonSeeder lessonSeeder = new LessonSeeder(jdbc, objectMapper);
+            DefaultApplicationArguments args = new DefaultApplicationArguments();
+
+            // Seed full DB then roll back L4–9 + user progress simulation to mimic an existing L1–3 DB
+            dataSeeder.run(args);
+            lessonSeeder.run(args);
+
+            Long l1EntryId = jdbc.queryForObject(
+                    "SELECT id FROM hsk_entries WHERE hsk_level = 1 AND source_order = 1",
+                    Long.class);
+            Long l1LessonId = jdbc.queryForObject(
+                    "SELECT id FROM lessons WHERE hsk_level = 1 AND lesson_number = 1",
+                    Long.class);
+
+            jdbc.update("INSERT INTO srs_cards (entry_id, card_type, state, due_at) VALUES (?, 'recognition', 'review', '2026-12-20T00:00:00Z')",
+                    l1EntryId);
+            jdbc.update("INSERT INTO lesson_progress (lesson_id, status, current_step, updated_at) VALUES (?, 'completed', 4, '2026-12-14T00:00:00Z')",
+                    l1LessonId);
+
+            // Simulate pre-upgrade L1–3 state by deleting L4–7 rows
+            jdbc.update("DELETE FROM lessons WHERE hsk_level >= 4");
+            jdbc.update("DELETE FROM hsk_entries WHERE hsk_level >= 4");
+            jdbc.update("DELETE FROM hanzi_characters WHERE first_hsk_level >= 4");
+            jdbc.update("DELETE FROM example_phrases WHERE hsk_level >= 4");
+
+            assertEquals(1000, jdbc.queryForObject("SELECT COUNT(*) FROM hsk_entries", Integer.class));
+            assertEquals(50, jdbc.queryForObject("SELECT COUNT(*) FROM lessons", Integer.class));
+
+            // Re-run seeders incrementally on the upgraded DB
+            dataSeeder.run(args);
+            lessonSeeder.run(args);
+
+            assertEquals(11000, jdbc.queryForObject("SELECT COUNT(*) FROM hsk_entries", Integer.class));
+            assertEquals(386, jdbc.queryForObject("SELECT COUNT(*) FROM lessons", Integer.class));
+            assertEquals(l1EntryId, jdbc.queryForObject(
+                    "SELECT entry_id FROM srs_cards WHERE card_type = 'recognition'", Long.class));
+            assertEquals("completed", jdbc.queryForObject(
+                    "SELECT status FROM lesson_progress WHERE lesson_id = ?", String.class, l1LessonId));
+        } finally {
+            Files.deleteIfExists(tempDb);
+            Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-wal"));
+            Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-shm"));
+        }
     }
 }

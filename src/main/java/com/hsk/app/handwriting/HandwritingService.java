@@ -42,7 +42,7 @@ public class HandwritingService {
     /**
      * Lists characters available for handwriting practice.
      *
-     * @param level HSK level filter ({@code 0} for all HSK 1–3)
+     * @param level HSK level filter ({@code 0} for all HSK 1–9)
      * @param limit page size
      * @param offset pagination offset
      * @return list of character summaries

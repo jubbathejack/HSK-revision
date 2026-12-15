@@ -342,9 +342,9 @@ public final class ProgressModels {
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
             @NotBlank @Size(max = 64) String exportedAt,
-            @NotNull @Size(max = 20000) List<@Valid BackupSrsCard> srsCards,
+            @NotNull @Size(max = 100000) List<@Valid BackupSrsCard> srsCards,
             @NotNull @Size(max = 50000) List<@Valid BackupHandwritingAttempt> handwritingAttempts,
-            @Size(max = 500) List<@Valid BackupLessonProgress> lessonProgress,
+            @Size(max = 2000) List<@Valid BackupLessonProgress> lessonProgress,
             @Size(max = 50000) List<@Valid BackupSpeechAttempt> speechAttempts,
             @Size(max = 500) List<@Valid BackupToneReference> toneReferences) {
     }

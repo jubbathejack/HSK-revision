@@ -55,7 +55,7 @@ public class SrsController {
     /**
      * Returns due and new flashcards for an active study session.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–3)
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
      *                 {@code listening}, or {@code speaking})
      * @param dueLimit maximum due cards to return

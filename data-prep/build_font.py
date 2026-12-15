@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Downloads LXGW WenKai GB (SIL OFL 1.1) and subsets it into a compact WOFF2 file
-covering 100% of the offline HSK 1-3 vocabulary, stroke data, lessons, phrases,
+covering 100% of the offline HSK 1-9 vocabulary, stroke data, lessons, phrases,
 CC-CEDICT simplified entries, and CJK UI punctuation/radicals.
 """
 
@@ -128,7 +128,7 @@ def collect_codepoints() -> tuple[set[int], set[int]]:
             if in_cjk_ranges(cp):
                 codepoints.add(cp)
 
-    vocab_data = json.loads((DATA_DIR / "hsk-vocab-1-3.json").read_text(encoding="utf-8"))
+    vocab_data = json.loads((DATA_DIR / "hsk-vocab-1-9.json").read_text(encoding="utf-8"))
     hsk_core_cjk: set[int] = set()
     for entry in vocab_data["entries"]:
         for ch in entry["simplified"]:
@@ -137,8 +137,8 @@ def collect_codepoints() -> tuple[set[int], set[int]]:
                 hsk_core_cjk.add(cp)
                 codepoints.add(cp)
 
-    add_text((DATA_DIR / "hsk-vocab-1-3.json").read_text(encoding="utf-8"))
-    add_text((DATA_DIR / "lessons-1-3.json").read_text(encoding="utf-8"))
+    add_text((DATA_DIR / "hsk-vocab-1-9.json").read_text(encoding="utf-8"))
+    add_text((DATA_DIR / "lessons-1-9.json").read_text(encoding="utf-8"))
 
     with gzip.open(DATA_DIR / "hanzi-strokes.json.gz", "rt", encoding="utf-8") as f:
         add_text(f.read())
@@ -164,7 +164,7 @@ def collect_codepoints() -> tuple[set[int], set[int]]:
 def main() -> None:
     ttf_path, ofl_path = ensure_source_font()
     codepoints, hsk_core_cjk = collect_codepoints()
-    print(f"Collected {len(codepoints)} target Unicode codepoints ({len(hsk_core_cjk)} HSK 1-3 CJK chars).")
+    print(f"Collected {len(codepoints)} target Unicode codepoints ({len(hsk_core_cjk)} HSK 1-9 CJK chars).")
 
     FONTS_OUT.mkdir(parents=True, exist_ok=True)
     out_woff2 = FONTS_OUT / "LXGWWenKaiGB-Regular.woff2"
@@ -187,11 +187,11 @@ def main() -> None:
     for ch in ("包", "子", "汉"):
         assert ord(ch) in cmap, f"Missing expected character {ch} in WOFF2 output"
     missing_hsk = [chr(cp) for cp in sorted(hsk_core_cjk) if cp not in cmap]
-    assert not missing_hsk, f"Missing HSK 1-3 characters from WOFF2: {missing_hsk[:20]}"
+    assert not missing_hsk, f"Missing HSK 1-9 characters from WOFF2: {missing_hsk[:20]}"
 
     size_mb = out_woff2.stat().st_size / (1024 * 1024)
     print(f"Wrote {out_woff2} ({size_mb:.2f} MB, {len(verify_font.getGlyphOrder())} glyphs, {len(cmap)} mapped codepoints).")
-    print("Verified 100% coverage of all HSK 1-3 characters including 包 and 子.")
+    print("Verified 100% coverage of all HSK 1-9 characters including 包 and 子.")
 
 
 if __name__ == "__main__":

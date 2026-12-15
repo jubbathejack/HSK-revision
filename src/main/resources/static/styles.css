@@ -39,6 +39,14 @@
   --hsk2-fg: #075985;
   --hsk3-bg: #fef3c7;
   --hsk3-fg: #92400e;
+  --hsk4-bg: #ffedd5;
+  --hsk4-fg: #9a3412;
+  --hsk5-bg: #ffe4e6;
+  --hsk5-fg: #9f1239;
+  --hsk6-bg: #e0e7ff;
+  --hsk6-fg: #3730a3;
+  --hsk7-bg: #f3e8ff;
+  --hsk7-fg: #6b21a8;
   --cedict-bg: #ede9fe;
   --cedict-fg: #5b21b6;
   --backdrop: rgba(20, 18, 15, 0.5);
@@ -100,6 +108,14 @@
     --hsk2-fg: #7dd3fc;
     --hsk3-bg: rgba(251, 191, 36, 0.16);
     --hsk3-fg: #fde68a;
+    --hsk4-bg: rgba(251, 146, 60, 0.18);
+    --hsk4-fg: #fdba74;
+    --hsk5-bg: rgba(244, 63, 94, 0.18);
+    --hsk5-fg: #fda4af;
+    --hsk6-bg: rgba(129, 140, 248, 0.2);
+    --hsk6-fg: #c7d2fe;
+    --hsk7-bg: rgba(192, 132, 252, 0.2);
+    --hsk7-fg: #e9d5ff;
     --cedict-bg: rgba(167, 139, 250, 0.18);
     --cedict-fg: #ddd6fe;
     --backdrop: rgba(0, 0, 0, 0.68);
@@ -158,6 +174,14 @@
   --hsk2-fg: #7dd3fc;
   --hsk3-bg: rgba(251, 191, 36, 0.16);
   --hsk3-fg: #fde68a;
+  --hsk4-bg: rgba(251, 146, 60, 0.18);
+  --hsk4-fg: #fdba74;
+  --hsk5-bg: rgba(244, 63, 94, 0.18);
+  --hsk5-fg: #fda4af;
+  --hsk6-bg: rgba(129, 140, 248, 0.2);
+  --hsk6-fg: #c7d2fe;
+  --hsk7-bg: rgba(192, 132, 252, 0.2);
+  --hsk7-fg: #e9d5ff;
   --cedict-bg: rgba(167, 139, 250, 0.18);
   --cedict-fg: #ddd6fe;
   --backdrop: rgba(0, 0, 0, 0.68);
@@ -451,6 +475,10 @@ select, input[type="text"], input[type="search"] {
 .pill.hsk1 { background: var(--hsk1-bg); color: var(--hsk1-fg); }
 .pill.hsk2 { background: var(--hsk2-bg); color: var(--hsk2-fg); }
 .pill.hsk3 { background: var(--hsk3-bg); color: var(--hsk3-fg); }
+.pill.hsk4 { background: var(--hsk4-bg); color: var(--hsk4-fg); }
+.pill.hsk5 { background: var(--hsk5-bg); color: var(--hsk5-fg); }
+.pill.hsk6 { background: var(--hsk6-bg); color: var(--hsk6-fg); }
+.pill.hsk7 { background: var(--hsk7-bg); color: var(--hsk7-fg); }
 .pill.cedict { background: var(--cedict-bg); color: var(--cedict-fg); }
 
 .muted {
@@ -682,8 +710,26 @@ select, input[type="text"], input[type="search"] {
 .pagination-row {
   display: flex;
   justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   margin-top: 16px;
+}
+
+.pagination-meta {
+  font-size: 13px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.hw-pagination {
+  margin-top: 10px;
+  gap: 6px;
+}
+
+.lesson-search-input {
+  min-width: 190px;
+  flex: 1 1 210px;
 }
 
 /* Flashcards */

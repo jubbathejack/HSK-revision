@@ -74,7 +74,7 @@ public class DictionaryController {
     }
 
     /**
-     * Looks up a tapped word token across HSK 1–3, CC-CEDICT, and character stroke metadata.
+     * Looks up a tapped word token across HSK 1–9, CC-CEDICT, and character stroke metadata.
      *
      * @param word Chinese word token
      * @return combined lookup response

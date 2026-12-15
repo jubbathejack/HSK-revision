@@ -9,8 +9,11 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.zip.GZIPInputStream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,8 +23,6 @@ import org.springframework.core.annotation.Order;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.jdbc.core.BatchPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.support.GeneratedKeyHolder;
-import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -68,7 +69,8 @@ public class OfflineDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * Populates the offline datasets inside a single transaction if {@code hsk_entries} is empty.
+     * Incrementally populates and upgrades the offline datasets inside a single transaction,
+     * preserving existing rows and user progress while seeding newly added HSK 3.0 levels.
      *
      * @param args Spring Boot application arguments
      * @throws IOException if any bundled classpath resource cannot be read
@@ -76,58 +78,104 @@ public class OfflineDataSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) throws IOException {
-        Integer existing = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM hsk_entries", Integer.class);
-        if (existing != null && existing > 0) {
-            LOG.info("Offline datasets already seeded ({} HSK entries).", existing);
-            return;
-        }
-
         long startMs = System.currentTimeMillis();
-        Map<String, List<Long>> wordToEntryIds = seedHskVocabulary();
-        Map<String, Integer> charMinLevel = computeCharMinLevels(wordToEntryIds);
-        seedHanziCharacters(charMinLevel);
-        seedExamplePhrases(wordToEntryIds);
-        seedCedictEntries();
-        LOG.info("Completed offline dataset seeding in {} ms.", System.currentTimeMillis() - startMs);
+        VocabSeedSummary vocabSummary = seedHskVocabulary();
+        Map<String, Integer> charMinLevel = computeCharMinLevels();
+        boolean charsUpdated = seedHanziCharacters(charMinLevel, vocabSummary.insertedCount() > 0);
+        boolean phrasesUpdated = seedExamplePhrases(vocabSummary.wordToIds(), vocabSummary.insertedEntryIds());
+        boolean cedictUpdated = seedCedictIfEmpty();
+
+        if (vocabSummary.insertedCount() > 0 || charsUpdated || phrasesUpdated || cedictUpdated) {
+            LOG.info("Completed offline dataset seeding/upgrade in {} ms.",
+                    System.currentTimeMillis() - startMs);
+        } else {
+            LOG.info("Offline datasets already up to date ({} HSK entries).", vocabSummary.totalCount());
+        }
     }
 
     /**
-     * Reads {@code data/hsk-vocab-1-3.json} and inserts HSK entries, readings, and FTS5 index rows.
+     * Reads {@code data/hsk-vocab-1-9.json} and batch-inserts any missing HSK entries, readings, and
+     * FTS5 index rows keyed by {@code (hskLevel, sourceOrder)}.
      *
-     * @return map from simplified Chinese word to inserted {@code hsk_entries.id} values
+     * @return vocabulary seeding summary including total word-to-ID map and newly inserted IDs
      * @throws IOException if the resource cannot be read
      */
-    private Map<String, List<Long>> seedHskVocabulary() throws IOException {
-        ClassPathResource resource = new ClassPathResource("data/hsk-vocab-1-3.json");
+    private VocabSeedSummary seedHskVocabulary() throws IOException {
+        Map<String, Long> existingByKey = new HashMap<>();
+        Map<String, List<Long>> wordToIds = new HashMap<>();
+        jdbcTemplate.query("SELECT id, simplified, hsk_level, source_order FROM hsk_entries", rs -> {
+            long id = rs.getLong("id");
+            String simplified = rs.getString("simplified");
+            int lvl = rs.getInt("hsk_level");
+            int order = rs.getInt("source_order");
+            existingByKey.put(lvl + ":" + order, id);
+            wordToIds.computeIfAbsent(simplified, k -> new ArrayList<>()).add(id);
+        });
+
+        ClassPathResource resource = new ClassPathResource("data/hsk-vocab-1-9.json");
         JsonNode root;
         try (InputStream in = resource.getInputStream()) {
             root = objectMapper.readTree(in);
         }
 
-        Map<String, List<Long>> wordToIds = new HashMap<>();
         JsonNode entries = root.get("entries");
+        List<JsonNode> missingEntries = new ArrayList<>();
         for (JsonNode entry : entries) {
+            String key = entry.get("hskLevel").asInt() + ":" + entry.get("sourceOrder").asInt();
+            if (!existingByKey.containsKey(key)) {
+                missingEntries.add(entry);
+            }
+        }
+
+        if (missingEntries.isEmpty()) {
+            return new VocabSeedSummary(existingByKey.size(), 0, wordToIds, Set.of());
+        }
+
+        for (int start = 0; start < missingEntries.size(); start += BATCH_SIZE) {
+            List<JsonNode> chunk = missingEntries.subList(start, Math.min(missingEntries.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "INSERT INTO hsk_entries (simplified, hsk_level, entry_type, source_order) VALUES (?, ?, ?, ?)",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            JsonNode entry = chunk.get(i);
+                            ps.setString(1, entry.get("simplified").asString());
+                            ps.setInt(2, entry.get("hskLevel").asInt());
+                            ps.setString(3, entry.get("entryType").asString());
+                            ps.setInt(4, entry.get("sourceOrder").asInt());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+
+        // Reload IDs once after batch-inserting entries so readings and FTS can also be batch-inserted.
+        Map<String, Long> refreshedByKey = new HashMap<>();
+        wordToIds.clear();
+        jdbcTemplate.query("SELECT id, simplified, hsk_level, source_order FROM hsk_entries", rs -> {
+            long id = rs.getLong("id");
+            String simplified = rs.getString("simplified");
+            int lvl = rs.getInt("hsk_level");
+            int order = rs.getInt("source_order");
+            refreshedByKey.put(lvl + ":" + order, id);
+            wordToIds.computeIfAbsent(simplified, k -> new ArrayList<>()).add(id);
+        });
+
+        List<ReadingSeedRow> readingRows = new ArrayList<>(missingEntries.size() * 2);
+        List<FtsSeedRow> ftsRows = new ArrayList<>(missingEntries.size());
+        Set<Long> insertedIds = new LinkedHashSet<>();
+
+        for (JsonNode entry : missingEntries) {
+            String key = entry.get("hskLevel").asInt() + ":" + entry.get("sourceOrder").asInt();
+            Long entryId = refreshedByKey.get(key);
+            if (entryId == null) {
+                continue;
+            }
+            insertedIds.add(entryId);
             String simplified = entry.get("simplified").asString();
-            int level = entry.get("hskLevel").asInt();
-            String entryType = entry.get("entryType").asString();
-            int sourceOrder = entry.get("sourceOrder").asInt();
-
-            KeyHolder keyHolder = new GeneratedKeyHolder();
-            jdbcTemplate.update(con -> {
-                PreparedStatement ps = con.prepareStatement(
-                        "INSERT INTO hsk_entries (simplified, hsk_level, entry_type, source_order) VALUES (?, ?, ?, ?)",
-                        new String[]{"id"});
-                ps.setString(1, simplified);
-                ps.setInt(2, level);
-                ps.setString(3, entryType);
-                ps.setInt(4, sourceOrder);
-                return ps;
-            }, keyHolder);
-
-            Number key = keyHolder.getKey();
-            long entryId = key == null ? 0L : key.longValue();
-            wordToIds.computeIfAbsent(simplified, k -> new ArrayList<>()).add(entryId);
-
             StringBuilder ftsPlain = new StringBuilder();
             StringBuilder ftsNum = new StringBuilder();
             StringBuilder ftsDef = new StringBuilder();
@@ -141,34 +189,83 @@ public class OfflineDataSeeder implements ApplicationRunner {
                 String gloss = reading.get("gloss").asString();
                 String fullDef = reading.get("fullDefinition").asString();
 
-                jdbcTemplate.update(
-                        "INSERT INTO hsk_entry_readings "
-                                + "(entry_id, is_primary, pinyin_tone, pinyin_numbered, pinyin_plain, "
-                                + "pos_tags, definition, full_definition) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                        entryId, primary ? 1 : 0, pyTone, pyNum, pyPlain, posTags, gloss, fullDef);
+                readingRows.add(new ReadingSeedRow(
+                        entryId, primary ? 1 : 0, pyTone, pyNum, pyPlain, posTags, gloss, fullDef));
 
                 ftsPlain.append(pyPlain).append(' ');
                 ftsNum.append(pyNum).append(' ');
                 ftsDef.append(fullDef).append(' ');
             }
 
-            jdbcTemplate.update(
+            ftsRows.add(new FtsSeedRow(
+                    entryId,
+                    simplified,
+                    ftsPlain.toString().trim(),
+                    ftsNum.toString().trim(),
+                    ftsDef.toString().trim()));
+        }
+
+        for (int start = 0; start < readingRows.size(); start += BATCH_SIZE) {
+            List<ReadingSeedRow> chunk = readingRows.subList(start, Math.min(readingRows.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "INSERT INTO hsk_entry_readings "
+                            + "(entry_id, is_primary, pinyin_tone, pinyin_numbered, pinyin_plain, "
+                            + "pos_tags, definition, full_definition) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            ReadingSeedRow r = chunk.get(i);
+                            ps.setLong(1, r.entryId());
+                            ps.setInt(2, r.isPrimary());
+                            ps.setString(3, r.pinyinTone());
+                            ps.setString(4, r.pinyinNumbered());
+                            ps.setString(5, r.pinyinPlain());
+                            ps.setString(6, r.posTags());
+                            ps.setString(7, r.definition());
+                            ps.setString(8, r.fullDefinition());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+
+        for (int start = 0; start < ftsRows.size(); start += BATCH_SIZE) {
+            List<FtsSeedRow> chunk = ftsRows.subList(start, Math.min(ftsRows.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
                     "INSERT INTO hsk_fts (entry_id, simplified, pinyin_plain, pinyin_numbered, definition) "
                             + "VALUES (?, ?, ?, ?, ?)",
-                    entryId, simplified, ftsPlain.toString().trim(), ftsNum.toString().trim(),
-                    ftsDef.toString().trim());
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            FtsSeedRow f = chunk.get(i);
+                            ps.setLong(1, f.entryId());
+                            ps.setString(2, f.simplified());
+                            ps.setString(3, f.pinyinPlain());
+                            ps.setString(4, f.pinyinNumbered());
+                            ps.setString(5, f.definition());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
         }
-        LOG.info("Seeded {} HSK 3.0 vocabulary entries.", entries.size());
-        return wordToIds;
+
+        LOG.info("Seeded {} HSK 3.0 vocabulary entries (total: {}).",
+                missingEntries.size(), refreshedByKey.size());
+        return new VocabSeedSummary(refreshedByKey.size(), missingEntries.size(), wordToIds, insertedIds);
     }
 
     /**
      * Computes the lowest HSK level at which each individual CJK character appears.
      *
-     * @param wordToEntryIds map of simplified words to HSK entry IDs
-     * @return map from single-character UTF-8 string to minimum HSK level (1–3)
+     * @return map from single-character UTF-8 string to minimum HSK level (1–9)
      */
-    private Map<String, Integer> computeCharMinLevels(Map<String, List<Long>> wordToEntryIds) {
+    private Map<String, Integer> computeCharMinLevels() {
         Map<String, Integer> charLevels = new HashMap<>();
         jdbcTemplate.query(
                 "SELECT simplified, MIN(hsk_level) AS min_lvl FROM hsk_entries GROUP BY simplified",
@@ -186,12 +283,34 @@ public class OfflineDataSeeder implements ApplicationRunner {
     }
 
     /**
-     * Reads {@code data/hanzi-strokes.json.gz} and inserts stroke paths and median point vectors.
+     * Reads {@code data/hanzi-strokes.json.gz} when needed, inserts missing character stroke rows,
+     * and updates {@code first_hsk_level} for characters newly assigned an HSK level.
      *
-     * @param charMinLevel minimum HSK level map for HSK 1–3 characters
+     * @param charMinLevel minimum HSK level map for HSK 1–9 characters
+     * @param vocabInserted whether new HSK vocabulary entries were inserted in this run
+     * @return {@code true} if any characters were inserted or updated
      * @throws IOException if the compressed stroke dataset cannot be read
      */
-    private void seedHanziCharacters(Map<String, Integer> charMinLevel) throws IOException {
+    private boolean seedHanziCharacters(Map<String, Integer> charMinLevel, boolean vocabInserted) throws IOException {
+        Map<String, Integer> existingLevels = new HashMap<>();
+        jdbcTemplate.query("SELECT char_utf8, first_hsk_level FROM hanzi_characters", rs -> {
+            int raw = rs.getInt("first_hsk_level");
+            existingLevels.put(rs.getString("char_utf8"), rs.wasNull() ? null : raw);
+        });
+
+        boolean needsSync = vocabInserted || existingLevels.isEmpty();
+        if (!needsSync) {
+            for (String ch : charMinLevel.keySet()) {
+                if (!existingLevels.containsKey(ch)) {
+                    needsSync = true;
+                    break;
+                }
+            }
+        }
+        if (!needsSync) {
+            return false;
+        }
+
         ClassPathResource resource = new ClassPathResource("data/hanzi-strokes.json.gz");
         List<HanziSeedRecord> records;
         try (InputStream in = new GZIPInputStream(resource.getInputStream())) {
@@ -199,8 +318,25 @@ public class OfflineDataSeeder implements ApplicationRunner {
             });
         }
 
-        for (int start = 0; start < records.size(); start += BATCH_SIZE) {
-            List<HanziSeedRecord> chunk = records.subList(start, Math.min(records.size(), start + BATCH_SIZE));
+        List<HanziSeedRecord> toInsert = new ArrayList<>();
+        List<Object[]> toUpdateLevel = new ArrayList<>();
+        for (HanziSeedRecord item : records) {
+            String ch = item.character();
+            Integer newLevel = charMinLevel.get(ch);
+            if (!existingLevels.containsKey(ch)) {
+                toInsert.add(item);
+                existingLevels.put(ch, newLevel);
+            } else if (newLevel != null) {
+                Integer oldLevel = existingLevels.get(ch);
+                if (oldLevel == null || newLevel < oldLevel) {
+                    toUpdateLevel.add(new Object[]{newLevel, ch});
+                    existingLevels.put(ch, newLevel);
+                }
+            }
+        }
+
+        for (int start = 0; start < toInsert.size(); start += BATCH_SIZE) {
+            List<HanziSeedRecord> chunk = toInsert.subList(start, Math.min(toInsert.size(), start + BATCH_SIZE));
             jdbcTemplate.batchUpdate(
                     "INSERT INTO hanzi_characters "
                             + "(char_utf8, first_hsk_level, stroke_count, pinyin_json, radical, "
@@ -230,16 +366,55 @@ public class OfflineDataSeeder implements ApplicationRunner {
                         }
                     });
         }
-        LOG.info("Seeded {} Hanzi character stroke records.", records.size());
+
+        for (int start = 0; start < toUpdateLevel.size(); start += BATCH_SIZE) {
+            List<Object[]> chunk = toUpdateLevel.subList(
+                    start, Math.min(toUpdateLevel.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "UPDATE hanzi_characters SET first_hsk_level = ? WHERE char_utf8 = ?",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            ps.setInt(1, (Integer) chunk.get(i)[0]);
+                            ps.setString(2, (String) chunk.get(i)[1]);
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+
+        if (!toInsert.isEmpty() || !toUpdateLevel.isEmpty()) {
+            LOG.info("Seeded {} new Hanzi stroke records and updated {} character levels.",
+                    toInsert.size(), toUpdateLevel.size());
+            return true;
+        }
+        return false;
     }
 
     /**
-     * Reads {@code data/example-phrases.json.gz} and inserts example sentences linked to HSK entries.
+     * Reads {@code data/example-phrases.json.gz} when needed and batch-inserts any missing phrases
+     * and {@code entry_phrases} associations.
      *
      * @param wordToEntryIds map from simplified words to HSK entry IDs
+     * @param insertedEntryIds newly inserted HSK entry IDs requiring phrase links on upgrade
+     * @return {@code true} if any phrases or links were inserted
      * @throws IOException if the compressed phrase dataset cannot be read
      */
-    private void seedExamplePhrases(Map<String, List<Long>> wordToEntryIds) throws IOException {
+    private boolean seedExamplePhrases(
+            Map<String, List<Long>> wordToEntryIds,
+            Set<Long> insertedEntryIds) throws IOException {
+        Map<String, Long> existingPhraseIds = new HashMap<>();
+        jdbcTemplate.query("SELECT id, chinese_text FROM example_phrases", rs -> {
+            existingPhraseIds.put(rs.getString("chinese_text"), rs.getLong("id"));
+        });
+
+        if (!existingPhraseIds.isEmpty() && insertedEntryIds.isEmpty()) {
+            return false;
+        }
+
         ClassPathResource resource = new ClassPathResource("data/example-phrases.json.gz");
         List<PhraseSeedRecord> phrases;
         try (InputStream in = new GZIPInputStream(resource.getInputStream())) {
@@ -247,29 +422,64 @@ public class OfflineDataSeeder implements ApplicationRunner {
             });
         }
 
-        List<long[]> entryPhraseLinks = new ArrayList<>();
+        List<PhraseSeedRecord> missingPhrases = new ArrayList<>();
         for (PhraseSeedRecord p : phrases) {
-            KeyHolder keyHolder = new GeneratedKeyHolder();
-            jdbcTemplate.update(con -> {
-                PreparedStatement ps = con.prepareStatement(
+            if (!existingPhraseIds.containsKey(p.chineseText())) {
+                missingPhrases.add(p);
+            }
+        }
+
+        if (!missingPhrases.isEmpty()) {
+            for (int start = 0; start < missingPhrases.size(); start += BATCH_SIZE) {
+                List<PhraseSeedRecord> chunk = missingPhrases.subList(
+                        start, Math.min(missingPhrases.size(), start + BATCH_SIZE));
+                jdbcTemplate.batchUpdate(
                         "INSERT INTO example_phrases "
                                 + "(hsk_level, chinese_text, pinyin_tone, english_translation, tokens_json) "
                                 + "VALUES (?, ?, ?, ?, ?)",
-                        new String[]{"id"});
-                ps.setInt(1, p.hskLevel());
-                ps.setString(2, p.chineseText());
-                ps.setString(3, p.pinyinTone());
-                ps.setString(4, p.englishTranslation());
-                ps.setString(5, writeJsonQuietly(p.tokens()));
-                return ps;
-            }, keyHolder);
+                        new BatchPreparedStatementSetter() {
+                            @Override
+                            public void setValues(PreparedStatement ps, int i) throws SQLException {
+                                PhraseSeedRecord p = chunk.get(i);
+                                ps.setInt(1, p.hskLevel());
+                                ps.setString(2, p.chineseText());
+                                ps.setString(3, p.pinyinTone());
+                                ps.setString(4, p.englishTranslation());
+                                ps.setString(5, writeJsonQuietly(p.tokens()));
+                            }
 
-            Number key = keyHolder.getKey();
-            long phraseId = key == null ? 0L : key.longValue();
+                            @Override
+                            public int getBatchSize() {
+                                return chunk.size();
+                            }
+                        });
+            }
+
+            existingPhraseIds.clear();
+            jdbcTemplate.query("SELECT id, chinese_text FROM example_phrases", rs -> {
+                existingPhraseIds.put(rs.getString("chinese_text"), rs.getLong("id"));
+            });
+        }
+
+        Set<String> newPhraseTexts = new HashSet<>(missingPhrases.size());
+        for (PhraseSeedRecord p : missingPhrases) {
+            newPhraseTexts.add(p.chineseText());
+        }
+
+        List<long[]> entryPhraseLinks = new ArrayList<>();
+        for (PhraseSeedRecord p : phrases) {
+            Long phraseId = existingPhraseIds.get(p.chineseText());
+            if (phraseId == null) {
+                continue;
+            }
+            boolean isNewPhrase = newPhraseTexts.contains(p.chineseText());
             for (String word : p.matchedWords()) {
                 List<Long> entryIds = wordToEntryIds.get(word);
-                if (entryIds != null) {
-                    for (Long entryId : entryIds) {
+                if (entryIds == null) {
+                    continue;
+                }
+                for (Long entryId : entryIds) {
+                    if (isNewPhrase || insertedEntryIds.contains(entryId)) {
                         entryPhraseLinks.add(new long[]{entryId, phraseId});
                     }
                 }
@@ -294,7 +504,28 @@ public class OfflineDataSeeder implements ApplicationRunner {
                         }
                     });
         }
-        LOG.info("Seeded {} example phrases ({} entry links).", phrases.size(), entryPhraseLinks.size());
+
+        if (!missingPhrases.isEmpty() || !entryPhraseLinks.isEmpty()) {
+            LOG.info("Seeded {} new example phrases ({} entry links).",
+                    missingPhrases.size(), entryPhraseLinks.size());
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * Populates {@code cedict_entries} and {@code cedict_fts} if empty.
+     *
+     * @return {@code true} if CC-CEDICT entries were seeded
+     * @throws IOException if the compressed CC-CEDICT dataset cannot be read
+     */
+    private boolean seedCedictIfEmpty() throws IOException {
+        Integer cedictCount = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM cedict_entries", Integer.class);
+        if (cedictCount != null && cedictCount > 0) {
+            return false;
+        }
+        seedCedictEntries();
+        return true;
     }
 
     /**
@@ -382,12 +613,12 @@ public class OfflineDataSeeder implements ApplicationRunner {
     /**
      * Deserialization record for bundled example phrase records.
      *
-     * @param hskLevel estimated HSK level (1–3)
+     * @param hskLevel estimated HSK level (1–9)
      * @param chineseText Simplified Chinese sentence
      * @param pinyinTone space-separated tone-marked pinyin
      * @param englishTranslation English translation
      * @param tokens segmented word/punctuation tokens
-     * @param matchedWords unique HSK 1–3 words appearing in the sentence
+     * @param matchedWords unique HSK 1–9 words appearing in the sentence
      */
     private record PhraseSeedRecord(
             int hskLevel,
@@ -396,5 +627,60 @@ public class OfflineDataSeeder implements ApplicationRunner {
             String englishTranslation,
             List<String> tokens,
             List<String> matchedWords) {
+    }
+
+    /**
+     * Summary returned after incremental HSK vocabulary seeding.
+     *
+     * @param totalCount total {@code hsk_entries} rows present after seeding
+     * @param insertedCount number of entries newly inserted in this run
+     * @param wordToIds map from simplified Chinese text to {@code hsk_entries.id} values
+     * @param insertedEntryIds set of newly inserted {@code hsk_entries.id} values
+     */
+    private record VocabSeedSummary(
+            int totalCount,
+            int insertedCount,
+            Map<String, List<Long>> wordToIds,
+            Set<Long> insertedEntryIds) {
+    }
+
+    /**
+     * Intermediate projection for batch-inserting {@code hsk_entry_readings} rows.
+     *
+     * @param entryId owning HSK entry ID
+     * @param isPrimary {@code 1} for primary reading, {@code 0} otherwise
+     * @param pinyinTone tone-marked pinyin
+     * @param pinyinNumbered tone-numbered pinyin
+     * @param pinyinPlain toneless searchable pinyin
+     * @param posTags parsed part-of-speech tags
+     * @param definition clean gloss
+     * @param fullDefinition full definition string
+     */
+    private record ReadingSeedRow(
+            long entryId,
+            int isPrimary,
+            String pinyinTone,
+            String pinyinNumbered,
+            String pinyinPlain,
+            String posTags,
+            String definition,
+            String fullDefinition) {
+    }
+
+    /**
+     * Intermediate projection for batch-inserting {@code hsk_fts} index rows.
+     *
+     * @param entryId owning HSK entry ID
+     * @param simplified simplified Chinese word
+     * @param pinyinPlain toneless pinyin tokens
+     * @param pinyinNumbered tone-numbered pinyin tokens
+     * @param definition combined definitions
+     */
+    private record FtsSeedRow(
+            long entryId,
+            String simplified,
+            String pinyinPlain,
+            String pinyinNumbered,
+            String definition) {
     }
 }

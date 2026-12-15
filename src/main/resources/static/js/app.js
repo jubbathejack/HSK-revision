@@ -116,11 +116,16 @@ function clearNode(node) {
   }
 }
 
+function formatHskLevel(level) {
+  return Number(level) === 7 ? '7–9' : String(level);
+}
+
 function hskBadge(level) {
   if (!level) {
     return el('span', { className: 'pill cedict' }, ['CC-CEDICT']);
   }
-  return el('span', { className: `pill hsk${Math.min(level, 3)}` }, [`HSK ${level}`]);
+  const clamped = Math.min(Math.max(Number(level), 1), 7);
+  return el('span', { className: `pill hsk${clamped}` }, [`HSK ${formatHskLevel(clamped)}`]);
 }
 
 // =========================================================================
@@ -169,7 +174,7 @@ function switchTab(tabName) {
       stage.appendChild(el('p', { className: 'muted' }, [err.message]));
     });
   } else if (tabName === 'handwriting' && !hwState.loadedOnce) {
-    loadHandwritingCharacters();
+    loadHandwritingCharacters(0);
   } else if (tabName === 'dictionary' && !dictState.loadedOnce) {
     searchDictionary(0);
   } else if (tabName === 'phrases' && !phraseState.loadedOnce) {
@@ -421,6 +426,8 @@ const hwState = {
   mode: 'guided', // 'guided' | 'freehand'
   activeCharData: null,
   canvas: null,
+  offset: 0,
+  limit: 120,
 };
 
 const hwCanvasEl = document.getElementById('hw-canvas');
@@ -462,10 +469,13 @@ hwState.canvas = new HanziCanvas(hwCanvasEl, {
   },
 });
 
-async function loadHandwritingCharacters() {
+async function loadHandwritingCharacters(offset = hwState.offset) {
   hwState.loadedOnce = true;
+  hwState.offset = Math.max(0, offset);
   const level = document.getElementById('hw-level-filter').value;
-  const chars = await apiRequest(`/api/handwriting/characters?level=${level}&limit=160`);
+  const chars = await apiRequest(
+    `/api/handwriting/characters?level=${level}&limit=${hwState.limit}&offset=${hwState.offset}`,
+  );
   const grid = document.getElementById('hw-char-grid');
   clearNode(grid);
 
@@ -478,6 +488,27 @@ async function loadHandwritingCharacters() {
       el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
     ]);
     grid.appendChild(tile);
+  }
+
+  const pag = document.getElementById('hw-char-pagination');
+  if (pag) {
+    clearNode(pag);
+    const pageNum = Math.floor(hwState.offset / hwState.limit) + 1;
+    if (hwState.offset > 0) {
+      pag.appendChild(el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        onClick: () => loadHandwritingCharacters(Math.max(0, hwState.offset - hwState.limit)),
+      }, ['Prev']));
+    }
+    pag.appendChild(el('span', { className: 'pagination-meta' }, [`Page ${pageNum}`]));
+    if (chars.length === hwState.limit) {
+      pag.appendChild(el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        onClick: () => loadHandwritingCharacters(hwState.offset + hwState.limit),
+      }, ['Next']));
+    }
   }
 
   if (!hwState.activeCharData && chars.length > 0) {
@@ -495,7 +526,7 @@ async function selectHandwritingChar(ch) {
     document.getElementById('hw-active-char').textContent = data.character;
     document.getElementById('hw-active-pinyin').textContent = (data.pinyin || []).join(', ');
     document.getElementById('hw-active-meta').textContent =
-      `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · HSK ${data.firstHskLevel || 'Ext'}`;
+      `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · HSK ${data.firstHskLevel ? formatHskLevel(data.firstHskLevel) : 'Ext'}`;
     const hwAudioSlot = document.getElementById('hw-active-audio');
     if (hwAudioSlot) {
       clearNode(hwAudioSlot);
@@ -553,7 +584,7 @@ async function evaluateFullHandwriting() {
   }
 }
 
-document.getElementById('hw-level-filter').addEventListener('change', loadHandwritingCharacters);
+document.getElementById('hw-level-filter').addEventListener('change', () => loadHandwritingCharacters(0));
 document.getElementById('hw-load-char-btn').addEventListener('click', () => {
   const val = document.getElementById('hw-char-input').value.trim();
   if (val) {
@@ -868,7 +899,7 @@ document.getElementById('srs-enroll-btn').addEventListener('click', async () => 
   });
   await loadFlashcardSession();
   openModal('Deck Enrolled', el('p', {}, [
-    `Added ${res.enrolledCount} new ${cardType} cards for HSK Level ${levelVal} (Total in deck: ${res.totalCardsForScope}).`,
+    `Added ${res.enrolledCount} new ${cardType} cards for HSK Level ${formatHskLevel(levelVal)} (Total in deck: ${res.totalCardsForScope}).`,
   ]));
 });
 
@@ -891,7 +922,7 @@ async function searchDictionary(offset = 0) {
   );
 
   const summary = document.getElementById('dict-summary');
-  summary.textContent = `Showing ${data.hskResults.length} of ${data.totalHsk} HSK 1–3 entries`
+  summary.textContent = `Showing ${data.hskResults.length} of ${data.totalHsk} HSK 1–9 entries`
     + (data.cedictResults.length ? ` + ${data.cedictResults.length} CC-CEDICT matches` : '');
 
   const grid = document.getElementById('dict-results');
@@ -1254,7 +1285,7 @@ async function loadProgress() {
     });
     lessonsCard.appendChild(el('div', { className: 'progress-level-block' }, [
       el('div', { className: 'entry-top' }, [
-        el('strong', {}, [`HSK Level ${lvl.hskLevel}`]),
+        el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
         el('span', { className: 'muted' }, [
           `${lvl.completedLessons} completed · ${lvl.inProgressLessons} in progress (of ${lvl.totalLessons} lessons)`,
         ]),
@@ -1276,7 +1307,7 @@ async function loadProgress() {
     ]);
     masteryCard.appendChild(el('div', { style: 'margin-bottom: 12px;' }, [
       el('div', { className: 'entry-top' }, [
-        el('strong', {}, [`HSK Level ${lvl.hskLevel}`]),
+        el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
         el('span', { className: 'muted' }, [
           `${lvl.masteredEntries} mastered · ${lvl.learningEntries} learning · ${lvl.unseenEntries} unseen (of ${lvl.totalEntries})`,
         ]),
@@ -1403,6 +1434,7 @@ const lessonsController = createLessonsController({
   el,
   clearNode,
   hskBadge,
+  formatHskLevel,
   renderPhraseElement,
   openEntryDetailModal,
   showWordLookupModal,

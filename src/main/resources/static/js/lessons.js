@@ -15,6 +15,7 @@ const STEP_LABELS = [
  *   el: Function,
  *   clearNode: Function,
  *   hskBadge: Function,
+ *   formatHskLevel?: Function,
  *   renderPhraseElement: Function,
  *   openEntryDetailModal: Function,
  *   showWordLookupModal: Function,
@@ -32,6 +33,7 @@ export function createLessonsController(deps) {
     el,
     clearNode,
     hskBadge,
+    formatHskLevel: formatLevelDep,
     renderPhraseElement,
     openEntryDetailModal,
     showWordLookupModal,
@@ -43,10 +45,15 @@ export function createLessonsController(deps) {
     disposeSpeechWidgets,
   } = deps;
 
+  const formatHskLevel = formatLevelDep || ((lvl) => (Number(lvl) === 7 ? '7–9' : String(lvl)));
+
   const state = {
     loadedOnce: false,
     levelFilter: '0',
     statusFilter: 'all',
+    searchQuery: '',
+    page: 0,
+    pageSize: 24,
     directoryData: null,
     activeLesson: null,
     activeStep: 0,
@@ -178,14 +185,19 @@ export function createLessonsController(deps) {
     }
 
     const levelSelect = el('select', { 'aria-label': 'Filter lessons by HSK level' }, [
-      el('option', { value: '0' }, ['All Levels (50)']),
+      el('option', { value: '0' }, ['All Levels (386)']),
       el('option', { value: '1' }, ['HSK Level 1 (15)']),
       el('option', { value: '2' }, ['HSK Level 2 (10)']),
       el('option', { value: '3' }, ['HSK Level 3 (25)']),
+      el('option', { value: '4' }, ['HSK Level 4 (40)']),
+      el('option', { value: '5' }, ['HSK Level 5 (64)']),
+      el('option', { value: '6' }, ['HSK Level 6 (72)']),
+      el('option', { value: '7' }, ['HSK Level 7–9 (160)']),
     ]);
     levelSelect.value = state.levelFilter;
     levelSelect.addEventListener('change', async () => {
       state.levelFilter = levelSelect.value;
+      state.page = 0;
       await loadDirectory();
     });
 
@@ -198,6 +210,20 @@ export function createLessonsController(deps) {
     statusSelect.value = state.statusFilter;
     statusSelect.addEventListener('change', () => {
       state.statusFilter = statusSelect.value;
+      state.page = 0;
+      renderDirectory();
+    });
+
+    const searchInput = el('input', {
+      type: 'search',
+      className: 'search-input lesson-search-input',
+      value: state.searchQuery,
+      placeholder: 'Search lessons by title, topic, or unit...',
+      'aria-label': 'Search lessons',
+    });
+    searchInput.addEventListener('input', () => {
+      state.searchQuery = searchInput.value;
+      state.page = 0;
       renderDirectory();
     });
 
@@ -205,7 +231,7 @@ export function createLessonsController(deps) {
     if (data.nextRecommendedLessonId) {
       const recLesson = (data.lessons || []).find((l) => l.id === data.nextRecommendedLessonId);
       const recLabel = recLesson && recLesson.progress?.status === 'in_progress'
-        ? `Continue Lesson ${recLesson.hskLevel}.${recLesson.lessonNumber}`
+        ? `Continue Lesson ${formatHskLevel(recLesson.hskLevel)}.${recLesson.lessonNumber}`
         : 'Start Recommended Lesson';
       toolbarActions.appendChild(el('button', {
         className: 'btn primary',
@@ -222,6 +248,7 @@ export function createLessonsController(deps) {
         el('label', {}, ['Status']),
         statusSelect,
       ]),
+      searchInput,
       toolbarActions,
       el('div', { className: 'pill-row' }, [
         el('span', { className: 'pill status-completed' }, [
@@ -231,9 +258,17 @@ export function createLessonsController(deps) {
     ]);
     stack.appendChild(toolbar);
 
-    const filtered = (data.lessons || []).filter((lesson) => (
-      state.statusFilter === 'all' || lesson.progress?.status === state.statusFilter
-    ));
+    const queryLower = state.searchQuery.trim().toLowerCase();
+    const filtered = (data.lessons || []).filter((lesson) => {
+      if (state.statusFilter !== 'all' && lesson.progress?.status !== state.statusFilter) {
+        return false;
+      }
+      if (!queryLower) {
+        return true;
+      }
+      const haystack = `${lesson.title} ${lesson.summary} unit ${lesson.lessonNumber} hsk ${formatHskLevel(lesson.hskLevel)}`.toLowerCase();
+      return haystack.includes(queryLower);
+    });
 
     if (filtered.length === 0) {
       stack.appendChild(el('div', { className: 'card' }, [
@@ -243,8 +278,15 @@ export function createLessonsController(deps) {
       return;
     }
 
+    const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
+    if (state.page >= totalPages) {
+      state.page = totalPages - 1;
+    }
+    const startIdx = state.page * state.pageSize;
+    const pageItems = filtered.slice(startIdx, startIdx + state.pageSize);
+
     const grid = el('div', { className: 'lesson-grid' });
-    for (const lesson of filtered) {
+    for (const lesson of pageItems) {
       const prog = lesson.progress || { status: 'not_started', currentStep: 0, attemptsCount: 0, bestQuizScore: 0 };
       const dots = el('div', { className: 'lesson-step-dots' });
       for (let i = 0; i < 5; i++) {
@@ -291,6 +333,33 @@ export function createLessonsController(deps) {
     }
 
     stack.appendChild(grid);
+    if (totalPages > 1) {
+      const pagRow = el('div', { className: 'pagination-row lesson-pagination' });
+      if (state.page > 0) {
+        pagRow.appendChild(el('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onClick: () => {
+            state.page = Math.max(0, state.page - 1);
+            renderDirectory();
+          },
+        }, ['Previous']));
+      }
+      pagRow.appendChild(el('span', { className: 'pagination-meta' }, [
+        `Page ${state.page + 1} of ${totalPages} (${filtered.length} lessons)`,
+      ]));
+      if (state.page + 1 < totalPages) {
+        pagRow.appendChild(el('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onClick: () => {
+            state.page = Math.min(totalPages - 1, state.page + 1);
+            renderDirectory();
+          },
+        }, ['Next']));
+      }
+      stack.appendChild(pagRow);
+    }
     root.appendChild(stack);
   }
 
