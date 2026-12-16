@@ -15,6 +15,7 @@ services:
       - "8080"
     volumes:
       - hsk_data:/data
+      - ${HSK_AUDIO_VOLUME:-./data/audio}:/app/audio:ro
     read_only: true
     tmpfs:
       - /tmp:exec,nosuid,nodev,size=128m

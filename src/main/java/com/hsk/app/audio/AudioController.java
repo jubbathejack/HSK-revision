@@ -1,14 +1,17 @@
 package com.hsk.app.audio;
 
 import com.hsk.app.audio.AudioModels.AudioStatusResponse;
+import com.hsk.app.audio.AudioService.AudioSpeed;
 import com.hsk.app.audio.AudioService.ResolvedAudioClip;
 import java.time.Duration;
+import java.util.Optional;
 import org.springframework.core.io.Resource;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -39,7 +42,7 @@ public class AudioController {
     }
 
     /**
-     * Returns whether offline audio playback is enabled and counts of indexed clips.
+     * Returns whether offline audio playback is enabled, counts of indexed clips, and per-level coverage.
      *
      * @return audio status summary
      */
@@ -49,19 +52,23 @@ public class AudioController {
     }
 
     /**
-     * Streams a pre-generated pronunciation clip by its deterministic clip key.
+     * Streams a pre-generated pronunciation clip by its deterministic clip key and optional speed variant.
      * Returning {@link Resource} allows Spring MVC to automatically honor HTTP {@code Range} headers
      * ({@code 206 Partial Content}), required for reliable audio playback on iOS/iPadOS Safari.
      *
      * @param clipKey deterministic clip identifier
-     * @return audio stream response, HTTP 400 if key format is invalid, or HTTP 404 if not found
+     * @param speed optional speed parameter ({@code normal} or {@code slow}; defaults to {@code normal})
+     * @return audio stream response, HTTP 400 if key or speed is invalid, or HTTP 404 if not found
      */
     @GetMapping("/{clipKey}")
-    public ResponseEntity<Resource> getClip(@PathVariable String clipKey) {
-        if (!audioService.isValidClipKey(clipKey)) {
+    public ResponseEntity<Resource> getClip(
+            @PathVariable String clipKey,
+            @RequestParam(name = "speed", required = false) String speed) {
+        Optional<AudioSpeed> parsedSpeed = audioService.parseSpeed(speed);
+        if (!audioService.isValidClipKey(clipKey) || parsedSpeed.isEmpty()) {
             return ResponseEntity.badRequest().build();
         }
-        return audioService.resolveClip(clipKey)
+        return audioService.resolveClip(clipKey, parsedSpeed.get())
                 .map(this::buildClipResponse)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
@@ -76,7 +83,8 @@ public class AudioController {
         ResponseEntity.BodyBuilder builder = ResponseEntity.ok()
                 .contentType(clip.mediaType())
                 .cacheControl(CacheControl.maxAge(CLIP_CACHE_DURATION).cachePublic().immutable())
-                .header("X-Content-Type-Options", "nosniff");
+                .header("X-Content-Type-Options", "nosniff")
+                .header("X-Audio-Speed", clip.speed().headerValue());
         if (clip.sha256() != null && !clip.sha256().isBlank()) {
             builder.eTag("\"" + clip.sha256() + "\"");
         }

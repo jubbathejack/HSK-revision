@@ -7,6 +7,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,7 +73,8 @@ public class AudioSeeder implements ApplicationRunner {
     }
 
     /**
-     * Indexes the offline audio manifest if present and links any unlinked readings and phrases.
+     * Indexes the offline audio manifest if present, incrementally updating changed or new clips,
+     * and links any unlinked readings and phrases.
      *
      * @param args Spring Boot application arguments
      * @throws IOException if an existing manifest file cannot be parsed
@@ -92,17 +95,27 @@ public class AudioSeeder implements ApplicationRunner {
         }
 
         long startMs = System.currentTimeMillis();
-        List<AudioClipRecord> clips = parseManifestClips(manifest);
-        long existingCount = repository.countClips();
-        if (existingCount != clips.size()) {
-            repository.upsertClipsBatch(clips);
-            LOG.info("Indexed {} offline audio clips from manifest (previous count: {}).",
-                    clips.size(), existingCount);
+        Integer manifestSampleRate = parsePositiveInt(manifest.get("sampleRateHz"));
+        List<AudioClipRecord> clips = parseManifestClips(manifest, manifestSampleRate);
+
+        Map<String, String> existingFingerprints = repository.findClipFingerprints();
+        List<AudioClipRecord> toUpsert = new ArrayList<>();
+        for (AudioClipRecord clip : clips) {
+            String currentFp = existingFingerprints.get(clip.clipKey());
+            if (!Objects.equals(currentFp, AudioRepository.fingerprint(clip))) {
+                toUpsert.add(clip);
+            }
+        }
+
+        if (!toUpsert.isEmpty()) {
+            repository.upsertClipsBatch(toUpsert);
+            LOG.info("Indexed {} new/updated offline audio clips from manifest (total manifest clips: {}, sampleRateHz: {}).",
+                    toUpsert.size(), clips.size(), manifestSampleRate);
         }
 
         int linkedReadings = repository.linkReadingsToAudio();
         int linkedPhrases = repository.linkPhrasesToAudio();
-        if (linkedReadings > 0 || linkedPhrases > 0 || existingCount != clips.size()) {
+        if (linkedReadings > 0 || linkedPhrases > 0 || !toUpsert.isEmpty()) {
             LOG.info("Linked {} readings and {} phrases to offline audio clips in {} ms.",
                     linkedReadings, linkedPhrases, System.currentTimeMillis() - startMs);
         }
@@ -134,9 +147,10 @@ public class AudioSeeder implements ApplicationRunner {
      * Parses and validates clip records from the manifest JSON tree, rejecting unsafe relative paths.
      *
      * @param manifest root JSON object of {@code audio-manifest.json}
+     * @param manifestSampleRate top-level sample rate in Hz, if specified
      * @return validated list of {@link AudioClipRecord}
      */
-    private List<AudioClipRecord> parseManifestClips(JsonNode manifest) {
+    private List<AudioClipRecord> parseManifestClips(JsonNode manifest, Integer manifestSampleRate) {
         JsonNode clipsNode = manifest.get("clips");
         if (clipsNode == null || !clipsNode.isArray()) {
             return List.of();
@@ -148,6 +162,15 @@ public class AudioSeeder implements ApplicationRunner {
             if (!SAFE_KEY_PATTERN.matcher(clipKey).matches() || !isSafeRelativePath(filePath)) {
                 continue;
             }
+            String rawSlowPath = nullableText(node.get("slowFilePath"));
+            String slowFilePath = (rawSlowPath != null && isSafeRelativePath(rawSlowPath)) ? rawSlowPath : null;
+            Integer slowDurationMs = slowFilePath != null ? parsePositiveInt(node.get("slowDurationMs")) : null;
+            String slowSha256 = slowFilePath != null ? nullableText(node.get("slowSha256")) : null;
+            Integer clipSampleRate = parsePositiveInt(node.get("sampleRateHz"));
+            if (clipSampleRate == null) {
+                clipSampleRate = manifestSampleRate;
+            }
+
             result.add(new AudioClipRecord(
                     clipKey,
                     node.path("targetType").asString("reading"),
@@ -157,9 +180,41 @@ public class AudioSeeder implements ApplicationRunner {
                     node.path("mimeType").asString("audio/mpeg"),
                     node.path("durationMs").asInt(0),
                     node.path("source").asString("tts"),
-                    node.path("sha256").asString("")));
+                    node.path("sha256").asString(""),
+                    slowFilePath,
+                    slowDurationMs,
+                    slowSha256,
+                    clipSampleRate));
         }
         return result;
+    }
+
+    /**
+     * Extracts a positive integer from a JSON node, returning {@code null} when missing or non-positive.
+     *
+     * @param node JSON field node
+     * @return positive integer or {@code null}
+     */
+    private Integer parsePositiveInt(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        int val = node.asInt(0);
+        return val > 0 ? val : null;
+    }
+
+    /**
+     * Extracts a non-blank text value from a JSON node, returning {@code null} when missing or blank.
+     *
+     * @param node JSON field node
+     * @return trimmed non-empty string or {@code null}
+     */
+    private String nullableText(JsonNode node) {
+        if (node == null || node.isNull() || node.isMissingNode()) {
+            return null;
+        }
+        String text = node.asString("");
+        return text.isBlank() ? null : text;
     }
 
     /**

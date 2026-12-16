@@ -34,12 +34,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 hskapp \
     && useradd -u 10001 -g hskapp -M -s /usr/sbin/nologin hskapp \
-    && mkdir -p /data \
+    && mkdir -p /data /app/audio \
     && chown -R hskapp:hskapp /data /app
 
 COPY --from=builder --chown=hskapp:hskapp /build/native /app/native
 COPY --chown=hskapp:hskapp data/models/asr /app/models/asr
-COPY --chown=hskapp:hskapp data/audio /app/audio
 COPY --from=builder --chown=hskapp:hskapp /build/target/hsk-revision-*.jar /app/app.jar
 
 ENV HSK_DB_PATH=/data/hsk.db \
@@ -50,7 +49,7 @@ ENV HSK_DB_PATH=/data/hsk.db \
     JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=50.0"
 
 EXPOSE 8080
-VOLUME ["/data"]
+VOLUME ["/data", "/app/audio"]
 
 USER 10001:10001
 

@@ -1246,7 +1246,13 @@ document.getElementById('quiz-start-btn').addEventListener('click', startQuiz);
 // =========================================================================
 
 async function loadProgress() {
-  const summary = await apiRequest('/api/progress/summary');
+  const [summary, audioStatus] = await Promise.all([
+    apiRequest('/api/progress/summary'),
+    apiRequest('/api/audio/status').catch(() => null),
+  ]);
+  if (audioStatus) {
+    audioPlayer.updateCapabilities(audioStatus);
+  }
   const root = document.getElementById('progress-dashboard');
   clearNode(root);
 
@@ -1316,6 +1322,10 @@ async function loadProgress() {
     ]));
   }
   root.appendChild(masteryCard);
+
+  if (audioStatus) {
+    root.appendChild(renderAudioCoverageCard(audioStatus));
+  }
 
   if (summary.weakItems?.length) {
     const weakCard = el('div', { className: 'card' }, [
@@ -1402,6 +1412,84 @@ function statBox(label, value) {
     el('div', { className: 'muted' }, [label]),
     el('div', { className: 'stat-value' }, [String(value)]),
   ]);
+}
+
+function renderAudioCoverageCard(audioStatus) {
+  const sampleRateLabel = audioStatus.sampleRateHz
+    ? `${(audioStatus.sampleRateHz / 1000).toFixed(audioStatus.sampleRateHz % 1000 === 0 ? 0 : 1)} kHz`
+    : '—';
+  let statusPillText = 'Inactive';
+  if (audioStatus.enabled) {
+    if (audioStatus.slowClips > 0 && audioStatus.sampleRateHz) {
+      statusPillText = `${sampleRateLabel} · Native 0.75×`;
+    } else if (audioStatus.slowClips > 0) {
+      statusPillText = 'Native 0.75×';
+    } else {
+      statusPillText = 'Enabled';
+    }
+  }
+
+  const card = el('div', { className: 'card' }, [
+    el('div', { className: 'entry-top' }, [
+      el('h2', { className: 'lesson-section-heading' }, ['Offline Audio Coverage']),
+      el('span', { className: 'audio-status-pill' }, [statusPillText]),
+    ]),
+    el('div', { className: 'stats-grid audio-coverage-stats' }, [
+      statBox('Total Clips', (audioStatus.totalClips ?? 0).toLocaleString()),
+      statBox(
+        'Readings / Phrases / Grammar',
+        `${(audioStatus.readingClips ?? 0).toLocaleString()} / ${(audioStatus.phraseClips ?? 0).toLocaleString()} / ${(audioStatus.grammarClips ?? 0).toLocaleString()}`,
+      ),
+      statBox(
+        'Native 0.75× Slow',
+        (audioStatus.slowClips ?? 0) > 0
+          ? `${audioStatus.slowClips.toLocaleString()} / ${(audioStatus.totalClips ?? 0).toLocaleString()}`
+          : 'Browser 0.75× fallback',
+      ),
+      statBox('Sample Rate', sampleRateLabel),
+    ]),
+  ]);
+
+  let hasUncovered = false;
+  for (const lvl of (audioStatus.coverageByLevel || [])) {
+    const totalItems = (lvl.totalReadings ?? 0) + (lvl.totalPhrases ?? 0);
+    const coveredItems = (lvl.coveredReadings ?? 0) + (lvl.coveredPhrases ?? 0);
+    const slowItems = (lvl.slowReadings ?? 0) + (lvl.slowPhrases ?? 0);
+    if (coveredItems < totalItems) {
+      hasUncovered = true;
+    }
+    const pct = totalItems ? Math.round((coveredItems / totalItems) * 100) : 0;
+    const detailParts = [
+      `${pct}%`,
+      `${(lvl.coveredReadings ?? 0).toLocaleString()}/${(lvl.totalReadings ?? 0).toLocaleString()} readings`,
+      `${(lvl.coveredPhrases ?? 0).toLocaleString()}/${(lvl.totalPhrases ?? 0).toLocaleString()} phrases`,
+    ];
+    if (slowItems > 0) {
+      detailParts.push(`${slowItems.toLocaleString()} slow`);
+    }
+    const bar = el('progress', {
+      className: 'curriculum-progress audio-coverage-progress',
+      value: String(coveredItems),
+      max: String(Math.max(1, totalItems)),
+    });
+    card.appendChild(el('div', { className: 'progress-level-block' }, [
+      el('div', { className: 'entry-top' }, [
+        el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
+        el('span', { className: 'muted' }, [detailParts.join(' · ')]),
+      ]),
+      bar,
+    ]));
+  }
+
+  if (hasUncovered) {
+    card.appendChild(el('p', { className: 'muted audio-coverage-hint' }, [
+      'Expand offline audio coverage for remaining levels with ',
+      el('code', {}, ['./data-prep/build_audio.sh --levels 4,5,6,7']),
+      '.',
+    ]));
+  }
+
+  return card;
 }
 
 function updateCalibrationBadgeCount() {

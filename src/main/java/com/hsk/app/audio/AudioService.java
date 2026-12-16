@@ -4,6 +4,7 @@ import com.hsk.app.audio.AudioModels.AudioClipRecord;
 import com.hsk.app.audio.AudioModels.AudioStatusResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.regex.Pattern;
 import org.springframework.core.io.FileSystemResource;
@@ -13,7 +14,7 @@ import org.springframework.stereotype.Service;
 
 /**
  * Service validating audio clip keys, enforcing path-containment inside the offline audio directory,
- * and resolving streamable {@link Resource} handles.
+ * and resolving streamable {@link Resource} handles for normal and slow pronunciation variants.
  */
 @Service
 public class AudioService {
@@ -55,13 +56,45 @@ public class AudioService {
     }
 
     /**
-     * Resolves an audio clip key to an existing regular file under the configured audio root.
+     * Parses an optional {@code speed} query parameter into an {@link AudioSpeed}.
+     *
+     * @param rawSpeed query parameter value ({@code null}, blank, {@code normal}, or {@code slow})
+     * @return parsed {@link AudioSpeed}, or {@link Optional#empty()} if unrecognized
+     */
+    public Optional<AudioSpeed> parseSpeed(String rawSpeed) {
+        if (rawSpeed == null || rawSpeed.isBlank()) {
+            return Optional.of(AudioSpeed.NORMAL);
+        }
+        String normalized = rawSpeed.trim().toLowerCase(Locale.ROOT);
+        if ("normal".equals(normalized)) {
+            return Optional.of(AudioSpeed.NORMAL);
+        }
+        if ("slow".equals(normalized)) {
+            return Optional.of(AudioSpeed.SLOW);
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Resolves a normal-speed audio clip key to an existing regular file under the configured audio root.
      *
      * @param clipKey validated clip key
      * @return optional resolved clip resource and metadata
      */
     public Optional<ResolvedAudioClip> resolveClip(String clipKey) {
-        if (!properties.isEnabled() || !isValidClipKey(clipKey)) {
+        return resolveClip(clipKey, AudioSpeed.NORMAL);
+    }
+
+    /**
+     * Resolves an audio clip key and requested speed variant to an existing regular file under
+     * the configured audio root.
+     *
+     * @param clipKey validated clip key
+     * @param speed requested playback speed variant
+     * @return optional resolved clip resource and metadata
+     */
+    public Optional<ResolvedAudioClip> resolveClip(String clipKey, AudioSpeed speed) {
+        if (!properties.isEnabled() || !isValidClipKey(clipKey) || speed == null) {
             return Optional.empty();
         }
         Optional<AudioClipRecord> maybeRecord = repository.findByClipKey(clipKey);
@@ -69,21 +102,31 @@ public class AudioService {
             return Optional.empty();
         }
         AudioClipRecord record = maybeRecord.get();
+
+        String relativePath = speed == AudioSpeed.SLOW ? record.slowFilePath() : record.filePath();
+        if (relativePath == null || relativePath.isBlank()) {
+            return Optional.empty();
+        }
         Path root = Path.of(properties.getDirectory()).toAbsolutePath().normalize();
-        Path candidate = root.resolve(record.filePath()).normalize();
+        Path candidate = root.resolve(relativePath).normalize();
         if (!candidate.startsWith(root) || !Files.isRegularFile(candidate)) {
             return Optional.empty();
         }
+        String sha256 = speed == AudioSpeed.SLOW ? record.slowSha256() : record.sha256();
+        int durationMs = speed == AudioSpeed.SLOW && record.slowDurationMs() != null
+                ? record.slowDurationMs()
+                : record.durationMs();
         MediaType mediaType = parseMediaType(record.mimeType());
         return Optional.of(new ResolvedAudioClip(
                 new FileSystemResource(candidate),
                 mediaType,
-                record.sha256(),
-                record.durationMs()));
+                sha256,
+                durationMs,
+                speed));
     }
 
     /**
-     * Returns aggregate audio pack status counts.
+     * Returns aggregate audio pack status counts and per-level coverage.
      *
      * @return audio status response
      */
@@ -109,17 +152,58 @@ public class AudioService {
     }
 
     /**
+     * Supported playback speed variants for offline audio clips.
+     */
+    public enum AudioSpeed {
+
+        /**
+         * Standard {@code 1.0x} pronunciation clip.
+         */
+        NORMAL("normal"),
+
+        /**
+         * Dedicated native slow ({@code 0.75x}) pronunciation clip.
+         */
+        SLOW("slow");
+
+        /**
+         * Lowercase HTTP header value representing this speed variant.
+         */
+        private final String headerValue;
+
+        /**
+         * Constructs an {@link AudioSpeed} variant.
+         *
+         * @param headerValue lowercase header representation
+         */
+        AudioSpeed(String headerValue) {
+            this.headerValue = headerValue;
+        }
+
+        /**
+         * Returns the lowercase string value used in the {@code X-Audio-Speed} response header.
+         *
+         * @return {@code "normal"} or {@code "slow"}
+         */
+        public String headerValue() {
+            return headerValue;
+        }
+    }
+
+    /**
      * Streamable audio file resource paired with content metadata for HTTP caching.
      *
      * @param resource readable filesystem resource
      * @param mediaType audio media type
      * @param sha256 SHA-256 hex digest used as ETag
      * @param durationMs duration in milliseconds
+     * @param speed resolved playback speed variant
      */
     public record ResolvedAudioClip(
             Resource resource,
             MediaType mediaType,
             String sha256,
-            int durationMs) {
+            int durationMs,
+            AudioSpeed speed) {
     }
 }

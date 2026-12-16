@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """
 Builds the offline HSK 1-9 MP3 audio pack and audio-manifest.json using sherpa-onnx
-(matcha-icefall-zh-baker + vocos-22khz-univ) and ffmpeg.
+(matcha-icefall-zh-baker + vocos-22khz-univ) and ffmpeg (SoXR 48 kHz resampling + 128 kbps MP3).
+
+Supports generating both normal (1.0x) and dedicated native slow (0.75x) TTS clips
+(`*_slow.mp3`) so slow playback sounds smooth without browser WSOLA time-stretching artifacts.
 
 Clip key formula (must match com.hsk.app.audio.AudioKeyGenerator byte-for-byte):
   - reading:         "rd_" + sha256("reading|" + norm_text + "|" + norm_pinyin_numbered)[:16]
@@ -34,6 +37,10 @@ DEFAULT_DATA_DIR = Path("src/main/resources/data")
 DEFAULT_OUT_DIR = Path("data/audio")
 DEFAULT_OVERRIDES_DIR = Path("data-prep/audio-overrides")
 
+DEFAULT_SAMPLE_RATE = 48000
+DEFAULT_BITRATE = "128k"
+DEFAULT_SLOW_SPEED = 0.75
+
 TONE_CHAR_MAP: dict[str, tuple[str, int]] = {}
 for _base, _accented in [
     ("a", "āáǎà"),
@@ -55,6 +62,11 @@ SPECIAL_SYLLABLE_MAP: dict[str, list[str]] = {
     "kuair4": ["kuai4", "er"],
     "hair2": ["hai2", "er"],
     "tiaor2": ["tiao2", "er"],
+    "ng": ["n"],
+    "ng1": ["n1"],
+    "ng2": ["n2"],
+    "ng3": ["n3"],
+    "ng4": ["n4"],
 }
 
 
@@ -223,7 +235,13 @@ def process_samples(samples: np.ndarray, sample_rate: int) -> tuple[np.ndarray, 
     return pcm16, duration_ms
 
 
-def encode_pcm_to_mp3(pcm16: np.ndarray, sample_rate: int, out_path: Path) -> str:
+def encode_pcm_to_mp3(
+    pcm16: np.ndarray,
+    sample_rate: int,
+    out_path: Path,
+    target_sample_rate: int = DEFAULT_SAMPLE_RATE,
+    bitrate: str = DEFAULT_BITRATE,
+) -> str:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = out_path.with_suffix(".mp3.tmp")
     cmd = [
@@ -239,20 +257,25 @@ def encode_pcm_to_mp3(pcm16: np.ndarray, sample_rate: int, out_path: Path) -> st
         "1",
         "-i",
         "pipe:0",
+        "-af",
+        f"aresample={target_sample_rate}:resampler=soxr:precision=28",
         "-ac",
         "1",
         "-ar",
-        "24000",
+        str(target_sample_rate),
         "-codec:a",
         "libmp3lame",
         "-b:a",
-        "48k",
+        bitrate,
+        "-compression_level",
+        "2",
         "-f",
         "mp3",
         str(tmp_path),
     ]
     subprocess.run(cmd, input=pcm16.tobytes(), check=True)
     tmp_path.replace(out_path)
+    os.chmod(out_path, 0o644)
     return hashlib.sha256(out_path.read_bytes()).hexdigest()
 
 
@@ -335,8 +358,15 @@ def main() -> None:
     parser.add_argument("--levels", type=str, default=None, help="Comma-separated HSK levels (1..7, default all)")
     parser.add_argument("--limit", type=int, default=0, help="Optional limit on number of clips for smoke testing")
     parser.add_argument("--workers", type=int, default=4, help="Parallel ffmpeg encoding workers")
+    parser.add_argument("--sample-rate", type=int, default=DEFAULT_SAMPLE_RATE, help="Output MP3 sample rate in Hz")
+    parser.add_argument("--bitrate", type=str, default=DEFAULT_BITRATE, help="Output MP3 bitrate (e.g. 128k)")
+    parser.add_argument("--slow-speed", type=float, default=DEFAULT_SLOW_SPEED, help="TTS speed factor for slow clips")
+    parser.add_argument("--no-slow", action="store_true", help="Skip generating native slow *_slow.mp3 clips")
     parser.add_argument("--force", action="store_true", help="Regenerate existing MP3 clips")
     args = parser.parse_args()
+
+    if not args.no_slow and not (0.4 <= args.slow_speed < 1.0):
+        raise ValueError(f"--slow-speed must be in [0.4, 1.0), got {args.slow_speed}")
 
     t0 = time.monotonic()
     allowed_levels = parse_levels_arg(args.levels)
@@ -346,15 +376,20 @@ def main() -> None:
     specs = collect_clip_specs(args.data_dir, valid_tokens, allowed_levels)
     if args.limit > 0:
         specs = specs[: args.limit]
+    target_keys = {s.clip_key for s in specs}
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     augmented_lexicon = Path("/tmp/matcha-lexicon-augmented.txt")
 
     existing_manifest: dict[str, dict] = {}
+    existing_sample_rate: int | None = None
+    existing_bitrate: str | None = None
     manifest_path = args.out_dir / "audio-manifest.json"
     if manifest_path.exists():
         try:
             old = json.loads(manifest_path.read_text(encoding="utf-8"))
+            existing_sample_rate = old.get("sampleRateHz")
+            existing_bitrate = old.get("bitrate")
             for item in old.get("clips", []):
                 existing_manifest[item["clipKey"]] = item
         except Exception:
@@ -364,11 +399,19 @@ def main() -> None:
     if allowed_levels is not None:
         # Keep previously indexed clips from other levels when generating incrementally.
         for key, item in existing_manifest.items():
-            if (args.out_dir / item["filePath"]).exists():
-                manifest_by_key[key] = item
+            if key not in target_keys and (args.out_dir / item["filePath"]).exists():
+                retained = dict(item)
+                slow_rel = retained.get("slowFilePath")
+                if slow_rel and not (args.out_dir / slow_rel).exists():
+                    retained.pop("slowFilePath", None)
+                    retained.pop("slowDurationMs", None)
+                    retained.pop("slowSha256", None)
+                manifest_by_key[key] = retained
 
-    encode_futures: list[tuple[ClipSpec, Path, str, int, concurrent.futures.Future]] = []
-    pending_synthesis: list[tuple[ClipSpec, Path, str]] = []
+    encode_futures: list[
+        tuple[ClipSpec, str, int, concurrent.futures.Future, str | None, int | None, concurrent.futures.Future | None]
+    ] = []
+    pending_synthesis: list[tuple[ClipSpec, Path, str, Path, str]] = []
 
     skipped = 0
     overridden = 0
@@ -378,15 +421,19 @@ def main() -> None:
         for spec in specs:
             prefix = spec.clip_key.split("_", 1)[0]
             rel_path = f"clips/{prefix}/{spec.clip_key}.mp3"
+            slow_rel_path = f"clips/{prefix}/{spec.clip_key}_slow.mp3"
             out_path = args.out_dir / rel_path
+            slow_out_path = args.out_dir / slow_rel_path
             override_path = args.overrides_dir / f"{spec.clip_key}.mp3"
+            slow_override_path = args.overrides_dir / f"{spec.clip_key}_slow.mp3"
 
             if override_path.exists():
                 out_path.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(override_path, out_path)
+                os.chmod(out_path, 0o644)
                 sha256 = hashlib.sha256(out_path.read_bytes()).hexdigest()
                 duration_ms = probe_mp3_duration_ms(out_path)
-                manifest_by_key[spec.clip_key] = {
+                entry: dict = {
                     "clipKey": spec.clip_key,
                     "targetType": spec.target_type,
                     "chineseText": spec.chinese_text,
@@ -396,22 +443,43 @@ def main() -> None:
                     "durationMs": duration_ms,
                     "source": "human",
                     "sha256": sha256,
+                    "sampleRateHz": args.sample_rate,
                 }
+                if slow_override_path.exists():
+                    shutil.copyfile(slow_override_path, slow_out_path)
+                    os.chmod(slow_out_path, 0o644)
+                    entry["slowFilePath"] = slow_rel_path
+                    entry["slowDurationMs"] = probe_mp3_duration_ms(slow_out_path)
+                    entry["slowSha256"] = hashlib.sha256(slow_out_path.read_bytes()).hexdigest()
+                manifest_by_key[spec.clip_key] = entry
                 overridden += 1
                 continue
 
-            if not args.force and out_path.exists() and spec.clip_key in existing_manifest:
-                manifest_by_key[spec.clip_key] = existing_manifest[spec.clip_key]
+            existing_item = existing_manifest.get(spec.clip_key)
+            has_matching_slow = args.no_slow or (
+                existing_item is not None
+                and bool(existing_item.get("slowFilePath"))
+                and (args.out_dir / existing_item["slowFilePath"]).exists()
+            )
+            if (
+                not args.force
+                and existing_item is not None
+                and existing_sample_rate == args.sample_rate
+                and existing_bitrate == args.bitrate
+                and out_path.exists()
+                and has_matching_slow
+            ):
+                manifest_by_key[spec.clip_key] = existing_item
                 skipped += 1
                 continue
 
-            pending_synthesis.append((spec, out_path, rel_path))
+            pending_synthesis.append((spec, out_path, rel_path, slow_out_path, slow_rel_path))
 
         # Partition pending synthesis into <= MAX_PUA_BATCH_SIZE chunks so the PUA table never overflows
         reading_pending = [item for item in pending_synthesis if item[0].tts_tokens is not None]
         non_pua_pending = [item for item in pending_synthesis if item[0].tts_tokens is None]
 
-        chunks: list[list[tuple[ClipSpec, Path, str]]] = [
+        chunks: list[list[tuple[ClipSpec, Path, str, Path, str]]] = [
             reading_pending[i : i + MAX_PUA_BATCH_SIZE]
             for i in range(0, len(reading_pending), MAX_PUA_BATCH_SIZE)
         ]
@@ -423,19 +491,46 @@ def main() -> None:
         for chunk_idx, chunk in enumerate(chunks, start=1):
             pua_map = build_augmented_lexicon([item[0] for item in chunk], MODEL_DIR / "lexicon.txt", augmented_lexicon)
             tts = create_tts_engine(augmented_lexicon, tokens_path)
-            for spec, out_path, rel_path in chunk:
+            for spec, out_path, rel_path, slow_out_path, slow_rel_path in chunk:
                 tts_input = pua_map.get(spec.clip_key, spec.chinese_text)
                 audio = tts.generate(tts_input, sid=0, speed=1.0)
                 pcm16, duration_ms = process_samples(audio.samples, audio.sample_rate)
-                fut = pool.submit(encode_pcm_to_mp3, pcm16, audio.sample_rate, out_path)
-                encode_futures.append((spec, out_path, rel_path, duration_ms, fut))
+                fut = pool.submit(
+                    encode_pcm_to_mp3,
+                    pcm16,
+                    audio.sample_rate,
+                    out_path,
+                    args.sample_rate,
+                    args.bitrate,
+                )
+
+                slow_fut: concurrent.futures.Future | None = None
+                slow_duration_ms: int | None = None
+                resolved_slow_rel: str | None = None
+                if not args.no_slow:
+                    slow_audio = tts.generate(tts_input, sid=0, speed=args.slow_speed)
+                    slow_pcm16, slow_duration_ms = process_samples(slow_audio.samples, slow_audio.sample_rate)
+                    slow_fut = pool.submit(
+                        encode_pcm_to_mp3,
+                        slow_pcm16,
+                        slow_audio.sample_rate,
+                        slow_out_path,
+                        args.sample_rate,
+                        args.bitrate,
+                    )
+                    resolved_slow_rel = slow_rel_path
+
+                encode_futures.append((spec, rel_path, duration_ms, fut, resolved_slow_rel, slow_duration_ms, slow_fut))
                 generated += 1
                 if generated % 200 == 0:
-                    print(f"[batch {chunk_idx}/{len(chunks)}] synthesized {generated}/{len(pending_synthesis)} clips in {time.monotonic() - t0:.1f}s")
+                    print(
+                        f"[batch {chunk_idx}/{len(chunks)}] synthesized {generated}/{len(pending_synthesis)} "
+                        f"entries in {time.monotonic() - t0:.1f}s"
+                    )
 
-        for spec, out_path, rel_path, duration_ms, fut in encode_futures:
+        for spec, rel_path, duration_ms, fut, resolved_slow_rel, slow_duration_ms, slow_fut in encode_futures:
             sha256 = fut.result()
-            manifest_by_key[spec.clip_key] = {
+            entry = {
                 "clipKey": spec.clip_key,
                 "targetType": spec.target_type,
                 "chineseText": spec.chinese_text,
@@ -445,24 +540,41 @@ def main() -> None:
                 "durationMs": duration_ms,
                 "source": "tts",
                 "sha256": sha256,
+                "sampleRateHz": args.sample_rate,
             }
+            if slow_fut is not None and resolved_slow_rel is not None and slow_duration_ms is not None:
+                entry["slowFilePath"] = resolved_slow_rel
+                entry["slowDurationMs"] = slow_duration_ms
+                entry["slowSha256"] = slow_fut.result()
+            manifest_by_key[spec.clip_key] = entry
 
     manifest_entries = sorted(manifest_by_key.values(), key=lambda c: c["clipKey"])
     manifest = {
-        "version": 1,
+        "version": 2,
         "engine": "sherpa-onnx/matcha-icefall-zh-baker",
         "format": "audio/mpeg",
-        "sampleRateHz": 24000,
+        "sampleRateHz": args.sample_rate,
+        "bitrate": args.bitrate,
+        "slowSpeed": None if args.no_slow else args.slow_speed,
         "clips": manifest_entries,
     }
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.chmod(manifest_path, 0o644)
 
-    total_bytes = sum((args.out_dir / c["filePath"]).stat().st_size for c in manifest_entries)
+    total_bytes = 0
+    slow_clips = 0
+    for c in manifest_entries:
+        total_bytes += (args.out_dir / c["filePath"]).stat().st_size
+        slow_rel = c.get("slowFilePath")
+        if slow_rel and (args.out_dir / slow_rel).exists():
+            total_bytes += (args.out_dir / slow_rel).stat().st_size
+            slow_clips += 1
+
     elapsed = time.monotonic() - t0
     print(
-        f"Done in {elapsed:.1f}s: {len(manifest_entries)} total clips "
+        f"Done in {elapsed:.1f}s: {len(manifest_entries)} total clips ({slow_clips} with native slow), "
         f"(generated={generated}, reused={skipped}, human={overridden}), "
-        f"total audio size={total_bytes / (1024 * 1024):.2f} MiB"
+        f"{args.sample_rate} Hz @ {args.bitrate}, total audio size={total_bytes / (1024 * 1024):.2f} MiB"
     )
 
 

@@ -1,0 +1,9 @@
+.git
+target
+data/audio
+*.db
+*.db-wal
+*.db-shm
+.idea
+*.iml
+*.log

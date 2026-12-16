@@ -1347,6 +1347,43 @@ select, input[type="text"], input[type="search"] {
   margin-bottom: 12px;
 }
 
+.audio-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.audio-coverage-stats {
+  margin: 12px 0 14px;
+}
+
+.audio-coverage-progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.audio-coverage-progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+.audio-coverage-hint {
+  margin: 10px 0 0;
+  font-size: 13px;
+}
+
+.audio-coverage-hint code {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+
 /* Offline Audio Controls */
 .audio-controls {
   display: inline-flex;

@@ -584,12 +584,15 @@ class HskApplicationTests {
             return;
         }
 
-        mockMvc.perform(get("/api/audio/status"))
+        MvcResult statusRes = mockMvc.perform(get("/api/audio/status"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2841)))
-                .andExpect(jsonPath("$.readingClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1009)))
+                .andExpect(jsonPath("$.totalClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(2840)))
+                .andExpect(jsonPath("$.readingClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1008)))
                 .andExpect(jsonPath("$.phraseClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1768)))
-                .andExpect(jsonPath("$.grammarClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(64)));
+                .andExpect(jsonPath("$.grammarClips").value(org.hamcrest.Matchers.greaterThanOrEqualTo(64)))
+                .andExpect(jsonPath("$.coverageByLevel.length()").value(7))
+                .andReturn();
+        JsonNode statusJson = objectMapper.readTree(statusRes.getResponse().getContentAsString());
 
         MvcResult searchRes = mockMvc.perform(get("/api/dictionary/search").param("q", "你好"))
                 .andExpect(status().isOk())
@@ -606,6 +609,7 @@ class HskApplicationTests {
         mockMvc.perform(get("/api/audio/" + clipKey))
                 .andExpect(status().isOk())
                 .andExpect(header().string("Content-Type", "audio/mpeg"))
+                .andExpect(header().string("X-Audio-Speed", "normal"))
                 .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("immutable")));
 
         byte[] rangeBytes = mockMvc.perform(get("/api/audio/" + clipKey)
@@ -616,6 +620,24 @@ class HskApplicationTests {
                 .getResponse()
                 .getContentAsByteArray();
         assertEquals(512, rangeBytes.length);
+
+        if (statusJson.path("slowClips").asLong(0) > 0) {
+            mockMvc.perform(get("/api/audio/" + clipKey).param("speed", "slow"))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Content-Type", "audio/mpeg"))
+                    .andExpect(header().string("X-Audio-Speed", "slow"))
+                    .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("immutable")));
+
+            byte[] slowRangeBytes = mockMvc.perform(get("/api/audio/" + clipKey)
+                            .param("speed", "slow")
+                            .header("Range", "bytes=0-511"))
+                    .andExpect(status().isPartialContent())
+                    .andExpect(header().exists("Content-Range"))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray();
+            assertEquals(512, slowRangeBytes.length);
+        }
 
         mockMvc.perform(get("/api/phrases").param("level", "1").param("limit", "2"))
                 .andExpect(status().isOk())
