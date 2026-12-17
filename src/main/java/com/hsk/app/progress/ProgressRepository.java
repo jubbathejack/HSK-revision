@@ -1,5 +1,6 @@
 package com.hsk.app.progress;
 
+import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
@@ -71,7 +72,7 @@ public class ProgressRepository {
                         + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL AND c.state != 'new' "
                         + "  AND NOT (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS learning_entries "
                         + "FROM hsk_entries e "
-                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
                         + "GROUP BY e.hsk_level ORDER BY e.hsk_level ASC",
                 (rs, rowNum) -> {
                     long total = rs.getLong("total_entries");
@@ -86,7 +87,8 @@ public class ProgressRepository {
                             learning,
                             mastered,
                             unseen);
-                });
+                },
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -97,8 +99,9 @@ public class ProgressRepository {
      */
     public long countReviewsToday(String utcDatePrefix) {
         Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM review_logs WHERE reviewed_at LIKE ?",
+                "SELECT COUNT(*) FROM review_logs WHERE profile_id = ? AND reviewed_at LIKE ?",
                 Long.class,
+                ProfileContext.currentProfileId(),
                 utcDatePrefix + "%");
         return count == null ? 0L : count;
     }
@@ -109,7 +112,10 @@ public class ProgressRepository {
      * @return total review count
      */
     public long countTotalReviews() {
-        Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM review_logs", Long.class);
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM review_logs WHERE profile_id = ?",
+                Long.class,
+                ProfileContext.currentProfileId());
         return count == null ? 0L : count;
     }
 
@@ -120,8 +126,10 @@ public class ProgressRepository {
      */
     public double computeRetentionRate() {
         Double rate = jdbcTemplate.queryForObject(
-                "SELECT COALESCE(AVG(CASE WHEN rating >= 3 THEN 1.0 ELSE 0.0 END), 0.0) FROM review_logs",
-                Double.class);
+                "SELECT COALESCE(AVG(CASE WHEN rating >= 3 THEN 1.0 ELSE 0.0 END), 0.0) "
+                        + "FROM review_logs WHERE profile_id = ?",
+                Double.class,
+                ProfileContext.currentProfileId());
         return rate == null ? 0.0 : roundThreeDecimals(rate);
     }
 
@@ -133,8 +141,9 @@ public class ProgressRepository {
      */
     public long countDueNow(Instant now) {
         Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM srs_cards WHERE state != 'new' AND due_at <= ?",
+                "SELECT COUNT(*) FROM srs_cards WHERE profile_id = ? AND state != 'new' AND due_at <= ?",
                 Long.class,
+                ProfileContext.currentProfileId(),
                 now.toString());
         return count == null ? 0L : count;
     }
@@ -145,19 +154,29 @@ public class ProgressRepository {
      * @return streak length in days
      */
     public int computeCurrentStreakDays() {
+        long profileId = ProfileContext.currentProfileId();
         Set<LocalDate> activeDates = new HashSet<>();
         jdbcTemplate.query(
-                "SELECT DISTINCT substr(reviewed_at, 1, 10) AS d FROM review_logs "
+                "SELECT DISTINCT substr(reviewed_at, 1, 10) AS d FROM review_logs WHERE profile_id = ? "
                         + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM handwriting_attempts "
-                        + "UNION SELECT DISTINCT substr(answered_at, 1, 10) AS d FROM quiz_answers "
+                        + "WHERE profile_id = ? "
+                        + "UNION SELECT DISTINCT substr(qa.answered_at, 1, 10) AS d FROM quiz_answers qa "
+                        + "INNER JOIN quiz_sessions qs ON qs.id = qa.session_id WHERE qs.profile_id = ? "
                         + "UNION SELECT DISTINCT substr(updated_at, 1, 10) AS d FROM lesson_progress "
-                        + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM speech_attempts",
+                        + "WHERE profile_id = ? "
+                        + "UNION SELECT DISTINCT substr(attempted_at, 1, 10) AS d FROM speech_attempts "
+                        + "WHERE profile_id = ?",
                 rs -> {
                     String day = rs.getString("d");
                     if (day != null && day.length() == 10) {
                         activeDates.add(LocalDate.parse(day));
                     }
-                });
+                },
+                profileId,
+                profileId,
+                profileId,
+                profileId,
+                profileId);
 
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         LocalDate cursor = activeDates.contains(today) ? today : today.minusDays(1);
@@ -180,12 +199,13 @@ public class ProgressRepository {
                         + "COALESCE(AVG(CASE WHEN passed = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS pass_rate, "
                         + "COALESCE(AVG(CASE WHEN order_matched = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS order_rate, "
                         + "COUNT(DISTINCT char_utf8) AS chars_count "
-                        + "FROM handwriting_attempts",
+                        + "FROM handwriting_attempts WHERE profile_id = ?",
                 (rs, rowNum) -> new HandwritingStats(
                         rs.getLong("attempts"),
                         roundThreeDecimals(rs.getDouble("pass_rate")),
                         roundThreeDecimals(rs.getDouble("order_rate")),
-                        rs.getLong("chars_count")));
+                        rs.getLong("chars_count")),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -198,10 +218,11 @@ public class ProgressRepository {
                 "SELECT COUNT(*) AS completed, "
                         + "COALESCE(AVG(CASE WHEN total_questions > 0 "
                         + "  THEN CAST(correct_count AS REAL) / total_questions ELSE 0.0 END), 0.0) AS avg_score "
-                        + "FROM quiz_sessions WHERE completed_at IS NOT NULL",
+                        + "FROM quiz_sessions WHERE profile_id = ? AND completed_at IS NOT NULL",
                 (rs, rowNum) -> new QuizStats(
                         rs.getLong("completed"),
-                        roundThreeDecimals(rs.getDouble("avg_score"))));
+                        roundThreeDecimals(rs.getDouble("avg_score"))),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -215,12 +236,13 @@ public class ProgressRepository {
                         + "COALESCE(AVG(CASE WHEN passed = 1 THEN 1.0 ELSE 0.0 END), 0.0) AS pass_rate, "
                         + "COALESCE(AVG(overall_score), 0.0) AS avg_overall, "
                         + "COALESCE(AVG(tone_score), 0.0) AS avg_tone "
-                        + "FROM speech_attempts",
+                        + "FROM speech_attempts WHERE profile_id = ?",
                 (rs, rowNum) -> new SpeechStats(
                         rs.getLong("attempts"),
                         roundThreeDecimals(rs.getDouble("pass_rate")),
                         roundThreeDecimals(rs.getDouble("avg_overall")),
-                        roundThreeDecimals(rs.getDouble("avg_tone"))));
+                        roundThreeDecimals(rs.getDouble("avg_tone"))),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -231,19 +253,24 @@ public class ProgressRepository {
      * @return list of weak items
      */
     public List<WeakItemDto> findWeakItems(int limit) {
+        long profileId = ProfileContext.currentProfileId();
         return jdbcTemplate.query(
                 "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition, "
                         + "COALESCE(SUM(c.lapses), 0) AS lapse_sum, "
-                        + "(SELECT COUNT(*) FROM quiz_answers qa WHERE qa.entry_id = e.id AND qa.is_correct = 0) AS quiz_misses, "
-                        + "(SELECT COUNT(*) FROM handwriting_attempts ha WHERE ha.passed = 0 "
+                        + "(SELECT COUNT(*) FROM quiz_answers qa "
+                        + "  INNER JOIN quiz_sessions qs ON qs.id = qa.session_id "
+                        + "  WHERE qs.profile_id = ? AND qa.entry_id = e.id AND qa.is_correct = 0) AS quiz_misses, "
+                        + "(SELECT COUNT(*) FROM handwriting_attempts ha WHERE ha.profile_id = ? AND ha.passed = 0 "
                         + "  AND instr(e.simplified, ha.char_utf8) > 0) AS hw_fails, "
-                        + "(SELECT COUNT(*) FROM speech_attempts sa WHERE sa.entry_id = e.id AND sa.passed = 0) AS speech_fails "
+                        + "(SELECT COUNT(*) FROM speech_attempts sa WHERE sa.profile_id = ? "
+                        + "  AND sa.entry_id = e.id AND sa.passed = 0) AS speech_fails "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
-                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
                         + "GROUP BY e.id "
                         + "HAVING lapse_sum > 0 OR quiz_misses > 0 OR hw_fails > 0 OR speech_fails > 0 "
-                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails + speech_fails * 2) DESC, e.hsk_level ASC LIMIT ?",
+                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails + speech_fails * 2) DESC, "
+                        + "e.hsk_level ASC LIMIT ?",
                 (rs, rowNum) -> new WeakItemDto(
                         rs.getLong("id"),
                         rs.getString("simplified"),
@@ -254,6 +281,10 @@ public class ProgressRepository {
                         rs.getLong("quiz_misses"),
                         rs.getLong("hw_fails"),
                         rs.getLong("speech_fails")),
+                profileId,
+                profileId,
+                profileId,
+                profileId,
                 limit);
     }
 
@@ -266,7 +297,8 @@ public class ProgressRepository {
         return jdbcTemplate.query(
                 "SELECT e.simplified, e.hsk_level, c.card_type, c.state, c.ease_factor, "
                         + "c.interval_days, c.repetitions, c.lapses, c.due_at, c.last_reviewed_at "
-                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id",
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ?",
                 (rs, rowNum) -> new BackupSrsCard(
                         rs.getString("simplified"),
                         rs.getInt("hsk_level"),
@@ -277,7 +309,8 @@ public class ProgressRepository {
                         rs.getInt("repetitions"),
                         rs.getInt("lapses"),
                         rs.getString("due_at"),
-                        rs.getString("last_reviewed_at")));
+                        rs.getString("last_reviewed_at")),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -288,7 +321,8 @@ public class ProgressRepository {
     public List<BackupHandwritingAttempt> exportHandwritingAttempts() {
         return jdbcTemplate.query(
                 "SELECT char_utf8, mode, stroke_count_expected, stroke_count_actual, "
-                        + "order_matched, score, passed, attempted_at FROM handwriting_attempts",
+                        + "order_matched, score, passed, attempted_at FROM handwriting_attempts "
+                        + "WHERE profile_id = ?",
                 (rs, rowNum) -> new BackupHandwritingAttempt(
                         rs.getString("char_utf8"),
                         rs.getString("mode"),
@@ -297,7 +331,8 @@ public class ProgressRepository {
                         rs.getInt("order_matched") == 1,
                         rs.getDouble("score"),
                         rs.getInt("passed") == 1,
-                        rs.getString("attempted_at")));
+                        rs.getString("attempted_at")),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -318,13 +353,14 @@ public class ProgressRepository {
         long entryId = ids.get(0);
         return jdbcTemplate.update(
                 "INSERT INTO srs_cards "
-                        + "(entry_id, card_type, state, ease_factor, interval_days, repetitions, "
-                        + "lapses, due_at, last_reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                        + "ON CONFLICT(entry_id, card_type) DO UPDATE SET "
+                        + "(profile_id, entry_id, card_type, state, ease_factor, interval_days, repetitions, "
+                        + "lapses, due_at, last_reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, entry_id, card_type) DO UPDATE SET "
                         + "state = excluded.state, ease_factor = excluded.ease_factor, "
                         + "interval_days = excluded.interval_days, repetitions = excluded.repetitions, "
                         + "lapses = excluded.lapses, due_at = excluded.due_at, "
                         + "last_reviewed_at = excluded.last_reviewed_at",
+                ProfileContext.currentProfileId(),
                 entryId,
                 card.cardType(),
                 card.state(),
@@ -345,9 +381,10 @@ public class ProgressRepository {
     public int insertBackupHandwritingAttempt(BackupHandwritingAttempt attempt) {
         return jdbcTemplate.update(
                 "INSERT INTO handwriting_attempts "
-                        + "(char_utf8, mode, stroke_count_expected, stroke_count_actual, "
+                        + "(profile_id, char_utf8, mode, stroke_count_expected, stroke_count_actual, "
                         + "order_matched, score, passed, attempted_at) "
-                        + "SELECT char_utf8, ?, ?, ?, ?, ?, ?, ? FROM hanzi_characters WHERE char_utf8 = ?",
+                        + "SELECT ?, char_utf8, ?, ?, ?, ?, ?, ?, ? FROM hanzi_characters WHERE char_utf8 = ?",
+                ProfileContext.currentProfileId(),
                 attempt.mode(),
                 attempt.strokeCountExpected(),
                 attempt.strokeCountActual(),
@@ -370,13 +407,14 @@ public class ProgressRepository {
                         + "COUNT(CASE WHEN p.status = 'completed' THEN 1 END) AS completed_lessons, "
                         + "COUNT(CASE WHEN p.status = 'in_progress' THEN 1 END) AS in_progress_lessons "
                         + "FROM lessons l "
-                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id "
+                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.profile_id = ? "
                         + "GROUP BY l.hsk_level ORDER BY l.hsk_level ASC",
                 (rs, rowNum) -> new LessonLevelProgressDto(
                         rs.getInt("hsk_level"),
                         rs.getLong("total_lessons"),
                         rs.getLong("completed_lessons"),
-                        rs.getLong("in_progress_lessons")));
+                        rs.getLong("in_progress_lessons")),
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -391,6 +429,7 @@ public class ProgressRepository {
                         + "p.started_at, p.completed_at, p.updated_at "
                         + "FROM lesson_progress p "
                         + "INNER JOIN lessons l ON l.id = p.lesson_id "
+                        + "WHERE p.profile_id = ? "
                         + "ORDER BY l.hsk_level ASC, l.lesson_number ASC",
                 (rs, rowNum) -> {
                     List<String> chars = objectMapper.readValue(
@@ -408,7 +447,8 @@ public class ProgressRepository {
                             rs.getString("started_at"),
                             rs.getString("completed_at"),
                             rs.getString("updated_at"));
-                });
+                },
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -431,11 +471,11 @@ public class ProgressRepository {
         double clampedScore = Math.clamp(item.bestQuizScore(), 0.0, 1.0);
         return jdbcTemplate.update(
                 "INSERT INTO lesson_progress "
-                        + "(lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
+                        + "(profile_id, lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
                         + "handwriting_passed_json, best_quiz_score, attempts_count, "
                         + "started_at, completed_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
-                        + "ON CONFLICT(lesson_id) DO UPDATE SET "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, lesson_id) DO UPDATE SET "
                         + "status = excluded.status, "
                         + "current_step = excluded.current_step, "
                         + "vocab_reviewed = excluded.vocab_reviewed, "
@@ -446,6 +486,7 @@ public class ProgressRepository {
                         + "started_at = COALESCE(excluded.started_at, lesson_progress.started_at), "
                         + "completed_at = excluded.completed_at, "
                         + "updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
                 lessonId,
                 item.status(),
                 item.currentStep(),
@@ -473,6 +514,7 @@ public class ProgressRepository {
                         + "FROM speech_attempts sa "
                         + "LEFT JOIN hsk_entries e ON e.id = sa.entry_id "
                         + "LEFT JOIN example_phrases p ON p.id = sa.phrase_id "
+                        + "WHERE sa.profile_id = ? "
                         + "ORDER BY sa.id ASC",
                 (rs, rowNum) -> {
                     int rawLevel = rs.getInt("hsk_level");
@@ -492,7 +534,8 @@ public class ProgressRepository {
                             rs.getInt("passed") == 1,
                             rs.getString("syllable_details_json"),
                             rs.getString("attempted_at"));
-                });
+                },
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -503,10 +546,12 @@ public class ProgressRepository {
      * @return number of inserted rows ({@code 0} if already present)
      */
     public int insertBackupSpeechAttempt(BackupSpeechAttempt attempt) {
+        long profileId = ProfileContext.currentProfileId();
         Long existing = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM speech_attempts "
-                        + "WHERE target_type = ? AND expected_text = ? AND attempted_at = ?",
+                        + "WHERE profile_id = ? AND target_type = ? AND expected_text = ? AND attempted_at = ?",
                 Long.class,
+                profileId,
                 attempt.targetType(),
                 attempt.expectedText(),
                 attempt.attemptedAt());
@@ -536,10 +581,11 @@ public class ProgressRepository {
         }
         return jdbcTemplate.update(
                 "INSERT INTO speech_attempts "
-                        + "(target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
+                        + "(profile_id, target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
                         + "recognized_text, recognized_pinyin, overall_score, segmental_score, tone_score, "
                         + "passed, syllable_details_json, attempted_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                profileId,
                 attempt.targetType(),
                 entryId,
                 phraseId,
@@ -562,13 +608,17 @@ public class ProgressRepository {
      * @return list of portable tone reference backup records
      */
     public List<BackupToneReference> exportToneReferences() {
+        long profileId = ProfileContext.currentProfileId();
         Map<Long, List<BackupToneReferenceSyllable>> syllablesByRef = new LinkedHashMap<>();
         jdbcTemplate.query(
-                "SELECT reference_id, syllable_index, character, base_syllable, canonical_tone, "
-                        + "spoken_tone, is_final, prev_tone, next_tone, voiced, contour_json, "
-                        + "start_mean, end_mean, mean_chao, min_chao, max_chao, slope, dip, "
-                        + "min_pos_fraction, baseline_detected_tone, baseline_tone_score "
-                        + "FROM speech_tone_reference_syllables ORDER BY reference_id ASC, syllable_index ASC",
+                "SELECT s.reference_id, s.syllable_index, s.character, s.base_syllable, s.canonical_tone, "
+                        + "s.spoken_tone, s.is_final, s.prev_tone, s.next_tone, s.voiced, s.contour_json, "
+                        + "s.start_mean, s.end_mean, s.mean_chao, s.min_chao, s.max_chao, s.slope, s.dip, "
+                        + "s.min_pos_fraction, s.baseline_detected_tone, s.baseline_tone_score "
+                        + "FROM speech_tone_reference_syllables s "
+                        + "INNER JOIN speech_tone_references r ON r.id = s.reference_id "
+                        + "WHERE r.profile_id = ? "
+                        + "ORDER BY s.reference_id ASC, s.syllable_index ASC",
                 rs -> {
                     long refId = rs.getLong("reference_id");
                     int rawDet = rs.getInt("baseline_detected_tone");
@@ -595,7 +645,8 @@ public class ProgressRepository {
                                     rs.getDouble("min_pos_fraction"),
                                     detected,
                                     rs.getDouble("baseline_tone_score")));
-                });
+                },
+                profileId);
 
         return jdbcTemplate.query(
                 "SELECT r.id, r.speaker_label, p.chinese_text AS phrase_text, r.expected_text, "
@@ -604,6 +655,7 @@ public class ProgressRepository {
                         + "r.utterance_span_semitones, r.baseline_tone_score, r.enabled, r.created_at "
                         + "FROM speech_tone_references r "
                         + "LEFT JOIN example_phrases p ON p.id = r.phrase_id "
+                        + "WHERE r.profile_id = ? "
                         + "ORDER BY r.id ASC",
                 (rs, rowNum) -> {
                     long id = rs.getLong("id");
@@ -622,7 +674,8 @@ public class ProgressRepository {
                             rs.getInt("enabled") != 0,
                             rs.getString("created_at"),
                             List.copyOf(syllablesByRef.getOrDefault(id, List.of())));
-                });
+                },
+                profileId);
     }
 
     /**
@@ -633,10 +686,12 @@ public class ProgressRepository {
      * @return number of inserted reference rows ({@code 0} if already present)
      */
     public int insertBackupToneReference(BackupToneReference ref) {
+        long profileId = ProfileContext.currentProfileId();
         Long existing = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM speech_tone_references "
-                        + "WHERE normalized_text = ? AND speaker_label = ? AND created_at = ?",
+                        + "WHERE profile_id = ? AND normalized_text = ? AND speaker_label = ? AND created_at = ?",
                 Long.class,
+                profileId,
                 ref.normalizedText(),
                 ref.speakerLabel(),
                 ref.createdAt());
@@ -659,28 +714,30 @@ public class ProgressRepository {
         int inserted = jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                     "INSERT INTO speech_tone_references "
-                            + "(speaker_label, phrase_id, expected_text, normalized_text, expected_pinyin, "
-                            + "spoken_expected_pinyin, recognized_text, syllable_count, duration_seconds, "
-                            + "utterance_span_semitones, baseline_tone_score, enabled, audio_wav, created_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
+                            + "(profile_id, speaker_label, phrase_id, expected_text, normalized_text, "
+                            + "expected_pinyin, spoken_expected_pinyin, recognized_text, syllable_count, "
+                            + "duration_seconds, utterance_span_semitones, baseline_tone_score, enabled, "
+                            + "audio_wav, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)",
                     new String[]{"id"});
-            ps.setString(1, ref.speakerLabel());
+            ps.setLong(1, profileId);
+            ps.setString(2, ref.speakerLabel());
             if (finalPhraseId == null) {
-                ps.setNull(2, Types.INTEGER);
+                ps.setNull(3, Types.INTEGER);
             } else {
-                ps.setLong(2, finalPhraseId);
+                ps.setLong(3, finalPhraseId);
             }
-            ps.setString(3, ref.expectedText());
-            ps.setString(4, ref.normalizedText());
-            ps.setString(5, ref.expectedPinyin());
-            ps.setString(6, ref.spokenExpectedPinyin());
-            ps.setString(7, ref.recognizedText());
-            ps.setInt(8, ref.syllableCount());
-            ps.setDouble(9, ref.durationSeconds());
-            ps.setDouble(10, ref.utteranceSpanSemitones());
-            ps.setDouble(11, Math.clamp(ref.baselineToneScore(), 0.0, 1.0));
-            ps.setInt(12, ref.enabled() ? 1 : 0);
-            ps.setString(13, ref.createdAt());
+            ps.setString(4, ref.expectedText());
+            ps.setString(5, ref.normalizedText());
+            ps.setString(6, ref.expectedPinyin());
+            ps.setString(7, ref.spokenExpectedPinyin());
+            ps.setString(8, ref.recognizedText());
+            ps.setInt(9, ref.syllableCount());
+            ps.setDouble(10, ref.durationSeconds());
+            ps.setDouble(11, ref.utteranceSpanSemitones());
+            ps.setDouble(12, Math.clamp(ref.baselineToneScore(), 0.0, 1.0));
+            ps.setInt(13, ref.enabled() ? 1 : 0);
+            ps.setString(14, ref.createdAt());
             return ps;
         }, keyHolder);
 

@@ -10,6 +10,7 @@ import com.hsk.app.lesson.LessonModels.GrammarNoteDto;
 import com.hsk.app.lesson.LessonModels.LessonCharacterDto;
 import com.hsk.app.lesson.LessonModels.LessonProgressDto;
 import com.hsk.app.lesson.LessonModels.LessonSummaryDto;
+import com.hsk.app.profile.ProfileContext;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
@@ -90,9 +91,10 @@ public class LessonRepository {
                         + "COALESCE(p.attempts_count, 0) AS attempts_count, "
                         + "p.completed_at "
                         + "FROM lessons l "
-                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id "
+                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.profile_id = ? "
                         + "WHERE 1=1");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         if (level > 0) {
             sql.append(" AND l.hsk_level = ?");
             params.add(level);
@@ -267,8 +269,9 @@ public class LessonRepository {
         List<LessonProgressDto> rows = jdbcTemplate.query(
                 "SELECT status, current_step, vocab_reviewed, grammar_reviewed, "
                         + "handwriting_passed_json, best_quiz_score, attempts_count, completed_at "
-                        + "FROM lesson_progress WHERE lesson_id = ?",
+                        + "FROM lesson_progress WHERE profile_id = ? AND lesson_id = ?",
                 (rs, rowNum) -> mapProgressColumns(rs),
+                ProfileContext.currentProfileId(),
                 lessonId);
         if (rows.isEmpty()) {
             return new LessonProgressDto("not_started", 0, false, false, List.of(), 0.0, 0, null);
@@ -299,10 +302,10 @@ public class LessonRepository {
         String nowStr = now.toString();
         jdbcTemplate.update(
                 "INSERT INTO lesson_progress "
-                        + "(lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
+                        + "(profile_id, lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
                         + "handwriting_passed_json, started_at, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-                        + "ON CONFLICT(lesson_id) DO UPDATE SET "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, lesson_id) DO UPDATE SET "
                         + "status = excluded.status, "
                         + "current_step = excluded.current_step, "
                         + "vocab_reviewed = excluded.vocab_reviewed, "
@@ -310,6 +313,7 @@ public class LessonRepository {
                         + "handwriting_passed_json = excluded.handwriting_passed_json, "
                         + "started_at = COALESCE(lesson_progress.started_at, excluded.started_at), "
                         + "updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
                 lessonId,
                 status,
                 currentStep,
@@ -334,10 +338,10 @@ public class LessonRepository {
         String completedAt = passed ? nowStr : null;
         jdbcTemplate.update(
                 "INSERT INTO lesson_progress "
-                        + "(lesson_id, status, current_step, best_quiz_score, attempts_count, "
+                        + "(profile_id, lesson_id, status, current_step, best_quiz_score, attempts_count, "
                         + "started_at, completed_at, updated_at) "
-                        + "VALUES (?, ?, 4, ?, 1, ?, ?, ?) "
-                        + "ON CONFLICT(lesson_id) DO UPDATE SET "
+                        + "VALUES (?, ?, ?, 4, ?, 1, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, lesson_id) DO UPDATE SET "
                         + "status = CASE WHEN lesson_progress.status = 'completed' OR excluded.status = 'completed' "
                         + "  THEN 'completed' ELSE 'in_progress' END, "
                         + "current_step = 4, "
@@ -346,6 +350,7 @@ public class LessonRepository {
                         + "started_at = COALESCE(lesson_progress.started_at, excluded.started_at), "
                         + "completed_at = COALESCE(lesson_progress.completed_at, excluded.completed_at), "
                         + "updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
                 lessonId,
                 initialStatus,
                 score,

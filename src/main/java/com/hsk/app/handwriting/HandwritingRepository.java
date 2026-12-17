@@ -7,6 +7,7 @@ import com.hsk.app.handwriting.HandwritingModels.ConfusableItemDto;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingTargetSummary;
 import com.hsk.app.handwriting.HandwritingModels.PointDto;
 import com.hsk.app.handwriting.HandwritingModels.RadicalSummary;
+import com.hsk.app.profile.ProfileContext;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -89,9 +90,10 @@ public class HandwritingRepository {
                 "SELECT h.char_utf8, h.first_hsk_level, h.stroke_count, h.pinyin_json, h.radical, "
                         + "COUNT(a.id) AS attempt_count, COALESCE(SUM(a.passed), 0) AS pass_count "
                         + "FROM hanzi_characters h "
-                        + "LEFT JOIN handwriting_attempts a ON a.char_utf8 = h.char_utf8 "
+                        + "LEFT JOIN handwriting_attempts a ON a.char_utf8 = h.char_utf8 AND a.profile_id = ? "
                         + "WHERE h.first_hsk_level IS NOT NULL");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         if (level > 0) {
             sql.append(" AND h.first_hsk_level = ?");
             params.add(level);
@@ -523,8 +525,9 @@ public class HandwritingRepository {
             boolean passed) {
         jdbcTemplate.update(
                 "INSERT INTO handwriting_attempts "
-                        + "(char_utf8, mode, stroke_count_expected, stroke_count_actual, "
-                        + "order_matched, score, passed, attempted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "(profile_id, char_utf8, mode, stroke_count_expected, stroke_count_actual, "
+                        + "order_matched, score, passed, attempted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                ProfileContext.currentProfileId(),
                 character,
                 mode,
                 expectedStrokes,

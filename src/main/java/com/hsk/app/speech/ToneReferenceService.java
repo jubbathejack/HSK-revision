@@ -1,6 +1,7 @@
 package com.hsk.app.speech;
 
 import com.hsk.app.dataprep.PinyinNormalizer;
+import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.speech.PronunciationEvaluator.AnalyzedReference;
 import com.hsk.app.speech.SpeechModels.RecognitionResult;
 import com.hsk.app.speech.ToneReferenceModels.RecommendedCalibrationPhraseDto;
@@ -13,6 +14,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,9 +62,9 @@ public class ToneReferenceService {
     private final ToneReferenceRepository repository;
 
     /**
-     * Lazily loaded immutable snapshot of all active native tone references.
+     * Lazily loaded immutable snapshots of active native tone references keyed by learner profile ID.
      */
-    private volatile ToneReferenceProfile cachedProfile;
+    private final ConcurrentMap<Long, ToneReferenceProfile> cachedProfiles = new ConcurrentHashMap<>();
 
     /**
      * Constructs the tone reference service.
@@ -86,29 +89,31 @@ public class ToneReferenceService {
     }
 
     /**
-     * Returns the cached active {@link ToneReferenceProfile}, loading it from SQLite on demand.
+     * Returns the cached active {@link ToneReferenceProfile} for the current learner profile,
+     * loading it from SQLite on demand.
      *
      * @return immutable active tone reference profile
      */
     public ToneReferenceProfile getActiveProfile() {
-        ToneReferenceProfile current = cachedProfile;
-        if (current == null) {
-            synchronized (this) {
-                current = cachedProfile;
-                if (current == null) {
-                    current = repository.loadActiveProfile();
-                    cachedProfile = current;
-                }
-            }
-        }
-        return current;
+        long profileId = ProfileContext.currentProfileId();
+        return cachedProfiles.computeIfAbsent(profileId, ignored -> repository.loadActiveProfile());
     }
 
     /**
-     * Clears the cached {@link ToneReferenceProfile} so subsequent evaluations reload from SQLite.
+     * Clears the cached {@link ToneReferenceProfile} for the active learner profile so subsequent
+     * evaluations reload from SQLite.
      */
     public void invalidateCache() {
-        cachedProfile = null;
+        cachedProfiles.remove(ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Evicts the cached {@link ToneReferenceProfile} for a specific learner profile ID.
+     *
+     * @param profileId learner profile primary key
+     */
+    public void invalidateProfile(long profileId) {
+        cachedProfiles.remove(profileId);
     }
 
     /**

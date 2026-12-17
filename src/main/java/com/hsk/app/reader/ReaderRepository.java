@@ -1,5 +1,6 @@
 package com.hsk.app.reader;
 
+import com.hsk.app.profile.ProfileContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -160,21 +161,26 @@ public class ReaderRepository {
         }
         Map<Long, String> results = new HashMap<>();
         List<Long> list = new ArrayList<>(entryIds);
+        long profileId = ProfileContext.currentProfileId();
         for (int start = 0; start < list.size(); start += BATCH_SIZE) {
             List<Long> chunk = list.subList(start, Math.min(list.size(), start + BATCH_SIZE));
             String placeholders = String.join(",", Collections.nCopies(chunk.size(), "?"));
+            List<Object> params = new ArrayList<>(chunk.size() + 1);
+            params.add(profileId);
+            params.addAll(chunk);
             jdbcTemplate.query(
                     "SELECT entry_id, "
                             + "MAX(CASE WHEN state != 'new' AND (interval_days >= 14 OR repetitions >= 3) THEN 2 "
                             + "WHEN state != 'new' THEN 1 ELSE 0 END) AS status_rank "
-                            + "FROM srs_cards WHERE entry_id IN (" + placeholders + ") GROUP BY entry_id",
+                            + "FROM srs_cards WHERE profile_id = ? AND entry_id IN (" + placeholders
+                            + ") GROUP BY entry_id",
                     rs -> {
                         long entryId = rs.getLong("entry_id");
                         int rank = rs.getInt("status_rank");
                         String status = rank >= 2 ? "mastered" : (rank == 1 ? "learning" : "unseen");
                         results.put(entryId, status);
                     },
-                    chunk.toArray());
+                    params.toArray());
         }
         return results;
     }

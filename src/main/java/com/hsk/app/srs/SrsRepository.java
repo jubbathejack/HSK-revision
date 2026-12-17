@@ -3,6 +3,7 @@ package com.hsk.app.srs;
 import com.hsk.app.dictionary.DictionaryModels.PhraseDto;
 import com.hsk.app.dictionary.DictionaryModels.ReadingDto;
 import com.hsk.app.dictionary.DictionaryRepository;
+import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.srs.SrsModels.FlashcardItem;
 import com.hsk.app.srs.SrsScheduler.CardSchedule;
 import java.sql.ResultSet;
@@ -55,8 +56,9 @@ public class SrsRepository {
      */
     public int enrollEntry(long entryId, String cardType, Instant now) {
         return jdbcTemplate.update(
-                "INSERT OR IGNORE INTO srs_cards (entry_id, card_type, state, due_at) "
-                        + "SELECT id, ?, 'new', ? FROM hsk_entries WHERE id = ?",
+                "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
+                        + "SELECT ?, id, ?, 'new', ? FROM hsk_entries WHERE id = ?",
+                ProfileContext.currentProfileId(),
                 cardType,
                 now.toString(),
                 entryId);
@@ -72,8 +74,9 @@ public class SrsRepository {
      */
     public int enrollLevel(int level, String cardType, Instant now) {
         return jdbcTemplate.update(
-                "INSERT OR IGNORE INTO srs_cards (entry_id, card_type, state, due_at) "
-                        + "SELECT id, ?, 'new', ? FROM hsk_entries WHERE hsk_level = ?",
+                "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
+                        + "SELECT ?, id, ?, 'new', ? FROM hsk_entries WHERE hsk_level = ?",
+                ProfileContext.currentProfileId(),
                 cardType,
                 now.toString(),
                 level);
@@ -88,8 +91,10 @@ public class SrsRepository {
      */
     public long countEnrolled(int level, String cardType) {
         StringBuilder sql = new StringBuilder(
-                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id WHERE 1=1");
+                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ?");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         appendFilters(sql, params, level, cardType);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
@@ -106,8 +111,9 @@ public class SrsRepository {
     public long countDueNow(int level, String cardType, Instant now) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "WHERE c.state != 'new' AND c.due_at <= ?");
+                        + "WHERE c.profile_id = ? AND c.state != 'new' AND c.due_at <= ?");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         params.add(now.toString());
         appendFilters(sql, params, level, cardType);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
@@ -124,8 +130,9 @@ public class SrsRepository {
     public long countNewCards(int level, String cardType) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "WHERE c.state = 'new'");
+                        + "WHERE c.profile_id = ? AND c.state = 'new'");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         appendFilters(sql, params, level, cardType);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
@@ -164,7 +171,7 @@ public class SrsRepository {
     public Optional<CardSchedule> findCardSchedule(long cardId) {
         List<CardSchedule> rows = jdbcTemplate.query(
                 "SELECT state, ease_factor, interval_days, repetitions, lapses, due_at "
-                        + "FROM srs_cards WHERE id = ?",
+                        + "FROM srs_cards WHERE id = ? AND profile_id = ?",
                 (rs, rowNum) -> new CardSchedule(
                         rs.getString("state"),
                         rs.getDouble("ease_factor"),
@@ -172,7 +179,8 @@ public class SrsRepository {
                         rs.getInt("repetitions"),
                         rs.getInt("lapses"),
                         Instant.parse(rs.getString("due_at"))),
-                cardId);
+                cardId,
+                ProfileContext.currentProfileId());
         return rows.stream().findFirst();
     }
 
@@ -191,9 +199,11 @@ public class SrsRepository {
             int rating,
             long responseTimeMs,
             Instant now) {
+        long profileId = ProfileContext.currentProfileId();
         jdbcTemplate.update(
                 "UPDATE srs_cards SET state = ?, ease_factor = ?, interval_days = ?, "
-                        + "repetitions = ?, lapses = ?, due_at = ?, last_reviewed_at = ? WHERE id = ?",
+                        + "repetitions = ?, lapses = ?, due_at = ?, last_reviewed_at = ? "
+                        + "WHERE id = ? AND profile_id = ?",
                 updated.state(),
                 updated.easeFactor(),
                 updated.intervalDays(),
@@ -201,10 +211,13 @@ public class SrsRepository {
                 updated.lapses(),
                 updated.dueAt().toString(),
                 now.toString(),
-                cardId);
+                cardId,
+                profileId);
 
         jdbcTemplate.update(
-                "INSERT INTO review_logs (card_id, rating, response_time_ms, reviewed_at) VALUES (?, ?, ?, ?)",
+                "INSERT INTO review_logs (profile_id, card_id, rating, response_time_ms, reviewed_at) "
+                        + "VALUES (?, ?, ?, ?, ?)",
+                profileId,
                 cardId,
                 rating,
                 responseTimeMs,
@@ -233,8 +246,10 @@ public class SrsRepository {
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, e.simplified, e.hsk_level "
-                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id WHERE ");
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND ");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         if (selectNew) {
             sql.append("c.state = 'new'");
         } else {

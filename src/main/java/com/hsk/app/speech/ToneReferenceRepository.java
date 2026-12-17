@@ -1,5 +1,6 @@
 package com.hsk.app.speech;
 
+import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.speech.PronunciationEvaluator.AnalyzedReference;
 import com.hsk.app.speech.PronunciationEvaluator.ExtractedReferenceSyllable;
 import com.hsk.app.speech.SpeechModels.PitchPointDto;
@@ -75,36 +76,39 @@ public class ToneReferenceRepository {
             AnalyzedReference analyzed,
             byte[] audioWav,
             Instant createdAt) {
+        long profileId = ProfileContext.currentProfileId();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                     "INSERT INTO speech_tone_references "
-                            + "(speaker_label, phrase_id, expected_text, normalized_text, expected_pinyin, "
-                            + "spoken_expected_pinyin, recognized_text, syllable_count, duration_seconds, "
-                            + "utterance_span_semitones, baseline_tone_score, enabled, audio_wav, created_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
+                            + "(profile_id, speaker_label, phrase_id, expected_text, normalized_text, "
+                            + "expected_pinyin, spoken_expected_pinyin, recognized_text, syllable_count, "
+                            + "duration_seconds, utterance_span_semitones, baseline_tone_score, enabled, "
+                            + "audio_wav, created_at) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)",
                     new String[]{"id"});
-            ps.setString(1, speakerLabel);
+            ps.setLong(1, profileId);
+            ps.setString(2, speakerLabel);
             if (phraseId == null) {
-                ps.setNull(2, Types.INTEGER);
+                ps.setNull(3, Types.INTEGER);
             } else {
-                ps.setLong(2, phraseId);
+                ps.setLong(3, phraseId);
             }
-            ps.setString(3, analyzed.expectedText());
-            ps.setString(4, analyzed.normalizedText());
-            ps.setString(5, analyzed.expectedPinyinTone());
-            ps.setString(6, analyzed.spokenExpectedPinyin());
-            ps.setString(7, analyzed.recognizedText());
-            ps.setInt(8, analyzed.syllables().size());
-            ps.setDouble(9, 0.0);
-            ps.setDouble(10, analyzed.utteranceSpanSemitones());
-            ps.setDouble(11, analyzed.baselineToneScore());
+            ps.setString(4, analyzed.expectedText());
+            ps.setString(5, analyzed.normalizedText());
+            ps.setString(6, analyzed.expectedPinyinTone());
+            ps.setString(7, analyzed.spokenExpectedPinyin());
+            ps.setString(8, analyzed.recognizedText());
+            ps.setInt(9, analyzed.syllables().size());
+            ps.setDouble(10, 0.0);
+            ps.setDouble(11, analyzed.utteranceSpanSemitones());
+            ps.setDouble(12, analyzed.baselineToneScore());
             if (audioWav == null) {
-                ps.setNull(12, Types.BLOB);
+                ps.setNull(13, Types.BLOB);
             } else {
-                ps.setBytes(12, audioWav);
+                ps.setBytes(13, audioWav);
             }
-            ps.setString(13, createdAt.toString());
+            ps.setString(14, createdAt.toString());
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -121,9 +125,10 @@ public class ToneReferenceRepository {
      */
     public void updateDurationSeconds(long referenceId, double durationSeconds) {
         jdbcTemplate.update(
-                "UPDATE speech_tone_references SET duration_seconds = ? WHERE id = ?",
+                "UPDATE speech_tone_references SET duration_seconds = ? WHERE id = ? AND profile_id = ?",
                 Math.round(durationSeconds * 1000.0) / 1000.0,
-                referenceId);
+                referenceId,
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -182,16 +187,18 @@ public class ToneReferenceRepository {
      * @return list of reference DTOs with per-syllable contours
      */
     public List<ToneReferenceDto> findAllReferences() {
+        long profileId = ProfileContext.currentProfileId();
         List<ReferenceHeaderRow> headers = jdbcTemplate.query(
                 "SELECT id, speaker_label, phrase_id, expected_text, expected_pinyin, "
                         + "spoken_expected_pinyin, recognized_text, syllable_count, duration_seconds, "
                         + "baseline_tone_score, enabled, (audio_wav IS NOT NULL) AS has_audio, created_at "
-                        + "FROM speech_tone_references ORDER BY created_at DESC, id DESC",
-                (rs, rowNum) -> mapHeaderRow(rs));
+                        + "FROM speech_tone_references WHERE profile_id = ? ORDER BY created_at DESC, id DESC",
+                (rs, rowNum) -> mapHeaderRow(rs),
+                profileId);
         if (headers.isEmpty()) {
             return List.of();
         }
-        Map<Long, List<ToneReferenceSyllableDto>> syllablesByRef = loadAllSyllableDtos();
+        Map<Long, List<ToneReferenceSyllableDto>> syllablesByRef = loadAllSyllableDtos(profileId);
         return headers.stream()
                 .map(h -> toDto(h, syllablesByRef.getOrDefault(h.id(), List.of())))
                 .toList();
@@ -208,9 +215,10 @@ public class ToneReferenceRepository {
                 "SELECT id, speaker_label, phrase_id, expected_text, expected_pinyin, "
                         + "spoken_expected_pinyin, recognized_text, syllable_count, duration_seconds, "
                         + "baseline_tone_score, enabled, (audio_wav IS NOT NULL) AS has_audio, created_at "
-                        + "FROM speech_tone_references WHERE id = ?",
+                        + "FROM speech_tone_references WHERE id = ? AND profile_id = ?",
                 (rs, rowNum) -> mapHeaderRow(rs),
-                id);
+                id,
+                ProfileContext.currentProfileId());
         if (headers.isEmpty()) {
             return Optional.empty();
         }
@@ -226,9 +234,10 @@ public class ToneReferenceRepository {
      */
     public Optional<byte[]> findAudioWavById(long id) {
         List<byte[]> rows = jdbcTemplate.query(
-                "SELECT audio_wav FROM speech_tone_references WHERE id = ?",
+                "SELECT audio_wav FROM speech_tone_references WHERE id = ? AND profile_id = ?",
                 (rs, rowNum) -> rs.getBytes("audio_wav"),
-                id);
+                id,
+                ProfileContext.currentProfileId());
         if (rows.isEmpty()) {
             return Optional.empty();
         }
@@ -245,9 +254,10 @@ public class ToneReferenceRepository {
      */
     public int updateEnabled(long id, boolean enabled) {
         return jdbcTemplate.update(
-                "UPDATE speech_tone_references SET enabled = ? WHERE id = ?",
+                "UPDATE speech_tone_references SET enabled = ? WHERE id = ? AND profile_id = ?",
                 enabled ? 1 : 0,
-                id);
+                id,
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -257,7 +267,10 @@ public class ToneReferenceRepository {
      * @return number of rows deleted ({@code 0} if not found)
      */
     public int deleteById(long id) {
-        return jdbcTemplate.update("DELETE FROM speech_tone_references WHERE id = ?", id);
+        return jdbcTemplate.update(
+                "DELETE FROM speech_tone_references WHERE id = ? AND profile_id = ?",
+                id,
+                ProfileContext.currentProfileId());
     }
 
     /**
@@ -267,8 +280,9 @@ public class ToneReferenceRepository {
      */
     public int countEnabledReferences() {
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM speech_tone_references WHERE enabled = 1",
-                Integer.class);
+                "SELECT COUNT(*) FROM speech_tone_references WHERE profile_id = ? AND enabled = 1",
+                Integer.class,
+                ProfileContext.currentProfileId());
         return count == null ? 0 : count;
     }
 
@@ -293,9 +307,10 @@ public class ToneReferenceRepository {
      * @return active {@link ToneReferenceProfile}
      */
     public ToneReferenceProfile loadActiveProfile() {
+        long profileId = ProfileContext.currentProfileId();
         List<ActiveRefHeader> headers = jdbcTemplate.query(
                 "SELECT id, speaker_label, phrase_id, normalized_text, syllable_count "
-                        + "FROM speech_tone_references WHERE enabled = 1 ORDER BY id ASC",
+                        + "FROM speech_tone_references WHERE profile_id = ? AND enabled = 1 ORDER BY id ASC",
                 (rs, rowNum) -> {
                     long rawPhraseId = rs.getLong("phrase_id");
                     Long phraseId = rs.wasNull() ? null : rawPhraseId;
@@ -305,7 +320,8 @@ public class ToneReferenceRepository {
                             phraseId,
                             rs.getString("normalized_text"),
                             rs.getInt("syllable_count"));
-                });
+                },
+                profileId);
         if (headers.isEmpty()) {
             return ToneReferenceProfile.EMPTY;
         }
@@ -326,7 +342,7 @@ public class ToneReferenceRepository {
                         + "s.min_pos_fraction "
                         + "FROM speech_tone_reference_syllables s "
                         + "INNER JOIN speech_tone_references r ON r.id = s.reference_id "
-                        + "WHERE r.enabled = 1 AND s.voiced = 1 "
+                        + "WHERE r.profile_id = ? AND r.enabled = 1 AND s.voiced = 1 "
                         + "ORDER BY r.id ASC, s.syllable_index ASC",
                 rs -> {
                     long refId = rs.getLong("reference_id");
@@ -361,7 +377,8 @@ public class ToneReferenceRepository {
                     }
                     ToneCategory cat = ToneCategory.from(spokenTone, isFinal);
                     globalByCategory.computeIfAbsent(cat, k -> new ArrayList<>()).add(contour);
-                });
+                },
+                profileId);
 
         Map<Long, List<PhraseReference>> byPhraseId = new LinkedHashMap<>();
         Map<String, List<PhraseReference>> byNormalizedText = new LinkedHashMap<>();
@@ -508,21 +525,26 @@ public class ToneReferenceRepository {
     }
 
     /**
-     * Loads all syllable contour DTOs grouped by {@code reference_id}.
+     * Loads all syllable contour DTOs for a learner profile grouped by {@code reference_id}.
      *
+     * @param profileId learner profile primary key
      * @return map of {@code reference_id} to ordered syllable DTOs
      */
-    private Map<Long, List<ToneReferenceSyllableDto>> loadAllSyllableDtos() {
+    private Map<Long, List<ToneReferenceSyllableDto>> loadAllSyllableDtos(long profileId) {
         Map<Long, List<ToneReferenceSyllableDto>> grouped = new LinkedHashMap<>();
         jdbcTemplate.query(
-                "SELECT reference_id, syllable_index, character, base_syllable, canonical_tone, "
-                        + "spoken_tone, is_final, voiced, contour_json, baseline_detected_tone, "
-                        + "baseline_tone_score "
-                        + "FROM speech_tone_reference_syllables ORDER BY reference_id ASC, syllable_index ASC",
+                "SELECT s.reference_id, s.syllable_index, s.character, s.base_syllable, s.canonical_tone, "
+                        + "s.spoken_tone, s.is_final, s.voiced, s.contour_json, s.baseline_detected_tone, "
+                        + "s.baseline_tone_score "
+                        + "FROM speech_tone_reference_syllables s "
+                        + "INNER JOIN speech_tone_references r ON r.id = s.reference_id "
+                        + "WHERE r.profile_id = ? "
+                        + "ORDER BY s.reference_id ASC, s.syllable_index ASC",
                 rs -> {
                     long refId = rs.getLong("reference_id");
                     grouped.computeIfAbsent(refId, k -> new ArrayList<>()).add(mapSyllableDto(rs));
-                });
+                },
+                profileId);
         return grouped;
     }
 

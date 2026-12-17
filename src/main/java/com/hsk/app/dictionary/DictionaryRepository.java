@@ -5,6 +5,7 @@ import com.hsk.app.dictionary.DictionaryModels.CharacterSummary;
 import com.hsk.app.dictionary.DictionaryModels.HskEntrySummary;
 import com.hsk.app.dictionary.DictionaryModels.PhraseDto;
 import com.hsk.app.dictionary.DictionaryModels.ReadingDto;
+import com.hsk.app.profile.ProfileContext;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -488,12 +489,16 @@ public class DictionaryRepository {
                 ids.toArray());
 
         Map<Long, Boolean> srsEnrolled = new LinkedHashMap<>();
+        List<Object> srsParams = new ArrayList<>(ids.size() + 1);
+        srsParams.add(ProfileContext.currentProfileId());
+        srsParams.addAll(ids);
         jdbcTemplate.query(
-                "SELECT DISTINCT entry_id FROM srs_cards WHERE entry_id IN (" + placeholders + ")",
+                "SELECT DISTINCT entry_id FROM srs_cards WHERE profile_id = ? AND entry_id IN ("
+                        + placeholders + ")",
                 rs -> {
                     srsEnrolled.put(rs.getLong("entry_id"), Boolean.TRUE);
                 },
-                ids.toArray());
+                srsParams.toArray());
 
         List<HskEntrySummary> summaries = new ArrayList<>(rows.size());
         for (HskRow row : rows) {

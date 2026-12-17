@@ -1,5 +1,6 @@
 package com.hsk.app.practice;
 
+import com.hsk.app.profile.ProfileContext;
 import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -61,9 +62,10 @@ public class PracticeRepository {
                         + "r.definition, r.audio_clip_key "
                         + "FROM hsk_entries e "
                         + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
-                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
                         + "WHERE 1=1");
         List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
         if (level > 0) {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
@@ -380,20 +382,23 @@ public class PracticeRepository {
      * @return generated session ID
      */
     public long createSession(int levelFilter, String quizMode, int totalQuestions, Long lessonId) {
+        long profileId = ProfileContext.currentProfileId();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO quiz_sessions (hsk_level_filter, quiz_mode, total_questions, started_at, lesson_id) "
-                            + "VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO quiz_sessions "
+                            + "(profile_id, hsk_level_filter, quiz_mode, total_questions, started_at, lesson_id) "
+                            + "VALUES (?, ?, ?, ?, ?, ?)",
                     new String[]{"id"});
-            ps.setInt(1, levelFilter);
-            ps.setString(2, quizMode);
-            ps.setInt(3, totalQuestions);
-            ps.setString(4, Instant.now().toString());
+            ps.setLong(1, profileId);
+            ps.setInt(2, levelFilter);
+            ps.setString(3, quizMode);
+            ps.setInt(4, totalQuestions);
+            ps.setString(5, Instant.now().toString());
             if (lessonId == null) {
-                ps.setNull(5, java.sql.Types.INTEGER);
+                ps.setNull(6, java.sql.Types.INTEGER);
             } else {
-                ps.setLong(5, lessonId);
+                ps.setLong(6, lessonId);
             }
             return ps;
         }, keyHolder);
@@ -410,10 +415,11 @@ public class PracticeRepository {
      */
     public boolean sessionBelongsToLesson(long sessionId, long lessonId) {
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ? AND lesson_id = ?",
+                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ? AND lesson_id = ? AND profile_id = ?",
                 Integer.class,
                 sessionId,
-                lessonId);
+                lessonId,
+                ProfileContext.currentProfileId());
         return count != null && count > 0;
     }
 
@@ -425,9 +431,10 @@ public class PracticeRepository {
      */
     public boolean sessionExists(long sessionId) {
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ?",
+                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ? AND profile_id = ?",
                 Integer.class,
-                sessionId);
+                sessionId,
+                ProfileContext.currentProfileId());
         return count != null && count > 0;
     }
 
@@ -473,11 +480,13 @@ public class PracticeRepository {
      */
     public void completeSession(long sessionId, int totalQuestions, int correctCount) {
         jdbcTemplate.update(
-                "UPDATE quiz_sessions SET total_questions = ?, correct_count = ?, completed_at = ? WHERE id = ?",
+                "UPDATE quiz_sessions SET total_questions = ?, correct_count = ?, completed_at = ? "
+                        + "WHERE id = ? AND profile_id = ?",
                 totalQuestions,
                 correctCount,
                 Instant.now().toString(),
-                sessionId);
+                sessionId,
+                ProfileContext.currentProfileId());
     }
 
     /**

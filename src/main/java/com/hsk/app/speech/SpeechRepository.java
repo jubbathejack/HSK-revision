@@ -1,5 +1,6 @@
 package com.hsk.app.speech;
 
+import com.hsk.app.profile.ProfileContext;
 import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.List;
@@ -110,8 +111,10 @@ public class SpeechRepository {
      */
     public List<String> findAllSyllableDetailsJson(int limit) {
         return jdbcTemplate.queryForList(
-                "SELECT syllable_details_json FROM speech_attempts ORDER BY id DESC LIMIT ?",
+                "SELECT syllable_details_json FROM speech_attempts WHERE profile_id = ? "
+                        + "ORDER BY id DESC LIMIT ?",
                 String.class,
+                ProfileContext.currentProfileId(),
                 Math.max(1, limit));
     }
 
@@ -148,36 +151,38 @@ public class SpeechRepository {
             boolean passed,
             String syllableDetailsJson,
             Instant attemptedAt) {
+        long profileId = ProfileContext.currentProfileId();
         KeyHolder keyHolder = new GeneratedKeyHolder();
         jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
                     "INSERT INTO speech_attempts "
-                            + "(target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
+                            + "(profile_id, target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
                             + "recognized_text, recognized_pinyin, overall_score, segmental_score, "
                             + "tone_score, passed, syllable_details_json, attempted_at) "
-                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     new String[]{"id"});
-            ps.setString(1, targetType);
+            ps.setLong(1, profileId);
+            ps.setString(2, targetType);
             if (entryId == null) {
-                ps.setNull(2, java.sql.Types.INTEGER);
-            } else {
-                ps.setLong(2, entryId);
-            }
-            if (phraseId == null) {
                 ps.setNull(3, java.sql.Types.INTEGER);
             } else {
-                ps.setLong(3, phraseId);
+                ps.setLong(3, entryId);
             }
-            ps.setString(4, expectedText);
-            ps.setString(5, expectedPinyin);
-            ps.setString(6, recognizedText);
-            ps.setString(7, recognizedPinyin);
-            ps.setDouble(8, overallScore);
-            ps.setDouble(9, segmentalScore);
-            ps.setDouble(10, toneScore);
-            ps.setInt(11, passed ? 1 : 0);
-            ps.setString(12, syllableDetailsJson);
-            ps.setString(13, attemptedAt.toString());
+            if (phraseId == null) {
+                ps.setNull(4, java.sql.Types.INTEGER);
+            } else {
+                ps.setLong(4, phraseId);
+            }
+            ps.setString(5, expectedText);
+            ps.setString(6, expectedPinyin);
+            ps.setString(7, recognizedText);
+            ps.setString(8, recognizedPinyin);
+            ps.setDouble(9, overallScore);
+            ps.setDouble(10, segmentalScore);
+            ps.setDouble(11, toneScore);
+            ps.setInt(12, passed ? 1 : 0);
+            ps.setString(13, syllableDetailsJson);
+            ps.setString(14, attemptedAt.toString());
             return ps;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -198,7 +203,7 @@ public class SpeechRepository {
                 SELECT id, entry_id, expected_text, recognized_text,
                        overall_score, segmental_score, tone_score, passed
                 FROM speech_attempts
-                WHERE id = ?
+                WHERE id = ? AND profile_id = ?
                 """, (rs, rowNum) -> {
             long rawEntryId = rs.getLong("entry_id");
             Long entryId = rs.wasNull() ? null : rawEntryId;
@@ -212,7 +217,7 @@ public class SpeechRepository {
                     rs.getDouble("tone_score"),
                     rs.getInt("passed") != 0
             );
-        }, attemptId);
+        }, attemptId, ProfileContext.currentProfileId());
         return rows.stream().findFirst();
     }
 
