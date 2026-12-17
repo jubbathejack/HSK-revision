@@ -140,17 +140,20 @@ public class ProgressRepository {
     }
 
     /**
-     * Counts cards currently due for review.
+     * Counts active (non-suspended, non-buried) cards currently due for review.
      *
      * @param now current UTC timestamp
      * @return due card count
      */
     public long countDueNow(Instant now) {
+        String todayUtc = LocalDate.ofInstant(now, ZoneOffset.UTC).toString();
         Long count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM srs_cards WHERE profile_id = ? AND state != 'new' AND due_at <= ?",
+                "SELECT COUNT(*) FROM srs_cards WHERE profile_id = ? AND state != 'new' AND due_at <= ? "
+                        + "AND COALESCE(suspended, 0) = 0 AND (buried_until IS NULL OR buried_until <= ?)",
                 Long.class,
                 ProfileContext.currentProfileId(),
-                now.toString());
+                now.toString(),
+                todayUtc);
         return count == null ? 0L : count;
     }
 

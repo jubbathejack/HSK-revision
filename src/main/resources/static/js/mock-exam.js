@@ -880,6 +880,18 @@ export function createMockExamController(options = {}) {
       selectedLevel = Math.max(1, Math.min(7, Number(mountOptions.initialLevel)));
     }
     if (activeSession) {
+      if (!submitting) {
+        const limitSeconds = Number(activeSession.timeLimitSeconds || 900);
+        const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
+        remainingSeconds = Math.max(0, limitSeconds - elapsedSeconds);
+        if (remainingSeconds <= 0) {
+          renderActiveExam();
+          notify('Time is up! Submitting your mock exam…', 'info');
+          submitExam(true);
+          return;
+        }
+        startCountdown();
+      }
       renderActiveExam();
     } else if (lastResult) {
       renderResults(lastResult);

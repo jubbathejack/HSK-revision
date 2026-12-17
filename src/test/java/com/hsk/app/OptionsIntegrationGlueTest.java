@@ -17,6 +17,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,6 +30,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -47,6 +49,9 @@ class OptionsIntegrationGlueTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @BeforeAll
     static void cleanDb() throws Exception {
@@ -581,5 +586,100 @@ class OptionsIntegrationGlueTest {
         mockMvc.perform(get("/sw.js").header("If-None-Match", "\"stale-sw-etag\""))
                 .andExpect(status().isOk())
                 .andExpect(header().string("ETag", etag));
+    }
+
+    @Test
+    void progressSummaryDueNowCountExcludesSuspendedAndBuriedCards() throws Exception {
+        long profileId = createProfile("DueNowExclusions");
+        String pid = String.valueOf(profileId);
+        List<JsonNode> entries = fetchHskEntries(3, 3);
+        List<Long> entryIds = entries.stream().map(e -> e.get("id").asLong()).toList();
+
+        mockMvc.perform(post("/api/flashcards/enroll-batch")
+                        .with(csrf())
+                        .header("X-Profile-Id", pid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "entryIds", entryIds,
+                                "cardType", "recognition"))))
+                .andExpect(status().isOk());
+
+        MvcResult sessionRes = mockMvc.perform(get("/api/flashcards/session")
+                        .header("X-Profile-Id", pid)
+                        .param("level", "3")
+                        .param("cardType", "recognition")
+                        .param("dueLimit", "10")
+                        .param("newLimit", "10"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode cards = objectMapper.readTree(sessionRes.getResponse().getContentAsString()).get("cards");
+        assertEquals(3, cards.size());
+        List<Long> cardIds = new ArrayList<>();
+        for (JsonNode card : cards) {
+            long cardId = card.get("cardId").asLong();
+            cardIds.add(cardId);
+            mockMvc.perform(post("/api/flashcards/review")
+                            .with(csrf())
+                            .header("X-Profile-Id", pid)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "cardId", cardId,
+                                    "rating", 3,
+                                    "responseTimeMs", 800))))
+                    .andExpect(status().isOk());
+        }
+
+        // Backdate due_at on all 3 reviewed cards so all 3 are due right now
+        String pastDue = Instant.now().minusSeconds(3600).toString();
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET due_at = ? WHERE profile_id = ?",
+                pastDue,
+                profileId);
+
+        mockMvc.perform(get("/api/progress/summary").header("X-Profile-Id", pid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueNowCount").value(3));
+
+        // Suspend card 0 -> dueNowCount drops to 2
+        mockMvc.perform(post("/api/flashcards/cards/" + cardIds.get(0) + "/suspend")
+                        .with(csrf())
+                        .header("X-Profile-Id", pid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"suspended\":true}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.suspended").value(true));
+
+        mockMvc.perform(get("/api/progress/summary").header("X-Profile-Id", pid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueNowCount").value(2));
+
+        // Bury card 1 until tomorrow UTC -> dueNowCount drops to 1
+        mockMvc.perform(post("/api/flashcards/cards/" + cardIds.get(1) + "/bury")
+                        .with(csrf())
+                        .header("X-Profile-Id", pid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.buriedUntil").isNotEmpty());
+
+        mockMvc.perform(get("/api/progress/summary").header("X-Profile-Id", pid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueNowCount").value(1));
+
+        // Unbury card 1 and unsuspend card 0 -> dueNowCount returns to 3
+        mockMvc.perform(post("/api/flashcards/cards/" + cardIds.get(1) + "/unbury")
+                        .with(csrf())
+                        .header("X-Profile-Id", pid))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(post("/api/flashcards/cards/" + cardIds.get(0) + "/suspend")
+                        .with(csrf())
+                        .header("X-Profile-Id", pid)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"suspended\":false}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/progress/summary").header("X-Profile-Id", pid))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dueNowCount").value(3));
     }
 }

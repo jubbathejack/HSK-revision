@@ -2030,7 +2030,7 @@ async function loadProgress() {
       if (typeof res.importedWordLists === 'number') {
         parts.push(`${res.importedWordLists} custom word list(s)`);
       }
-      if (res.importedSettings === true || (typeof res.importedSettings === 'number' && res.importedSettings > 0)) {
+      if (res.restoredSettings === true) {
         parts.push('SRS settings');
       }
       const restoreMsg = `Restored ${parts.join(', ')}.`;
@@ -2157,10 +2157,10 @@ function renderAudioCoverageCard(audioStatus) {
   return card;
 }
 
-function updateCalibrationBadgeCount() {
+function updateCalibrationBadgeCount(forceRefresh = false) {
   const btn = document.getElementById('phrase-calibrate-btn');
   if (!btn) return;
-  getSpeechCapabilities()
+  getSpeechCapabilities(forceRefresh)
     .then((caps) => {
       const count = caps?.activeReferenceCount ?? 0;
       btn.textContent = count > 0 ? `Tone Calibration (${count})` : 'Tone Calibration';
@@ -2172,14 +2172,14 @@ const toneCalibration = createToneCalibrationController({
   el,
   clearNode,
   openModal,
-  onReferencesChanged: updateCalibrationBadgeCount,
+  onReferencesChanged: () => updateCalibrationBadgeCount(true),
 });
 
 const phraseCalibrateBtn = document.getElementById('phrase-calibrate-btn');
 if (phraseCalibrateBtn) {
   phraseCalibrateBtn.addEventListener('click', () => toneCalibration.openCalibrationModal());
 }
-window.addEventListener('hsk:tone-references-changed', updateCalibrationBadgeCount);
+window.addEventListener('hsk:tone-references-changed', () => updateCalibrationBadgeCount(true));
 updateCalibrationBadgeCount();
 initThemeToggle(document.getElementById('theme-toggle-btn'));
 
@@ -2443,7 +2443,7 @@ async function handleProfileChanged() {
 
   wordListsController.invalidateCache();
   await syncWordListSelects();
-  updateCalibrationBadgeCount();
+  updateCalibrationBadgeCount(true);
 
   // Reload currently visible tab
   if (activeTab === 'lessons') {
