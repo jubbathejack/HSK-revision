@@ -102,6 +102,21 @@ class HskApplicationTests {
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
 
+        mockMvc.perform(get("/js/reader.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/components.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/tone-pairs.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
         mockMvc.perform(get("/styles.css"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("LXGW WenKai GB")))
@@ -983,5 +998,155 @@ class HskApplicationTests {
                 .andExpect(jsonPath("$.results[0].correct").value(true))
                 .andExpect(jsonPath("$.results[0].expectedAnswer").value(simplified))
                 .andExpect(jsonPath("$.results[1].correct").value(false));
+    }
+
+    @Test
+    void offlineReaderSegmentsChineseTextAndReportsReadabilityWithCsrf() throws Exception {
+        mockMvc.perform(post("/api/reader/analyze")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"今天天气很好。\"}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/reader/analyze")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"   \"}"))
+                .andExpect(status().isBadRequest());
+
+        MvcResult res = mockMvc.perform(post("/api/reader/analyze")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"text\":\"今天天气很好，人工智能和绿茶都很棒。\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.characterCount").value(org.hamcrest.Matchers.greaterThan(10)))
+                .andExpect(jsonPath("$.totalWordTokens").value(org.hamcrest.Matchers.greaterThan(5)))
+                .andExpect(jsonPath("$.tokens[?(@.text == '今天')].hskLevel").value(org.hamcrest.Matchers.hasItem(1)))
+                .andExpect(jsonPath("$.tokens[?(@.text == '人工智能')].hskLevel").value(org.hamcrest.Matchers.hasItem(6)))
+                .andExpect(jsonPath("$.readability.hsk1To3Count").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.readability.hsk4To6Count").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andReturn();
+
+        JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());
+        JsonNode r = body.get("readability");
+        int pctSum = r.get("hsk1To3Pct").asInt()
+                + r.get("hsk4To6Pct").asInt()
+                + r.get("hsk7To9Pct").asInt()
+                + r.get("nonHskPct").asInt();
+        assertEquals(100, pctSum);
+    }
+
+    @Test
+    void componentRadicalAndConfusableExplorerEndpointsWorkOffline() throws Exception {
+        mockMvc.perform(get("/api/handwriting/radicals").param("level", "0"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(org.hamcrest.Matchers.greaterThan(50)))
+                .andExpect(jsonPath("$[0].radical").isNotEmpty());
+
+        mockMvc.perform(get("/api/handwriting/characters")
+                        .param("level", "0")
+                        .param("radical", "氵")
+                        .param("minStrokes", "6")
+                        .param("maxStrokes", "12")
+                        .param("limit", "20"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$[0].radical").value("氵"));
+
+        mockMvc.perform(get("/api/handwriting/components/lookup").param("component", "青"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.component").value("青"))
+                .andExpect(jsonPath("$.totalCharacters").value(org.hamcrest.Matchers.greaterThanOrEqualTo(6)))
+                .andExpect(jsonPath("$.groups[*].characters[*].character")
+                        .value(org.hamcrest.Matchers.hasItems("请", "清", "情", "晴", "精", "静")));
+
+        mockMvc.perform(get("/api/handwriting/confusables").param("char", "已"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.visuallySimilar[*].character")
+                        .value(org.hamcrest.Matchers.hasItems("己", "巳")));
+
+        mockMvc.perform(get("/api/handwriting/confusables").param("char", "做"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.homophones.length()").value(org.hamcrest.Matchers.greaterThan(0)));
+    }
+
+    @Test
+    void confusableQuizzesAndTonePairDrillsWorkEndToEnd() throws Exception {
+        // Confusable choice quiz on HSK Level 2 (preserves Level 1 SRS isolation)
+        MvcResult choiceStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"mode\":\"confusable_choice\",\"count\":2,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions.length()").value(2))
+                .andExpect(jsonPath("$.questions[0].questionType").value("confusable_choice"))
+                .andExpect(jsonPath("$.questions[0].options.length()").value(4))
+                .andReturn();
+
+        JsonNode choiceJson = objectMapper.readTree(choiceStart.getResponse().getContentAsString());
+        long choiceSessionId = choiceJson.get("sessionId").asLong();
+        JsonNode cq0 = choiceJson.get("questions").get(0);
+        MvcResult cqDetailRes = mockMvc.perform(get("/api/dictionary/entries/" + cq0.get("entryId").asLong()))
+                .andExpect(status().isOk())
+                .andReturn();
+        String expectedSimplified = objectMapper.readTree(cqDetailRes.getResponse().getContentAsString())
+                .get("simplified").asString();
+
+        mockMvc.perform(post("/api/practice/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sessionId", choiceSessionId,
+                                "answers", List.of(Map.of(
+                                        "entryId", cq0.get("entryId").asLong(),
+                                        "questionType", "confusable_choice",
+                                        "promptText", cq0.get("promptText").asString(),
+                                        "submittedAnswer", expectedSimplified))))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.correctCount").value(1));
+
+        // Confusable handwriting drill on HSK Level 2
+        MvcResult hwStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"mode\":\"confusable_handwriting\",\"count\":1,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions.length()").value(1))
+                .andExpect(jsonPath("$.questions[0].questionType").value("confusable_handwriting"))
+                .andReturn();
+        JsonNode hq0 = objectMapper.readTree(hwStart.getResponse().getContentAsString()).get("questions").get(0);
+        assertTrue(hq0.get("targetCharacterCount").asInt() >= 1);
+
+        // Tone-pair drill CSRF enforcement + targeted generation
+        mockMvc.perform(post("/api/practice/tone-pair/start")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":0,\"firstTone\":2,\"secondTone\":3,\"drillMode\":\"speaking\",\"count\":3}"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/practice/tone-pair/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":0,\"firstTone\":2,\"secondTone\":3,\"drillMode\":\"speaking\",\"count\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizMode").value("tone_pair_2_3"))
+                .andExpect(jsonPath("$.questions.length()").value(5))
+                .andExpect(jsonPath("$.questions[0].questionType").value("speaking"));
+
+        mockMvc.perform(post("/api/practice/tone-pair/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":0,\"firstTone\":4,\"secondTone\":4,\"drillMode\":\"tone\",\"sandhiRule\":\"bu_sandhi\",\"count\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizMode").value("tone_pair_bu_sandhi"))
+                .andExpect(jsonPath("$.questions.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.questions[0].promptText").value(org.hamcrest.Matchers.startsWith("不")));
+
+        mockMvc.perform(post("/api/practice/tone-pair/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":0,\"firstTone\":1,\"secondTone\":4,\"drillMode\":\"tone\",\"sandhiRule\":\"yi_to_t2\",\"count\":5}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.quizMode").value("tone_pair_yi_to_t2"))
+                .andExpect(jsonPath("$.questions.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andExpect(jsonPath("$.questions[0].promptText").value(org.hamcrest.Matchers.startsWith("一")));
     }
 }

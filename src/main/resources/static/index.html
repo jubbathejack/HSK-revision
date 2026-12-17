@@ -30,6 +30,7 @@
           <button class="nav-btn" data-tab="handwriting">Handwriting</button>
           <button class="nav-btn" data-tab="dictionary">Dictionary</button>
           <button class="nav-btn" data-tab="phrases">Phrases</button>
+          <button class="nav-btn" data-tab="reader">Reader</button>
           <button class="nav-btn" data-tab="practice">Practice</button>
           <button class="nav-btn" data-tab="progress">Progress</button>
         </nav>
@@ -99,6 +100,20 @@
               <input id="hw-char-input" type="text" maxlength="4" lang="zh-Hans" placeholder="Char (e.g. 好)">
               <button id="hw-load-char-btn" class="btn secondary">Load</button>
             </div>
+            <div class="hw-filter-controls">
+              <button id="hw-filter-toggle-btn" type="button" class="btn secondary small" aria-expanded="false">Radicals &amp; Strokes</button>
+              <span id="hw-active-component-filter" class="hw-filter-badge-slot"></span>
+            </div>
+            <div id="hw-filter-panel" class="hw-filter-panel hidden">
+              <select id="hw-stroke-range" aria-label="Stroke count filter">
+                <option value="0-0">All Strokes</option>
+                <option value="1-4">1–4 Strokes</option>
+                <option value="5-8">5–8 Strokes</option>
+                <option value="9-12">9–12 Strokes</option>
+                <option value="13-64">13+ Strokes</option>
+              </select>
+              <div id="hw-radical-grid" class="radical-grid"></div>
+            </div>
             <div id="hw-char-grid" class="char-grid"></div>
             <div id="hw-char-pagination" class="pagination-row hw-pagination"></div>
           </div>
@@ -112,6 +127,7 @@
                     <div id="hw-active-pinyin" class="pinyin-lg"></div>
                     <div id="hw-active-meta" class="muted"></div>
                     <div id="hw-active-audio" class="audio-controls-slot"></div>
+                    <div id="hw-active-components" class="hw-components-slot"></div>
                   </div>
                 </div>
               </div>
@@ -136,6 +152,7 @@
               <button id="hw-submit-btn" class="btn primary">Check Strict Order</button>
             </div>
             <div id="hw-feedback" class="feedback-banner" aria-live="polite"></div>
+            <div id="hw-confusables-panel" class="hw-confusables-panel"></div>
           </div>
         </div>
       </section>
@@ -193,9 +210,18 @@
         <div id="phrase-pagination" class="pagination-row"></div>
       </section>
 
+      <!-- READER TAB -->
+      <section id="tab-reader" class="tab-panel">
+        <div id="reader-root"></div>
+      </section>
+
       <!-- PRACTICE TAB -->
       <section id="tab-practice" class="tab-panel">
-        <div class="toolbar card">
+        <div class="practice-subnav card">
+          <button id="practice-view-standard-btn" type="button" class="btn primary small">Standard Quizzes</button>
+          <button id="practice-view-tonepair-btn" type="button" class="btn secondary small">4×4 Tone-Pair &amp; Sandhi Trainer</button>
+        </div>
+        <div id="practice-standard-toolbar" class="toolbar card">
           <select id="quiz-level" aria-label="Quiz level">
             <option value="0">All HSK 1–9</option>
             <option value="1">Level 1</option>
@@ -216,6 +242,8 @@
             <option value="dictation">Audio Dictation (听写)</option>
             <option value="listening">Listening Comprehension</option>
             <option value="speaking">Speaking &amp; Tones</option>
+            <option value="confusable_choice">Confusable &amp; Homophone Choice</option>
+            <option value="confusable_handwriting">Confusable Handwriting Drill</option>
           </select>
           <select id="quiz-count" aria-label="Question count">
             <option value="5">5 Questions</option>
@@ -229,6 +257,7 @@
           </label>
           <button id="quiz-start-btn" class="btn primary">Start Quiz</button>
         </div>
+        <div id="tone-pair-trainer-panel" class="hidden"></div>
         <div id="quiz-stage" class="card quiz-stage">
           <p class="muted">Configure your level and question style above, then tap <strong>Start Quiz</strong>.</p>
         </div>
@@ -246,7 +275,8 @@
       <button class="nav-btn" data-tab="flashcards">Cards</button>
       <button class="nav-btn" data-tab="handwriting">Write</button>
       <button class="nav-btn" data-tab="dictionary">Dict</button>
-      <button class="nav-btn" data-tab="phrases">Phrases</button>
+      <button class="nav-btn" data-tab="phrases">Phrase</button>
+      <button class="nav-btn" data-tab="reader">Read</button>
       <button class="nav-btn" data-tab="practice">Quiz</button>
       <button class="nav-btn" data-tab="progress">Stats</button>
     </nav>

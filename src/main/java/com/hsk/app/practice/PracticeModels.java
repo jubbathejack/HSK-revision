@@ -28,17 +28,37 @@ public final class PracticeModels {
      * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
      * @param mode quiz mode ({@code mixed}, {@code hanzi_to_meaning}, {@code meaning_to_hanzi},
      *             {@code cloze}, {@code tone}, {@code handwriting}, {@code dictation}, {@code listening},
-     *             or {@code speaking})
+     *             {@code speaking}, {@code confusable_choice}, or {@code confusable_handwriting})
      * @param count number of questions to generate (1–30)
      * @param focusWeak whether to prioritize weak items from SRS/quizzes/handwriting
      */
     public record StartQuizRequest(
             @Min(0) @Max(9) int level,
             @NotBlank @Pattern(
-                    regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking")
+                    regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting")
             String mode,
             @Min(1) @Max(30) int count,
             boolean focusWeak) {
+    }
+
+    /**
+     * Request starting a targeted 2-character tone-pair or sandhi drill session.
+     *
+     * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
+     * @param firstTone canonical first-syllable tone ({@code 1..4})
+     * @param secondTone canonical second-syllable tone ({@code 1..4})
+     * @param drillMode drill question format ({@code speaking}, {@code listening}, or {@code tone})
+     * @param sandhiRule optional sandhi rule key ({@code third_tone_sandhi}, {@code bu_sandhi},
+     *                   {@code yi_to_t2}, or {@code yi_to_t4})
+     * @param count number of drill questions to generate (1–20)
+     */
+    public record StartTonePairDrillRequest(
+            @Min(0) @Max(9) int level,
+            @Min(1) @Max(4) int firstTone,
+            @Min(1) @Max(4) int secondTone,
+            @NotBlank @Pattern(regexp = "speaking|listening|tone") String drillMode,
+            @Size(max = 32) String sandhiRule,
+            @Min(1) @Max(20) int count) {
     }
 
     /**
@@ -87,17 +107,18 @@ public final class PracticeModels {
      * @param entryId HSK entry ID
      * @param questionType question format
      * @param promptText original question prompt
-     * @param submittedAnswer selected option text (or {@code "handwriting"} / {@code "dictation"} / {@code "speaking"})
+     * @param submittedAnswer selected option text (or {@code "handwriting"} / {@code "dictation"} /
+     *                        {@code "confusable_handwriting"} / {@code "speaking"})
      * @param strokes optional captured strokes for single-character {@code handwriting} or {@code dictation}
      * @param targetCharacter optional target character for {@code handwriting} questions
      * @param speechAttemptId optional persisted speech attempt ID for {@code speaking} questions
-     * @param characterStrokes optional per-character captured strokes for multi-character {@code handwriting}
-     *                         or {@code dictation} questions
+     * @param characterStrokes optional per-character captured strokes for multi-character {@code handwriting},
+     *                         {@code dictation}, or {@code confusable_handwriting} questions
      */
     public record QuizAnswerSubmission(
             @Min(1) long entryId,
             @NotBlank @Pattern(
-                    regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking")
+                    regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting")
             String questionType,
             @NotBlank @Size(max = 300) String promptText,
             @Size(max = 300) String submittedAnswer,

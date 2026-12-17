@@ -1,6 +1,7 @@
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
+import { createComponentExplorerController } from './components.js';
 import { createLessonsController } from './lessons.js';
 import {
   createMultiCharWriter,
@@ -8,9 +9,11 @@ import {
   formatAutoAdvanceLabel,
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
+import { createReaderController } from './reader.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
 import { initThemeToggle } from './theme.js';
 import { createToneCalibrationController } from './tone-calibration.js';
+import { createTonePairController } from './tone-pairs.js';
 
 const activeSpeechWidgets = {
   modal: new Set(),
@@ -164,6 +167,7 @@ function switchTab(tabName) {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
   lessonsController.stopAnimations();
+  hwState.canvas?.stopAnimation();
   clearHwAutoAdvance();
   if (srsState.writer) {
     srsState.writer.dispose();
@@ -194,6 +198,13 @@ function switchTab(tabName) {
     searchDictionary(0);
   } else if (tabName === 'phrases' && !phraseState.loadedOnce) {
     searchPhrases(0);
+  } else if (tabName === 'reader') {
+    readerController.onTabActivated();
+  } else if (tabName === 'practice' && quizState.subView === 'tone_pairs') {
+    tonePairController.loadAndRenderMatrix(
+      document.getElementById('tone-pair-trainer-panel'),
+      { compact: false },
+    ).catch(() => {});
   } else if (tabName === 'progress') {
     loadProgress();
   }
@@ -258,17 +269,25 @@ async function showWordLookupModal(word) {
     }
 
     if (data.characters?.length) {
-      const charRow = el('div', { className: 'char-chip-row' }, data.characters.map((ch) => el('button', {
-        className: 'btn secondary small',
-        disabled: !ch.hasStrokeData,
-        onClick: () => {
-          closeModal();
-          openCharacterInHandwriting(ch.character);
-        },
-      }, [`Write ${ch.character} (${ch.strokeCount} str)`])));
-      container.appendChild(el('div', {}, [
-        el('strong', {}, ['Practice Characters:']),
-        charRow,
+      const charList = el('div', { className: 'char-breakdown-list' }, data.characters.map((ch) => el('div', {
+        className: 'char-breakdown-item',
+      }, [
+        el('div', { className: 'entry-top' }, [
+          el('button', {
+            className: 'btn secondary small',
+            disabled: !ch.hasStrokeData,
+            onClick: () => {
+              closeModal();
+              openCharacterInHandwriting(ch.character);
+            },
+          }, [`Write ${ch.character} (${ch.strokeCount} str)`]),
+          el('span', { className: 'muted' }, [ch.decomposition || '']),
+        ]),
+        componentExplorer.renderComponentPills(ch),
+      ])));
+      container.appendChild(el('div', { className: 'card' }, [
+        el('strong', {}, ['Characters, Components & Confusables:']),
+        charList,
       ]));
     }
 
@@ -368,15 +387,25 @@ async function openEntryDetailModal(entryId) {
 
     if (detail.characters?.length) {
       container.appendChild(el('div', { className: 'card' }, [
-        el('strong', {}, ['Character Breakdown (Tap to Practice Stroke Order)']),
-        el('div', { className: 'char-chip-row' }, detail.characters.map((ch) => el('button', {
-          className: 'btn secondary small',
-          disabled: !ch.hasStrokeData,
-          onClick: () => {
-            closeModal();
-            openCharacterInHandwriting(ch.character);
-          },
-        }, [`${ch.character} · ${ch.strokeCount} strokes${ch.radical ? ` · ${ch.radical}` : ''}`]))),
+        el('strong', {}, ['Character Breakdown, Radicals & Confusables']),
+        el('div', { className: 'char-breakdown-list' }, detail.characters.map((ch) => el('div', {
+          className: 'char-breakdown-item',
+        }, [
+          el('div', { className: 'entry-top' }, [
+            el('button', {
+              className: 'btn secondary small',
+              disabled: !ch.hasStrokeData,
+              onClick: () => {
+                closeModal();
+                openCharacterInHandwriting(ch.character);
+              },
+            }, [`Write ${ch.character} · ${ch.strokeCount} strokes`]),
+            el('span', { className: 'muted' }, [
+              ch.decomposition ? `IDS: ${ch.decomposition}` : '',
+            ]),
+          ]),
+          componentExplorer.renderComponentPills(ch),
+        ]))),
       ]));
     }
 
@@ -452,6 +481,11 @@ const hwState = {
   autoAdvanceTimer: null,
   offset: 0,
   limit: 120,
+  radical: '',
+  component: '',
+  minStrokes: 0,
+  maxStrokes: 0,
+  radicalsLoadedLevel: null,
 };
 
 const hwCanvasEl = document.getElementById('hw-canvas');
@@ -501,16 +535,58 @@ hwState.canvas = new HanziCanvas(hwCanvasEl, {
   },
 });
 
+function renderHwActiveFilterBadge() {
+  const slot = document.getElementById('hw-active-component-filter');
+  if (!slot) return;
+  clearNode(slot);
+  if (hwState.component) {
+    slot.appendChild(el('button', {
+      type: 'button',
+      className: 'component-pill active-filter-pill',
+      lang: 'zh-Hans',
+      onClick: () => {
+        hwState.component = '';
+        loadHandwritingCharacters(0);
+      },
+    }, [`Part: ${hwState.component} ×`]));
+  } else if (hwState.radical) {
+    slot.appendChild(el('button', {
+      type: 'button',
+      className: 'component-pill active-filter-pill',
+      lang: 'zh-Hans',
+      onClick: () => {
+        hwState.radical = '';
+        hwState.radicalsLoadedLevel = null;
+        loadHandwritingCharacters(0);
+      },
+    }, [`Radical: ${hwState.radical} ×`]));
+  }
+}
+
 async function loadHandwritingCharacters(offset = hwState.offset) {
   hwState.loadedOnce = true;
   hwState.offset = Math.max(0, offset);
   const level = document.getElementById('hw-level-filter').value;
-  const chars = await apiRequest(
-    `/api/handwriting/characters?level=${level}&limit=${hwState.limit}&offset=${hwState.offset}`,
-  );
+  renderHwActiveFilterBadge();
+
+  const params = new URLSearchParams({
+    level: String(level),
+    limit: String(hwState.limit),
+    offset: String(hwState.offset),
+  });
+  if (hwState.radical) params.set('radical', hwState.radical);
+  if (hwState.component) params.set('component', hwState.component);
+  if (hwState.minStrokes > 0) params.set('minStrokes', String(hwState.minStrokes));
+  if (hwState.maxStrokes > 0) params.set('maxStrokes', String(hwState.maxStrokes));
+
+  const chars = await apiRequest(`/api/handwriting/characters?${params.toString()}`);
   hwState.charList = chars.map((c) => c.character);
   const grid = document.getElementById('hw-char-grid');
   clearNode(grid);
+
+  if (chars.length === 0) {
+    grid.appendChild(el('p', { className: 'muted' }, ['No characters match the active filters.']));
+  }
 
   for (const item of chars) {
     const tile = el('button', {
@@ -521,6 +597,22 @@ async function loadHandwritingCharacters(offset = hwState.offset) {
       el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
     ]);
     grid.appendChild(tile);
+  }
+
+  const filterPanel = document.getElementById('hw-filter-panel');
+  if (filterPanel && !filterPanel.classList.contains('hidden') && hwState.radicalsLoadedLevel !== level) {
+    hwState.radicalsLoadedLevel = level;
+    componentExplorer.loadRadicals(
+      level,
+      document.getElementById('hw-radical-grid'),
+      hwState.radical,
+      (rad) => {
+        hwState.radical = rad;
+        hwState.component = '';
+        hwState.radicalsLoadedLevel = null;
+        loadHandwritingCharacters(0);
+      },
+    );
   }
 
   const pag = document.getElementById('hw-char-pagination');
@@ -560,7 +652,7 @@ async function selectHandwritingChar(ch) {
     document.getElementById('hw-active-char').textContent = data.character;
     document.getElementById('hw-active-pinyin').textContent = (data.pinyin || []).join(', ');
     document.getElementById('hw-active-meta').textContent =
-      `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · HSK ${data.firstHskLevel ? formatHskLevel(data.firstHskLevel) : 'Ext'}`;
+      `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · IDS: ${data.decomposition || '—'} · HSK ${data.firstHskLevel ? formatHskLevel(data.firstHskLevel) : 'Ext'}`;
     const hwAudioSlot = document.getElementById('hw-active-audio');
     if (hwAudioSlot) {
       clearNode(hwAudioSlot);
@@ -571,6 +663,15 @@ async function selectHandwritingChar(ch) {
         hwAudioSlot.appendChild(audioCtrl);
       }
     }
+    const hwComponentsSlot = document.getElementById('hw-active-components');
+    if (hwComponentsSlot) {
+      clearNode(hwComponentsSlot);
+      hwComponentsSlot.appendChild(componentExplorer.renderComponentPills(data));
+    }
+    componentExplorer.renderWorkspaceConfusables(
+      document.getElementById('hw-confusables-panel'),
+      data.character,
+    );
     document.getElementById('hw-char-input').value = data.character;
 
     hwState.canvas.setShowGuide(hwState.mode === 'guided');
@@ -629,7 +730,42 @@ async function evaluateFullHandwriting() {
   }
 }
 
-document.getElementById('hw-level-filter').addEventListener('change', () => loadHandwritingCharacters(0));
+document.getElementById('hw-level-filter').addEventListener('change', () => {
+  hwState.radicalsLoadedLevel = null;
+  loadHandwritingCharacters(0);
+});
+const hwFilterToggleBtn = document.getElementById('hw-filter-toggle-btn');
+const hwFilterPanel = document.getElementById('hw-filter-panel');
+if (hwFilterToggleBtn && hwFilterPanel) {
+  hwFilterToggleBtn.addEventListener('click', () => {
+    const isHidden = hwFilterPanel.classList.toggle('hidden');
+    hwFilterToggleBtn.setAttribute('aria-expanded', isHidden ? 'false' : 'true');
+    if (!isHidden) {
+      const level = document.getElementById('hw-level-filter').value;
+      hwState.radicalsLoadedLevel = level;
+      componentExplorer.loadRadicals(
+        level,
+        document.getElementById('hw-radical-grid'),
+        hwState.radical,
+        (rad) => {
+          hwState.radical = rad;
+          hwState.component = '';
+          hwState.radicalsLoadedLevel = null;
+          loadHandwritingCharacters(0);
+        },
+      );
+    }
+  });
+}
+const hwStrokeRange = document.getElementById('hw-stroke-range');
+if (hwStrokeRange) {
+  hwStrokeRange.addEventListener('change', () => {
+    const [minStr, maxStr] = hwStrokeRange.value.split('-').map(Number);
+    hwState.minStrokes = minStr || 0;
+    hwState.maxStrokes = maxStr || 0;
+    loadHandwritingCharacters(0);
+  });
+}
 document.getElementById('hw-load-char-btn').addEventListener('click', () => {
   const val = document.getElementById('hw-char-input').value.trim();
   if (val) {
@@ -1144,7 +1280,42 @@ const quizState = {
   currentIndex: 0,
   answers: [],
   activeWriter: null,
+  subView: 'standard',
+  bannerText: '',
 };
+
+function setPracticeSubView(subView) {
+  quizState.subView = subView === 'tone_pairs' ? 'tone_pairs' : 'standard';
+  const stdBtn = document.getElementById('practice-view-standard-btn');
+  const tpBtn = document.getElementById('practice-view-tonepair-btn');
+  const stdToolbar = document.getElementById('practice-standard-toolbar');
+  const tpPanel = document.getElementById('tone-pair-trainer-panel');
+  if (!stdBtn || !tpBtn || !stdToolbar || !tpPanel) return;
+
+  const isTp = quizState.subView === 'tone_pairs';
+  stdBtn.className = isTp ? 'btn secondary small' : 'btn primary small';
+  tpBtn.className = isTp ? 'btn primary small' : 'btn secondary small';
+  stdToolbar.classList.toggle('hidden', isTp);
+  tpPanel.classList.toggle('hidden', !isTp);
+
+  if (isTp) {
+    tonePairController.loadAndRenderMatrix(tpPanel, { compact: false }).catch(() => {});
+  }
+}
+
+function startCustomQuizSession(session, bannerText = '') {
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
+  quizState.session = session;
+  quizState.currentIndex = 0;
+  quizState.answers = [];
+  quizState.bannerText = bannerText;
+  renderQuizQuestion();
+  const stage = document.getElementById('quiz-stage');
+  stage?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 async function startQuiz() {
   if (quizState.activeWriter) {
@@ -1164,6 +1335,7 @@ async function startQuiz() {
   quizState.session = session;
   quizState.currentIndex = 0;
   quizState.answers = [];
+  quizState.bannerText = '';
   renderQuizQuestion();
 }
 
@@ -1189,12 +1361,19 @@ function renderQuizQuestion() {
   }
 
   const q = questions[quizState.currentIndex];
+  if (quizState.bannerText) {
+    stage.appendChild(el('div', { className: 'feedback-banner info' }, [quizState.bannerText]));
+  }
   stage.appendChild(el('div', { className: 'entry-top' }, [
     el('span', { className: 'pill' }, [`Question ${quizState.currentIndex + 1} / ${questions.length}`]),
     el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
   ]));
   const promptAttrs = { className: 'lesson-quiz-prompt' };
-  if (q.questionType !== 'dictation' && q.questionType !== 'listening' && q.questionType !== 'meaning_to_hanzi') {
+  if (q.questionType !== 'dictation'
+    && q.questionType !== 'listening'
+    && q.questionType !== 'meaning_to_hanzi'
+    && q.questionType !== 'confusable_choice'
+    && q.questionType !== 'confusable_handwriting') {
     promptAttrs.lang = 'zh-Hans';
   }
   stage.appendChild(el('h2', promptAttrs, [q.promptText]));
@@ -1212,9 +1391,11 @@ function renderQuizQuestion() {
     stage.appendChild(el('div', { className: 'muted' }, [`Meaning: ${q.hintText}`]));
   }
 
-  if (q.questionType === 'handwriting' || q.questionType === 'dictation') {
-    const isDictation = q.questionType === 'dictation';
-    const targetChars = isDictation
+  if (q.questionType === 'handwriting'
+    || q.questionType === 'dictation'
+    || q.questionType === 'confusable_handwriting') {
+    const isMasked = q.questionType === 'dictation' || q.questionType === 'confusable_handwriting';
+    const targetChars = isMasked
       ? []
       : (q.targetCharacters?.length ? q.targetCharacters : (q.targetCharacter ? [q.targetCharacter] : []));
     const charCount = Math.max(1, q.targetCharacterCount || targetChars.length || 1);
@@ -1223,7 +1404,7 @@ function renderQuizQuestion() {
       mode: 'capture',
       characters: targetChars,
       characterCount: charCount,
-      maskCharacters: isDictation,
+      maskCharacters: isMasked,
       compact: false,
       onSubmit: (characterStrokes) => {
         quizState.answers.push({
@@ -1367,9 +1548,17 @@ async function submitQuizAnswers() {
     ]));
   }
   stage.appendChild(list);
+  if (quizState.subView === 'tone_pairs') {
+    tonePairController.loadAndRenderMatrix(
+      document.getElementById('tone-pair-trainer-panel'),
+      { compact: false },
+    ).catch(() => {});
+  }
 }
 
 document.getElementById('quiz-start-btn').addEventListener('click', startQuiz);
+document.getElementById('practice-view-standard-btn')?.addEventListener('click', () => setPracticeSubView('standard'));
+document.getElementById('practice-view-tonepair-btn')?.addEventListener('click', () => setPracticeSubView('tone_pairs'));
 
 // =========================================================================
 // PROGRESS & JSON BACKUP
@@ -1456,6 +1645,10 @@ async function loadProgress() {
   if (audioStatus) {
     root.appendChild(renderAudioCoverageCard(audioStatus));
   }
+
+  const tonePairHost = el('div');
+  root.appendChild(tonePairHost);
+  tonePairController.loadAndRenderMatrix(tonePairHost, { compact: true }).catch(() => {});
 
   if (summary.weakItems?.length) {
     const weakCard = el('div', { className: 'card' }, [
@@ -1647,6 +1840,53 @@ if (phraseCalibrateBtn) {
 window.addEventListener('hsk:tone-references-changed', updateCalibrationBadgeCount);
 updateCalibrationBadgeCount();
 initThemeToggle(document.getElementById('theme-toggle-btn'));
+
+const readerController = createReaderController({
+  el,
+  clearNode,
+  formatHskLevel,
+  openEntryDetailModal,
+  showWordLookupModal,
+});
+
+const componentExplorer = createComponentExplorerController({
+  el,
+  clearNode,
+  hskBadge,
+  formatHskLevel,
+  openModal,
+  closeModal,
+  openEntryDetailModal,
+  openCharacterInHandwriting,
+  startConfusableQuiz: (mode) => {
+    setPracticeSubView('standard');
+    const modeSel = document.getElementById('quiz-mode');
+    if (modeSel) modeSel.value = mode;
+    switchTab('practice');
+    startQuiz();
+  },
+  onComponentFilterSelected: (component) => {
+    hwState.component = component;
+    hwState.radical = '';
+    switchTab('handwriting');
+    loadHandwritingCharacters(0);
+  },
+});
+
+const tonePairController = createTonePairController({
+  el,
+  clearNode,
+  onStartDrillSession: (session, bannerText) => {
+    startCustomQuizSession(session, bannerText);
+  },
+  onOpenTrainerAndDrill: async (spec) => {
+    switchTab('practice');
+    setPracticeSubView('tone_pairs');
+    if (spec) {
+      await tonePairController.launchDrill(spec);
+    }
+  },
+});
 
 const lessonsController = createLessonsController({
   el,

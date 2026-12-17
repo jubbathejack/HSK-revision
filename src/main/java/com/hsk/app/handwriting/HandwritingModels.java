@@ -160,4 +160,104 @@ public final class HandwritingModels {
             String feedbackSummary,
             List<StrokeFeedback> strokeResults) {
     }
+
+    /**
+     * Radical filter summary with character count and stroke-count span.
+     *
+     * @param radical Kangxi radical character
+     * @param characterCount number of HSK characters indexed under this radical
+     * @param minStrokes minimum stroke count among matching characters
+     * @param maxStrokes maximum stroke count among matching characters
+     */
+    public record RadicalSummary(
+            String radical,
+            int characterCount,
+            int minStrokes,
+            int maxStrokes) {
+    }
+
+    /**
+     * Character entry returned when exploring characters sharing a radical or IDS component.
+     *
+     * @param character single UTF-8 CJK character
+     * @param firstHskLevel lowest HSK 3.0 level containing this character, or {@code null}
+     * @param strokeCount expected stroke count
+     * @param primaryPinyin primary tone-marked pinyin reading
+     * @param radical Kangxi radical
+     * @param decomposition IDS structural decomposition string
+     * @param primaryEntryId linked single-character {@code hsk_entries.id}, or {@code null}
+     * @param primaryDefinition concise English definition if present in HSK 1–9
+     */
+    public record ComponentCharacterDto(
+            String character,
+            Integer firstHskLevel,
+            int strokeCount,
+            String primaryPinyin,
+            String radical,
+            String decomposition,
+            Long primaryEntryId,
+            String primaryDefinition) {
+    }
+
+    /**
+     * HSK level bucket grouping characters that share a searched component or radical.
+     *
+     * @param hskLevel HSK level ({@code 1..7}), or {@code null} for extended non-HSK characters
+     * @param characters ordered list of characters in this level group
+     */
+    public record ComponentLevelGroup(
+            Integer hskLevel,
+            List<ComponentCharacterDto> characters) {
+    }
+
+    /**
+     * Response returned by {@code GET /api/handwriting/components/lookup}.
+     *
+     * @param component queried radical or IDS component character
+     * @param totalCharacters total matching characters across all levels
+     * @param groups characters grouped by HSK level
+     */
+    public record ComponentLookupResponse(
+            String component,
+            int totalCharacters,
+            List<ComponentLevelGroup> groups) {
+    }
+
+    /**
+     * Candidate visually similar character or same-pinyin homophone for a target Hanzi.
+     *
+     * @param character confusable single UTF-8 CJK character
+     * @param entryId linked single-character {@code hsk_entries.id}, or {@code null}
+     * @param hskLevel lowest HSK level containing this character, or {@code null}
+     * @param pinyinTone primary tone-marked pinyin
+     * @param definition primary English definition
+     * @param strokeCount total strokes
+     * @param radical Kangxi radical
+     * @param decomposition IDS decomposition string
+     * @param reason human-readable explanation of why this character is confusable
+     */
+    public record ConfusableItemDto(
+            String character,
+            Long entryId,
+            Integer hskLevel,
+            String pinyinTone,
+            String definition,
+            int strokeCount,
+            String radical,
+            String decomposition,
+            String reason) {
+    }
+
+    /**
+     * Response returned by {@code GET /api/handwriting/confusables}.
+     *
+     * @param character target single UTF-8 CJK character
+     * @param visuallySimilar ranked visually similar characters sharing structure, radical, or classic pair
+     * @param homophones same-base-pinyin homophones
+     */
+    public record ConfusableLookupResponse(
+            String character,
+            List<ConfusableItemDto> visuallySimilar,
+            List<ConfusableItemDto> homophones) {
+    }
 }

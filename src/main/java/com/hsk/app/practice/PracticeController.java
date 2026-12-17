@@ -2,6 +2,7 @@ package com.hsk.app.practice;
 
 import com.hsk.app.practice.PracticeModels.QuizSessionDto;
 import com.hsk.app.practice.PracticeModels.StartQuizRequest;
+import com.hsk.app.practice.PracticeModels.StartTonePairDrillRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import jakarta.validation.Valid;
@@ -41,6 +42,17 @@ public class PracticeController {
     @PostMapping("/start")
     public QuizSessionDto start(@Valid @RequestBody StartQuizRequest request) {
         return practiceService.startQuiz(request);
+    }
+
+    /**
+     * Starts a targeted 2-character tone-pair or sandhi drill session.
+     *
+     * @param request tone-pair drill parameters
+     * @return drill session metadata and generated questions
+     */
+    @PostMapping("/tone-pair/start")
+    public QuizSessionDto startTonePairDrill(@Valid @RequestBody StartTonePairDrillRequest request) {
+        return practiceService.startTonePairDrill(request);
     }
 
     /**

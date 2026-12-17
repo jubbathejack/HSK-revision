@@ -147,4 +147,68 @@ public final class SpeechModels {
      */
     public record RecognitionResult(String rawText, List<RecognitionToken> tokens) {
     }
+
+    /**
+     * Aggregated performance cell for one adjacent Mandarin tone pair {@code (firstTone, secondTone)}
+     * inside the 4×4 tone-pair mastery matrix.
+     *
+     * @param firstTone canonical tone of the first syllable ({@code 1..4})
+     * @param secondTone canonical tone of the second syllable ({@code 1..4})
+     * @param pairCode canonical pair code (e.g. {@code "3+3"})
+     * @param spokenPairCode spoken sandhi target pair code (e.g. {@code "2+3"} for {@code "3+3"})
+     * @param sandhiPair whether this canonical pair triggers standard tone sandhi
+     * @param sampleCount number of evaluated adjacent pairs recorded
+     * @param passCount number of evaluated pairs where both tones were pronounced accurately
+     * @param passRate pass fraction in {@code [0.0, 1.0]}, or {@code null} when untested
+     * @param status mastery tier ({@code "untested"}, {@code "weak"}, {@code "developing"}, or {@code "strong"})
+     */
+    public record TonePairCellDto(
+            int firstTone,
+            int secondTone,
+            String pairCode,
+            String spokenPairCode,
+            boolean sandhiPair,
+            int sampleCount,
+            int passCount,
+            Double passRate,
+            String status) {
+    }
+
+    /**
+     * Aggregated mastery summary for a specific Mandarin tone sandhi rule.
+     *
+     * @param ruleKey machine-readable sandhi rule identifier
+     * @param label concise human-readable sandhi transformation label
+     * @param description explanatory note describing when the rule applies
+     * @param sampleCount number of evaluated syllable occurrences matching this rule
+     * @param passCount number of occurrences where the sandhi tone was pronounced accurately
+     * @param passRate pass fraction in {@code [0.0, 1.0]}, or {@code null} when untested
+     * @param status mastery tier ({@code "untested"}, {@code "weak"}, {@code "developing"}, or {@code "strong"})
+     */
+    public record SandhiStatDto(
+            String ruleKey,
+            String label,
+            String description,
+            int sampleCount,
+            int passCount,
+            Double passRate,
+            String status) {
+    }
+
+    /**
+     * Complete 4×4 tone-pair and sandhi mastery matrix returned by {@code GET /api/speech/tone-pairs/matrix}.
+     *
+     * @param totalAttemptsAnalyzed total persisted speech attempts inspected
+     * @param totalPairSamples total adjacent tone-pair samples aggregated
+     * @param cells 16 matrix cells ordered row-major from {@code 1+1} to {@code 4+4}
+     * @param sandhiStats mastery breakdown for key Mandarin tone sandhi rules
+     * @param weakestPairCode pair code of the weakest tested cell, or {@code null} if no cells have samples
+     */
+    public record TonePairMatrixResponse(
+            int totalAttemptsAnalyzed,
+            int totalPairSamples,
+            List<TonePairCellDto> cells,
+            List<SandhiStatDto> sandhiStats,
+            String weakestPairCode) {
+    }
 }

@@ -3,6 +3,7 @@ package com.hsk.app.practice;
 import java.sql.PreparedStatement;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
@@ -78,6 +79,163 @@ public class PracticeRepository {
         }
         params.add(limit);
 
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
+     * Finds same-length HSK homophone distractors sharing the target's base plain pinyin,
+     * preferring exact-tone matches first.
+     *
+     * @param excludeId entry ID to exclude
+     * @param pinyinPlain toneless plain pinyin
+     * @param pinyinNumbered tone-numbered pinyin for exact-tone preference
+     * @param charLength required simplified character count
+     * @param limit maximum distractors to return
+     * @return homophone distractor candidates
+     */
+    public List<QuizCandidate> findHomophoneDistractors(
+            long excludeId,
+            String pinyinPlain,
+            String pinyinNumbered,
+            int charLength,
+            int limit) {
+        if (pinyinPlain == null || pinyinPlain.isBlank() || charLength <= 0) {
+            return List.of();
+        }
+        String numbered = pinyinNumbered == null ? "" : pinyinNumbered.trim();
+        return jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.id != ? AND LENGTH(e.simplified) = ? AND r.pinyin_plain = ? "
+                        + "ORDER BY CASE WHEN r.pinyin_numbered = ? THEN 0 ELSE 1 END ASC, RANDOM() LIMIT ?",
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
+                excludeId,
+                charLength,
+                pinyinPlain.trim(),
+                numbered,
+                limit);
+    }
+
+    /**
+     * Loads candidate HSK entries that have at least one same-length homophone in {@code hsk_entries}.
+     *
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
+     * @param limit maximum candidates to return
+     * @return homophone-bearing quiz candidates
+     */
+    public List<QuizCandidate> findCandidatesWithHomophones(int level, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE EXISTS ("
+                        + "  SELECT 1 FROM hsk_entries e2 "
+                        + "  INNER JOIN hsk_entry_readings r2 ON r2.entry_id = e2.id AND r2.is_primary = 1 "
+                        + "  WHERE e2.id != e.id AND LENGTH(e2.simplified) = LENGTH(e.simplified) "
+                        + "  AND r2.pinyin_plain = r.pinyin_plain"
+                        + ")");
+        List<Object> params = new ArrayList<>();
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" ORDER BY RANDOM() LIMIT ?");
+        params.add(limit);
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
+     * Loads candidate HSK entries matching an explicit collection of simplified Chinese forms.
+     *
+     * @param simplifiedList simplified Chinese words or characters
+     * @param level optional HSK level filter ({@code 0} for all levels)
+     * @return matching quiz candidates
+     */
+    public List<QuizCandidate> findCandidatesBySimplifiedList(Collection<String> simplifiedList, int level) {
+        if (simplifiedList == null || simplifiedList.isEmpty()) {
+            return List.of();
+        }
+        List<String> list = new ArrayList<>(simplifiedList);
+        String placeholders = String.join(",", Collections.nCopies(list.size(), "?"));
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.simplified IN (" + placeholders + ")");
+        List<Object> params = new ArrayList<>(list);
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" ORDER BY RANDOM()");
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
+     * Loads 2-character HSK entries with primary readings for tone-pair and sandhi drill filtering.
+     *
+     * @param level HSK level filter ({@code 0} for all levels 1–9)
+     * @param requireAudio whether to require an indexed offline audio clip
+     * @return shuffled list of 2-character quiz candidates
+     */
+    public List<QuizCandidate> findTwoCharCandidates(int level, boolean requireAudio) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE LENGTH(e.simplified) = 2");
+        List<Object> params = new ArrayList<>();
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        if (requireAudio) {
+            sql.append(" AND r.audio_clip_key IS NOT NULL");
+        }
+        sql.append(" ORDER BY RANDOM()");
         return jdbcTemplate.query(
                 sql.toString(),
                 (rs, rowNum) -> new QuizCandidate(

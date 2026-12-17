@@ -2,6 +2,7 @@ package com.hsk.app.speech;
 
 import com.hsk.app.speech.SpeechModels.SpeechCapabilityResponse;
 import com.hsk.app.speech.SpeechModels.SpeechEvaluateResponse;
+import com.hsk.app.speech.SpeechModels.TonePairMatrixResponse;
 import com.hsk.app.speech.SpeechService.SpeechUnavailableException;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -36,12 +37,19 @@ public class SpeechController {
     private final SpeechService speechService;
 
     /**
+     * Service aggregating 4×4 tone-pair and sandhi mastery statistics from speech attempts.
+     */
+    private final TonePairService tonePairService;
+
+    /**
      * Constructs the speech REST controller.
      *
      * @param speechService speech evaluation service
+     * @param tonePairService tone-pair matrix service
      */
-    public SpeechController(SpeechService speechService) {
+    public SpeechController(SpeechService speechService, TonePairService tonePairService) {
         this.speechService = speechService;
+        this.tonePairService = tonePairService;
     }
 
     /**
@@ -52,6 +60,17 @@ public class SpeechController {
     @GetMapping("/capabilities")
     public SpeechCapabilityResponse getCapabilities() {
         return speechService.getCapabilities();
+    }
+
+    /**
+     * Returns the 4×4 Mandarin tone-pair and sandhi mastery matrix aggregated from persisted
+     * pronunciation attempts.
+     *
+     * @return 4×4 tone-pair matrix and sandhi accuracy stats
+     */
+    @GetMapping("/tone-pairs/matrix")
+    public TonePairMatrixResponse getTonePairMatrix() {
+        return tonePairService.getTonePairMatrix();
     }
 
     /**

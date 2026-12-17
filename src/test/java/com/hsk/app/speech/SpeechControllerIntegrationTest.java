@@ -109,6 +109,17 @@ class SpeechControllerIntegrationTest {
                 .andExpect(jsonPath("$.passed").value(true))
                 .andExpect(jsonPath("$.syllables.length()").value(2))
                 .andExpect(jsonPath("$.syllables[0].pitchContour.length()").value(7));
+
+        mockMvc.perform(get("/api/speech/tone-pairs/matrix"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cells.length()").value(16))
+                .andExpect(jsonPath("$.totalPairSamples").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andExpect(jsonPath("$.cells[?(@.pairCode == '3+3')].sandhiPair")
+                        .value(org.hamcrest.Matchers.hasItem(true)))
+                .andExpect(jsonPath("$.cells[?(@.pairCode == '3+3')].sampleCount")
+                        .value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.greaterThanOrEqualTo(1))))
+                .andExpect(jsonPath("$.sandhiStats[?(@.ruleKey == 'third_tone_sandhi')].sampleCount")
+                        .value(org.hamcrest.Matchers.hasItem(org.hamcrest.Matchers.greaterThanOrEqualTo(1))));
     }
 
     @Test

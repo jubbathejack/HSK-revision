@@ -1,6 +1,8 @@
 package com.hsk.app.practice;
 
 import com.hsk.app.dataprep.PinyinNormalizer;
+import com.hsk.app.handwriting.HandwritingModels.ConfusableItemDto;
+import com.hsk.app.handwriting.HandwritingModels.ConfusableLookupResponse;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateRequest;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateResponse;
 import com.hsk.app.handwriting.HandwritingModels.PointDto;
@@ -11,12 +13,15 @@ import com.hsk.app.practice.PracticeModels.QuizAnswerSubmission;
 import com.hsk.app.practice.PracticeModels.QuizQuestionDto;
 import com.hsk.app.practice.PracticeModels.QuizSessionDto;
 import com.hsk.app.practice.PracticeModels.StartQuizRequest;
+import com.hsk.app.practice.PracticeModels.StartTonePairDrillRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeRepository.ClozePhrase;
 import com.hsk.app.practice.PracticeRepository.QuizCandidate;
 import com.hsk.app.speech.SpeechRepository;
 import com.hsk.app.speech.SpeechRepository.SpeechAttemptSummary;
+import com.hsk.app.speech.ToneSandhiNormalizer;
+import com.hsk.app.speech.ToneSandhiNormalizer.SandhiSyllable;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -101,6 +106,8 @@ public class PracticeService {
                 }
             }
             candidates = new ArrayList<>(merged.values());
+        } else if ("confusable_choice".equals(request.mode()) || "confusable_handwriting".equals(request.mode())) {
+            candidates = buildConfusableCandidatePool(request.level(), request.focusWeak(), count);
         } else {
             boolean requireAudio = "listening".equals(request.mode());
             candidates = repository.findCandidates(
@@ -159,6 +166,142 @@ public class PracticeService {
 
         long sessionId = repository.createSession(hskLevel, "lesson_checkpoint", questions.size(), lessonId);
         return new QuizSessionDto(sessionId, hskLevel, "lesson_checkpoint", questions);
+    }
+
+    /**
+     * Starts a targeted 2-character tone-pair or sandhi drill session drawing HSK words matching
+     * the requested canonical tone pair or sandhi rule.
+     *
+     * @param request tone-pair drill parameters
+     * @return created drill session with matching questions
+     */
+    @Transactional
+    public QuizSessionDto startTonePairDrill(StartTonePairDrillRequest request) {
+        int count = Math.clamp(request.count(), 1, 20);
+        boolean requireAudio = "listening".equals(request.drillMode());
+        String sandhiRule = safeText(request.sandhiRule());
+
+        List<QuizCandidate> matches = filterTonePairCandidates(
+                repository.findTwoCharCandidates(request.level(), requireAudio),
+                request.firstTone(),
+                request.secondTone(),
+                sandhiRule,
+                count);
+
+        if (matches.size() < count && request.level() > 0) {
+            Set<Long> seenIds = new LinkedHashSet<>();
+            for (QuizCandidate m : matches) {
+                seenIds.add(m.id());
+            }
+            List<QuizCandidate> fallback = filterTonePairCandidates(
+                    repository.findTwoCharCandidates(0, requireAudio),
+                    request.firstTone(),
+                    request.secondTone(),
+                    sandhiRule,
+                    count);
+            for (QuizCandidate cand : fallback) {
+                if (matches.size() >= count) {
+                    break;
+                }
+                if (seenIds.add(cand.id())) {
+                    matches.add(cand);
+                }
+            }
+        }
+
+        List<QuizQuestionDto> questions = new ArrayList<>(count);
+        for (QuizCandidate candidate : matches) {
+            if (questions.size() >= count) {
+                break;
+            }
+            QuizQuestionDto q = buildQuestion(candidate, request.drillMode(), request.level());
+            if (q != null) {
+                questions.add(q);
+            }
+        }
+
+        String modeLabel = sandhiRule.isEmpty()
+                ? "tone_pair_" + request.firstTone() + "_" + request.secondTone()
+                : "tone_pair_" + sandhiRule;
+        long sessionId = repository.createSession(request.level(), modeLabel, questions.size());
+        return new QuizSessionDto(sessionId, request.level(), modeLabel, questions);
+    }
+
+    /**
+     * Filters 2-character candidates down to those matching either a sandhi rule or canonical tone pair.
+     *
+     * @param candidates raw 2-character candidates
+     * @param firstTone target first canonical tone (1–4)
+     * @param secondTone target second canonical tone (1–4)
+     * @param sandhiRule optional sandhi rule key
+     * @param limit maximum matches to collect
+     * @return mutable list of matching candidates
+     */
+    private List<QuizCandidate> filterTonePairCandidates(
+            List<QuizCandidate> candidates,
+            int firstTone,
+            int secondTone,
+            String sandhiRule,
+            int limit) {
+        List<QuizCandidate> matches = new ArrayList<>(limit);
+        for (QuizCandidate cand : candidates) {
+            if (matches.size() >= limit) {
+                break;
+            }
+            List<String> hanzi = ToneSandhiNormalizer.extractHanziCharacters(cand.simplified());
+            if (hanzi.size() != 2) {
+                continue;
+            }
+            List<SandhiSyllable> syllables = ToneSandhiNormalizer.normalize(
+                    cand.simplified(), cand.pinyinNumbered());
+            if (syllables.size() != 2) {
+                continue;
+            }
+            SandhiSyllable s0 = syllables.get(0);
+            SandhiSyllable s1 = syllables.get(1);
+            if (matchesTonePairRule(s0, s1, firstTone, secondTone, sandhiRule)) {
+                matches.add(cand);
+            }
+        }
+        return matches;
+    }
+
+    /**
+     * Evaluates whether a 2-syllable word satisfies the requested tone-pair or sandhi drill criterion.
+     *
+     * @param s0 first syllable metadata
+     * @param s1 second syllable metadata
+     * @param firstTone canonical first tone
+     * @param secondTone canonical second tone
+     * @param sandhiRule optional sandhi rule identifier
+     * @return {@code true} if the word matches
+     */
+    private boolean matchesTonePairRule(
+            SandhiSyllable s0,
+            SandhiSyllable s1,
+            int firstTone,
+            int secondTone,
+            String sandhiRule) {
+        if ("third_tone_sandhi".equals(sandhiRule)) {
+            return s0.canonicalTone() == 3 && s1.canonicalTone() == 3;
+        }
+        if ("bu_sandhi".equals(sandhiRule)) {
+            return "不".equals(s0.character())
+                    && (s0.canonicalTone() == 4 || s0.spokenTone() == 2)
+                    && s1.canonicalTone() == 4;
+        }
+        if ("yi_to_t2".equals(sandhiRule)) {
+            return "一".equals(s0.character())
+                    && (s0.canonicalTone() == 1 || s0.spokenTone() == 2)
+                    && s1.canonicalTone() == 4;
+        }
+        if ("yi_to_t4".equals(sandhiRule)) {
+            return "一".equals(s0.character())
+                    && (s0.canonicalTone() == 1 || s0.spokenTone() == 4)
+                    && s1.canonicalTone() >= 1
+                    && s1.canonicalTone() <= 3;
+        }
+        return s0.canonicalTone() == firstTone && s1.canonicalTone() == secondTone;
     }
 
     /**
@@ -328,6 +471,41 @@ public class PracticeService {
             qType = "hanzi_to_meaning";
         }
 
+        if ("confusable_choice".equals(qType)) {
+            List<String> opts = buildConfusableWordOptions(target, levelFilter);
+            return new QuizQuestionDto(
+                    target.id(),
+                    "confusable_choice",
+                    target.definition(),
+                    target.pinyinTone() + " · Distinguish confusable / homophone Hanzi",
+                    opts,
+                    null,
+                    List.of(),
+                    0,
+                    target.audioClipKey());
+        }
+
+        if ("confusable_handwriting".equals(qType)) {
+            List<String> chars = extractHanziCharacters(target.simplified());
+            if (hasStrokeDataForAll(chars)) {
+                List<String> contrasts = gatherConfusableContrasts(target, 3);
+                String hint = target.pinyinTone() + (contrasts.isEmpty()
+                        ? " · Write from memory in strict stroke order"
+                        : " · Distinguish from: " + String.join(" / ", contrasts));
+                return new QuizQuestionDto(
+                        target.id(),
+                        "confusable_handwriting",
+                        target.definition(),
+                        hint,
+                        List.of(),
+                        null,
+                        List.of(),
+                        chars.size(),
+                        target.audioClipKey());
+            }
+            qType = "meaning_to_hanzi";
+        }
+
         if ("meaning_to_hanzi".equals(qType)) {
             return new QuizQuestionDto(
                     target.id(),
@@ -369,7 +547,9 @@ public class PracticeService {
         QuizCandidate target = maybeCandidate.get();
         String explanation = target.simplified() + " (" + target.pinyinTone() + ") — " + target.definition();
 
-        if ("handwriting".equals(sub.questionType()) || "dictation".equals(sub.questionType())) {
+        if ("handwriting".equals(sub.questionType())
+                || "dictation".equals(sub.questionType())
+                || "confusable_handwriting".equals(sub.questionType())) {
             return gradeWritingAnswer(sub, target, explanation);
         }
 
@@ -414,7 +594,7 @@ public class PracticeService {
         }
 
         String expected = switch (sub.questionType()) {
-            case "meaning_to_hanzi", "cloze" -> target.simplified();
+            case "meaning_to_hanzi", "cloze", "confusable_choice" -> target.simplified();
             case "tone" -> target.pinyinTone();
             default -> target.definition();
         };
@@ -514,7 +694,9 @@ public class PracticeService {
                     List.of(new CharacterGradeResult(targetChar, passed, score, summary)));
         }
 
-        if (("handwriting".equals(qType) || "dictation".equals(qType))
+        if (("handwriting".equals(qType)
+                || "dictation".equals(qType)
+                || "confusable_handwriting".equals(qType))
                 && sub.strokes() != null
                 && !sub.strokes().isEmpty()) {
             return gradeIncompleteLegacyMultiCharStrokes(sub, target, explanation, expectedChars);
@@ -607,6 +789,117 @@ public class PracticeService {
             opts.add(dist.simplified());
             if (opts.size() >= 4) {
                 break;
+            }
+        }
+        List<String> list = new ArrayList<>(opts);
+        Collections.shuffle(list, ThreadLocalRandom.current());
+        return list;
+    }
+
+    /**
+     * Builds a blended candidate pool prioritizing curated visual confusables and same-length
+     * HSK homophones before falling back to general candidates.
+     *
+     * @param level HSK level filter
+     * @param focusWeak whether to prioritize weak items in fallback
+     * @param count requested question count
+     * @return deduplicated candidate list
+     */
+    private List<QuizCandidate> buildConfusableCandidatePool(int level, boolean focusWeak, int count) {
+        Map<Long, QuizCandidate> merged = new LinkedHashMap<>();
+        List<String> curatedChars = handwritingService.getCuratedVisualConfusableCharacters();
+        List<QuizCandidate> visualPool = new ArrayList<>(
+                repository.findCandidatesBySimplifiedList(curatedChars, level));
+        List<QuizCandidate> homophonePool = new ArrayList<>(
+                repository.findCandidatesWithHomophones(level, count * 3));
+
+        int maxPool = Math.max(visualPool.size(), homophonePool.size());
+        for (int i = 0; i < maxPool; i++) {
+            if (i < visualPool.size()) {
+                QuizCandidate v = visualPool.get(i);
+                merged.putIfAbsent(v.id(), v);
+            }
+            if (i < homophonePool.size()) {
+                QuizCandidate h = homophonePool.get(i);
+                merged.putIfAbsent(h.id(), h);
+            }
+        }
+        if (merged.size() < count) {
+            for (QuizCandidate c : repository.findCandidates(level, focusWeak, false, count * 2)) {
+                merged.putIfAbsent(c.id(), c);
+            }
+        }
+        return new ArrayList<>(merged.values());
+    }
+
+    /**
+     * Gathers up to {@code limit} visually similar or homophone contrast forms for a target entry.
+     *
+     * @param target target vocabulary entry
+     * @param limit maximum contrast items to return
+     * @return ordered list of distinct contrast Chinese words or characters
+     */
+    private List<String> gatherConfusableContrasts(QuizCandidate target, int limit) {
+        Set<String> contrasts = new LinkedHashSet<>();
+        List<String> chars = extractHanziCharacters(target.simplified());
+        if (chars.size() == 1) {
+            Optional<ConfusableLookupResponse> confusables = handwritingService.findConfusables(chars.get(0));
+            if (confusables.isPresent()) {
+                for (ConfusableItemDto item : confusables.get().visuallySimilar()) {
+                    if (!item.character().equals(target.simplified())) {
+                        contrasts.add(item.character());
+                    }
+                    if (contrasts.size() >= limit) {
+                        return List.copyOf(contrasts);
+                    }
+                }
+                for (ConfusableItemDto item : confusables.get().homophones()) {
+                    if (!item.character().equals(target.simplified())) {
+                        contrasts.add(item.character());
+                    }
+                    if (contrasts.size() >= limit) {
+                        return List.copyOf(contrasts);
+                    }
+                }
+            }
+        }
+
+        String plain = PinyinNormalizer.toPlainPinyin(target.pinyinNumbered());
+        int charLen = target.simplified().codePointCount(0, target.simplified().length());
+        for (QuizCandidate hom : repository.findHomophoneDistractors(
+                target.id(), plain, target.pinyinNumbered(), charLen, 6)) {
+            if (!hom.simplified().equals(target.simplified())) {
+                contrasts.add(hom.simplified());
+            }
+            if (contrasts.size() >= limit) {
+                break;
+            }
+        }
+        return List.copyOf(contrasts);
+    }
+
+    /**
+     * Builds four shuffled Chinese word options prioritizing visual confusables and homophones.
+     *
+     * @param target target vocabulary entry
+     * @param levelFilter HSK level filter
+     * @return shuffled list of up to four distinct options
+     */
+    private List<String> buildConfusableWordOptions(QuizCandidate target, int levelFilter) {
+        Set<String> opts = new LinkedHashSet<>();
+        opts.add(target.simplified());
+        for (String contrast : gatherConfusableContrasts(target, 3)) {
+            opts.add(contrast);
+            if (opts.size() >= 4) {
+                break;
+            }
+        }
+        if (opts.size() < 4) {
+            for (QuizCandidate dist : repository.findDistractors(target.id(), levelFilter, 8)) {
+                opts.add(dist.simplified());
+                if (opts.size() >= 4) {
+                    break;
+                }
             }
         }
         List<String> list = new ArrayList<>(opts);

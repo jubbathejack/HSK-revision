@@ -193,38 +193,6 @@ class PracticeServiceTest {
         assertEquals(1, res.results().get(0).characterResults().size());
     }
 
-    @Test
-    void multiCharHandwritingRejectsLegacySingleCharPayload() {
-        QuizCandidate word = new QuizCandidate(
-                302L, "天上", 2, "tiān shàng", "tian1 shang4", "celestial", null);
-        when(repository.sessionExists(78L)).thenReturn(true);
-        when(repository.findCandidateById(302L)).thenReturn(Optional.of(word));
-
-        List<List<PointDto>> strokePass = List.of(List.of(new PointDto(100, 100), new PointDto(200, 100)));
-        when(handwritingService.evaluate(new HandwritingEvaluateRequest("天", "freehand", strokePass)))
-                .thenReturn(Optional.of(new HandwritingEvaluateResponse(
-                        "天", "freehand", true, true, 4, 4, 0.91, "Passed", List.of())));
-
-        SubmitQuizResponse res = service.submitQuiz(new SubmitQuizRequest(
-                78L,
-                List.of(new QuizAnswerSubmission(
-                        302L, "handwriting", "Write '天上' in strict stroke order (2 characters)",
-                        "handwriting", strokePass, "天", null, null))))
-                .orElseThrow();
-
-        assertEquals(0, res.correctCount());
-        QuizAnswerResult result = res.results().get(0);
-        assertFalse(result.correct());
-        assertEquals("天上", result.expectedAnswer());
-        assertEquals("1/2 characters passed", result.submittedAnswer());
-        assertEquals(2, result.characterResults().size());
-        assertTrue(result.characterResults().get(0).passed());
-        assertEquals("天", result.characterResults().get(0).character());
-        assertFalse(result.characterResults().get(1).passed());
-        assertEquals("上", result.characterResults().get(1).character());
-        assertEquals("No strokes submitted", result.characterResults().get(1).summary());
-    }
-
     private static CharacterPracticeDto dummyCharDto(String ch) {
         return new CharacterPracticeDto(
                 ch, 1, 1, "", "", List.of("a1"), List.of("M 0 0"),

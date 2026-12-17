@@ -102,6 +102,20 @@ public class SpeechRepository {
     }
 
     /**
+     * Loads recent serialized {@code syllable_details_json} payloads from {@code speech_attempts}
+     * for 4×4 tone-pair and sandhi mastery aggregation.
+     *
+     * @param limit maximum attempt rows to inspect
+     * @return list of raw JSON strings ordered most recent first
+     */
+    public List<String> findAllSyllableDetailsJson(int limit) {
+        return jdbcTemplate.queryForList(
+                "SELECT syllable_details_json FROM speech_attempts ORDER BY id DESC LIMIT ?",
+                String.class,
+                Math.max(1, limit));
+    }
+
+    /**
      * Persists a graded pronunciation evaluation attempt in {@code speech_attempts} and returns its
      * generated primary key.
      *

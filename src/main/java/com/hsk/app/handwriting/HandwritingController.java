@@ -1,9 +1,12 @@
 package com.hsk.app.handwriting;
 
 import com.hsk.app.handwriting.HandwritingModels.CharacterPracticeDto;
+import com.hsk.app.handwriting.HandwritingModels.ComponentLookupResponse;
+import com.hsk.app.handwriting.HandwritingModels.ConfusableLookupResponse;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateRequest;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateResponse;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingTargetSummary;
+import com.hsk.app.handwriting.HandwritingModels.RadicalSummary;
 import com.hsk.app.handwriting.HandwritingModels.StrokeCheckRequest;
 import com.hsk.app.handwriting.HandwritingModels.StrokeCheckResponse;
 import jakarta.validation.Valid;
@@ -43,9 +46,14 @@ public class HandwritingController {
     }
 
     /**
-     * Lists HSK characters available for handwriting practice.
+     * Lists HSK characters available for handwriting practice with optional radical, component, and
+     * stroke-count filters.
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
+     * @param radical optional exact Kangxi radical filter
+     * @param component optional radical or IDS component filter
+     * @param minStrokes optional inclusive minimum stroke count
+     * @param maxStrokes optional inclusive maximum stroke count
      * @param limit page size (1–200)
      * @param offset pagination offset
      * @return list of character summaries
@@ -53,9 +61,53 @@ public class HandwritingController {
     @GetMapping("/characters")
     public List<HandwritingTargetSummary> listCharacters(
             @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level,
+            @RequestParam(defaultValue = "") @Size(max = 4) String radical,
+            @RequestParam(defaultValue = "") @Size(max = 4) String component,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(64) int minStrokes,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(64) int maxStrokes,
             @RequestParam(defaultValue = "100") @Min(1) @Max(200) int limit,
             @RequestParam(defaultValue = "0") @Min(0) @Max(10000) int offset) {
-        return handwritingService.listCharacters(level, limit, offset);
+        return handwritingService.listCharacters(level, radical, component, minStrokes, maxStrokes, limit, offset);
+    }
+
+    /**
+     * Lists distinct Kangxi radicals represented in HSK 1–9 characters.
+     *
+     * @param level optional HSK level filter ({@code 0} for all levels 1–9)
+     * @return ordered list of radical summaries
+     */
+    @GetMapping("/radicals")
+    public List<RadicalSummary> listRadicals(
+            @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level) {
+        return handwritingService.listRadicals(level);
+    }
+
+    /**
+     * Finds all characters sharing a radical or IDS structural component, grouped by HSK level.
+     *
+     * @param component single radical or IDS component character
+     * @param level optional HSK level filter ({@code 0} for all levels)
+     * @return grouped component lookup response
+     */
+    @GetMapping("/components/lookup")
+    public ComponentLookupResponse lookupComponent(
+            @RequestParam @Size(min = 1, max = 4) String component,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level) {
+        return handwritingService.lookupComponent(component, level);
+    }
+
+    /**
+     * Finds visually similar characters and same-pinyin homophones for a target character.
+     *
+     * @param ch single UTF-8 CJK character
+     * @return confusable lookup response or HTTP 404 if unknown
+     */
+    @GetMapping("/confusables")
+    public ResponseEntity<ConfusableLookupResponse> getConfusables(
+            @RequestParam("char") @Size(min = 1, max = 4) String ch) {
+        return handwritingService.findConfusables(ch)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     /**
