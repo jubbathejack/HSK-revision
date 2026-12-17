@@ -34,9 +34,22 @@
           <button class="nav-btn" data-tab="practice">Practice</button>
           <button class="nav-btn" data-tab="progress">Progress</button>
         </nav>
+        <button id="profile-switcher-btn" type="button" class="btn-profile-pill" aria-label="Switch learner profile">
+          <span class="profile-avatar-dot profile-color-0" aria-hidden="true"></span>
+          <span class="profile-pill-name">Default</span>
+          <span class="profile-pill-caret" aria-hidden="true">▾</span>
+        </button>
         <button id="theme-toggle-btn" type="button" class="btn-theme-toggle" aria-label="Theme: Auto">◐ Auto</button>
       </div>
     </header>
+
+    <div id="offline-banner" class="status-banner status-banner-offline hidden" role="status" aria-live="polite">
+      <span>Offline mode — cached content remains readable; changes require the server.</span>
+    </div>
+    <div id="pwa-update-banner" class="status-banner status-banner-update hidden" role="status" aria-live="polite">
+      <span>A new version of HSK 3.0 Practice is ready.</span>
+      <button id="pwa-update-reload-btn" type="button" class="btn primary small">Update ready — Reload</button>
+    </div>
 
     <main class="main-content">
       <!-- LESSONS TAB -->
@@ -72,14 +85,38 @@
               <option value="speaking">Speaking (Say Word &amp; Tones)</option>
             </select>
           </div>
-          <div class="toolbar-actions">
-            <button id="srs-enroll-btn" class="btn secondary">Enroll Level</button>
-            <button id="srs-refresh-btn" class="btn primary">Start / Refresh</button>
+          <div class="toolbar-group">
+            <label for="srs-list-filter">List</label>
+            <select id="srs-list-filter" aria-label="Filter flashcards by custom word list">
+              <option value="">All Words</option>
+            </select>
           </div>
-          <div id="srs-counts" class="pill-row"></div>
+          <label class="checkbox-label">
+            <input id="srs-leeches-only" type="checkbox">
+            Leeches only
+          </label>
+          <div class="toolbar-actions">
+            <button id="srs-enroll-btn" type="button" class="btn secondary">Enroll Level</button>
+            <button id="srs-refresh-btn" type="button" class="btn primary">Start / Refresh</button>
+            <button id="srs-settings-btn" type="button" class="btn secondary">SRS Settings</button>
+            <button id="srs-manage-btn" type="button" class="btn secondary">Manage Cards</button>
+          </div>
+          <div class="srs-toolbar-meta">
+            <span id="srs-meta-pill" class="pill srs-meta-pill">SM-2</span>
+            <div id="srs-counts" class="pill-row"></div>
+          </div>
         </div>
 
         <div id="srs-stage" class="srs-stage"></div>
+        <div class="srs-shortcut-bar muted" aria-label="Keyboard shortcuts">
+          <span><kbd>Space</kbd> reveal</span>
+          <span aria-hidden="true">·</span>
+          <span><kbd>1</kbd>–<kbd>4</kbd> rate</span>
+          <span aria-hidden="true">·</span>
+          <span><kbd>R</kbd> play</span>
+          <span aria-hidden="true">·</span>
+          <span><kbd>S</kbd> slow</span>
+        </div>
       </section>
 
       <!-- HANDWRITING TAB -->
@@ -180,7 +217,11 @@
             <input id="dict-cedict" type="checkbox" checked>
             Include CC-CEDICT
           </label>
-          <button id="dict-search-btn" class="btn primary">Search</button>
+          <button id="dict-search-btn" type="button" class="btn primary">Search</button>
+          <div class="toolbar-actions dict-extra-actions">
+            <button id="open-all-notes-btn" type="button" class="btn secondary">All Notes</button>
+            <button id="open-wordlists-btn" type="button" class="btn secondary">Word Lists</button>
+          </div>
         </div>
 
         <div id="dict-summary" class="muted section-meta"></div>
@@ -220,6 +261,7 @@
         <div class="practice-subnav card">
           <button id="practice-view-standard-btn" type="button" class="btn primary small">Standard Quizzes</button>
           <button id="practice-view-tonepair-btn" type="button" class="btn secondary small">4×4 Tone-Pair &amp; Sandhi Trainer</button>
+          <button id="practice-mode-mock-exam" type="button" class="btn secondary small">Timed Mock HSK Exam</button>
         </div>
         <div id="practice-standard-toolbar" class="toolbar card">
           <select id="quiz-level" aria-label="Quiz level">
@@ -231,6 +273,9 @@
             <option value="5">Level 5</option>
             <option value="6">Level 6</option>
             <option value="7">Level 7–9</option>
+          </select>
+          <select id="quiz-list-filter" aria-label="Filter quiz by custom word list">
+            <option value="">All Words</option>
           </select>
           <select id="quiz-mode" aria-label="Quiz mode">
             <option value="mixed">Mixed Practice</option>
@@ -255,9 +300,10 @@
             <input id="quiz-weak" type="checkbox">
             Focus Weak Items
           </label>
-          <button id="quiz-start-btn" class="btn primary">Start Quiz</button>
+          <button id="quiz-start-btn" type="button" class="btn primary">Start Quiz</button>
         </div>
         <div id="tone-pair-trainer-panel" class="hidden"></div>
+        <div id="mock-exam-root" class="hidden"></div>
         <div id="quiz-stage" class="card quiz-stage">
           <p class="muted">Configure your level and question style above, then tap <strong>Start Quiz</strong>.</p>
         </div>
@@ -266,6 +312,7 @@
       <!-- PROGRESS TAB -->
       <section id="tab-progress" class="tab-panel">
         <div id="progress-dashboard" class="progress-stack"></div>
+        <div id="progress-analytics-root" class="progress-analytics-root"></div>
       </section>
     </main>
 
@@ -293,6 +340,8 @@
       <div id="modal-body" class="modal-body"></div>
     </div>
   </div>
+
+  <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
 
   <script type="module" src="/js/app.js"></script>
 </body>

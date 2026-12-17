@@ -313,5 +313,11 @@ export function createReaderController({
   return {
     init,
     onTabActivated,
+    reloadIfAnalyzed: () => {
+      if (lastAnalysis && textareaEl && textareaEl.value.trim()) {
+        return analyzePassage();
+      }
+      return Promise.resolve();
+    },
   };
 }

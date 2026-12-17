@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v1';
+const CACHE_VERSION = 'hsk-pwa-v2';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const AUDIO_CACHE = `${CACHE_VERSION}-audio`;
@@ -14,7 +14,6 @@ const EXPECTED_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, AUDIO_CACHE]);
 
 /**
  * Core app shell assets precached during install.
- * Wave 2 integration can append additional /js/*.js modules here cleanly.
  */
 const APP_SHELL_ASSETS = [
   '/',
@@ -23,21 +22,27 @@ const APP_SHELL_ASSETS = [
   '/manifest.webmanifest',
   '/icon.svg',
   '/fonts/LXGWWenKaiGB-Regular.woff2',
+  '/js/analytics.js',
   '/js/api.js',
   '/js/app.js',
   '/js/audio.js',
   '/js/canvas.js',
   '/js/components.js',
   '/js/lessons.js',
+  '/js/mock-exam.js',
   '/js/multi-char-writer.js',
+  '/js/notes.js',
   '/js/pcm-worklet.js',
+  '/js/profiles.js',
   '/js/pwa.js',
   '/js/reader.js',
   '/js/speech.js',
+  '/js/srs-controls.js',
   '/js/theme-init.js',
   '/js/theme.js',
   '/js/tone-calibration.js',
   '/js/tone-pairs.js',
+  '/js/wordlists.js',
 ];
 
 /**

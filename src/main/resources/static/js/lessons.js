@@ -1289,5 +1289,12 @@ export function createLessonsController(deps) {
     },
     openLesson,
     stopAnimations,
+    reset: () => backToDirectory().catch((err) => {
+      const root = getRoot();
+      if (root) {
+        clearNode(root);
+        root.appendChild(el('p', { className: 'muted' }, [err.message]));
+      }
+    }),
   };
 }

@@ -1,19 +1,26 @@
+import { createAnalyticsController } from './analytics.js';
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
 import { createComponentExplorerController } from './components.js';
 import { createLessonsController } from './lessons.js';
+import { createMockExamController } from './mock-exam.js';
 import {
   createMultiCharWriter,
   cycleAutoAdvanceDelayMs,
   formatAutoAdvanceLabel,
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
+import { createNotesWidget, openAllNotesModal } from './notes.js';
+import { createProfilesController } from './profiles.js';
+import { initPwa } from './pwa.js';
 import { createReaderController } from './reader.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
+import { bindFlashcardShortcuts, createSrsControlsController } from './srs-controls.js';
 import { initThemeToggle } from './theme.js';
 import { createToneCalibrationController } from './tone-calibration.js';
 import { createTonePairController } from './tone-pairs.js';
+import { createEntryListTagger, createWordListsController } from './wordlists.js';
 
 const activeSpeechWidgets = {
   modal: new Set(),
@@ -138,12 +145,63 @@ function hskBadge(level) {
 }
 
 // =========================================================================
+// TOAST NOTIFICATIONS
+// =========================================================================
+
+function showToast(message, variant = 'info') {
+  if (!message) return;
+  const host = document.getElementById('toast-container');
+  if (!host) return;
+  const normalized = variant === 'ok' || variant === 'success'
+    ? 'ok'
+    : variant === 'error' || variant === 'bad'
+      ? 'bad'
+      : variant === 'warning' || variant === 'warn'
+        ? 'warn'
+        : 'info';
+  const toast = el('div', {
+    className: `toast toast-${normalized}`,
+    role: 'status',
+    onClick: () => toast.remove(),
+  }, [String(message)]);
+  host.appendChild(toast);
+  while (host.childElementCount > 4) {
+    host.removeChild(host.firstChild);
+  }
+  window.setTimeout(() => {
+    if (toast.parentNode) {
+      toast.remove();
+    }
+  }, 4200);
+}
+
+// =========================================================================
 // TAB NAVIGATION & MODAL
 // =========================================================================
 
+let activeTab = 'lessons';
 const modal = document.getElementById('detail-modal');
 const modalTitle = document.getElementById('modal-title');
 const modalBody = document.getElementById('modal-body');
+const activeModalWidgets = new Set();
+
+function registerModalWidget(widget) {
+  if (widget && typeof widget.dispose === 'function') {
+    activeModalWidgets.add(widget);
+  }
+  return widget;
+}
+
+function disposeModalWidgets() {
+  for (const widget of activeModalWidgets) {
+    try {
+      widget.dispose();
+    } catch {
+      // Ignore cleanup errors on detached nodes.
+    }
+  }
+  activeModalWidgets.clear();
+}
 
 function openModal(title, contentNode) {
   disposeSpeechWidgets('modal');
@@ -155,6 +213,7 @@ function openModal(title, contentNode) {
 
 function closeModal() {
   disposeSpeechWidgets('modal');
+  disposeModalWidgets();
   toneCalibration.dispose();
   audioPlayer.stop();
   modal.classList.add('hidden');
@@ -162,16 +221,30 @@ function closeModal() {
 
 document.getElementById('modal-close-btn').addEventListener('click', closeModal);
 document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && modal && !modal.classList.contains('hidden')) {
+    ev.preventDefault();
+    closeModal();
+  }
+});
 
 function switchTab(tabName) {
+  activeTab = tabName;
   audioPlayer.stop();
   disposeSpeechWidgets('main');
   lessonsController.stopAnimations();
   hwState.canvas?.stopAnimation();
   clearHwAutoAdvance();
+  if (mockExamController) {
+    mockExamController.dispose();
+  }
   if (srsState.writer) {
     srsState.writer.dispose();
     srsState.writer = null;
+  }
+  if (srsState.activeNotesWidget) {
+    srsState.activeNotesWidget.dispose();
+    srsState.activeNotesWidget = null;
   }
   if (quizState.activeWriter) {
     quizState.activeWriter.dispose();
@@ -186,12 +259,14 @@ function switchTab(tabName) {
 
   if (tabName === 'lessons') {
     lessonsController.onTabActivated();
-  } else if (tabName === 'flashcards' && !srsState.loadedOnce) {
-    loadFlashcardSession().catch((err) => {
-      const stage = document.getElementById('srs-stage');
-      clearNode(stage);
-      stage.appendChild(el('p', { className: 'muted' }, [err.message]));
-    });
+  } else if (tabName === 'flashcards') {
+    if (!srsState.loadedOnce) {
+      loadFlashcardSession().catch((err) => {
+        const stage = document.getElementById('srs-stage');
+        clearNode(stage);
+        stage.appendChild(el('p', { className: 'muted' }, [err.message]));
+      });
+    }
   } else if (tabName === 'handwriting' && !hwState.loadedOnce) {
     loadHandwritingCharacters(0);
   } else if (tabName === 'dictionary' && !dictState.loadedOnce) {
@@ -200,11 +275,15 @@ function switchTab(tabName) {
     searchPhrases(0);
   } else if (tabName === 'reader') {
     readerController.onTabActivated();
-  } else if (tabName === 'practice' && quizState.subView === 'tone_pairs') {
-    tonePairController.loadAndRenderMatrix(
-      document.getElementById('tone-pair-trainer-panel'),
-      { compact: false },
-    ).catch(() => {});
+  } else if (tabName === 'practice') {
+    if (quizState.subView === 'tone_pairs') {
+      tonePairController.loadAndRenderMatrix(
+        document.getElementById('tone-pair-trainer-panel'),
+        { compact: false },
+      ).catch(() => {});
+    } else if (quizState.subView === 'mock_exam') {
+      mockExamController.mount(document.getElementById('mock-exam-root'));
+    }
   } else if (tabName === 'progress') {
     loadProgress();
   }
@@ -220,11 +299,14 @@ document.querySelectorAll('.nav-btn').forEach((btn) => {
 
 async function showWordLookupModal(word) {
   try {
+    disposeModalWidgets();
     const data = await apiRequest(`/api/dictionary/lookup?word=${encodeURIComponent(word)}`);
     const container = el('div', { className: 'progress-stack' });
 
     if (data.hskMatches?.length) {
       for (const entry of data.hskMatches) {
+        const taggerSlot = el('div', { className: 'modal-tagger-slot' });
+        const notesSlot = el('div', { className: 'modal-notes-slot' });
         const card = el('div', { className: 'card' }, [
           el('div', { className: 'entry-top' }, [
             el('span', { className: 'hanzi-word', lang: 'zh-Hans' }, [entry.simplified]),
@@ -244,12 +326,28 @@ async function showWordLookupModal(word) {
             }, ['Full Entry & Phrases']),
             el('button', {
               className: 'btn primary small',
-              onClick: async () => {
+              onClick: async (ev) => {
                 await enrollEntry(entry.id, 'recognition');
+                ev.currentTarget.textContent = 'Enrolled ✓';
+                showToast(`Added "${entry.simplified}" to Flashcards.`, 'ok');
               },
             }, ['+ Flashcards']),
           ]),
+          taggerSlot,
+          notesSlot,
         ]);
+        if (entry.id) {
+          registerModalWidget(createEntryListTagger(taggerSlot, entry.id, {
+            apiRequest,
+            showToast,
+            onListsChanged: (lists) => syncWordListSelects(lists),
+          }));
+          registerModalWidget(createNotesWidget(notesSlot, entry.id, {
+            apiRequest,
+            showToast,
+            compact: true,
+          }));
+        }
         container.appendChild(card);
       }
     }
@@ -303,6 +401,7 @@ async function showWordLookupModal(word) {
 
 async function openEntryDetailModal(entryId) {
   try {
+    disposeModalWidgets();
     const detail = await apiRequest(`/api/dictionary/entries/${entryId}`);
     const container = el('div', { className: 'progress-stack' });
 
@@ -322,9 +421,11 @@ async function openEntryDetailModal(entryId) {
       el('div', { className: 'toolbar-actions' }, [
         el('button', {
           className: 'btn primary small',
-          onClick: async () => {
+          onClick: async (ev) => {
             await enrollEntry(detail.id, 'recognition');
             await enrollEntry(detail.id, 'recall');
+            ev.currentTarget.textContent = 'Enrolled in Flashcards ✓';
+            showToast(`Enrolled "${detail.simplified}" in Flashcards.`, 'ok');
           },
         }, [detail.enrolledInSrs ? 'Enrolled in Flashcards ✓' : '+ Add to Flashcards']),
         el('button', {
@@ -344,9 +445,25 @@ async function openEntryDetailModal(entryId) {
       ]),
     ]);
 
+    const taggerHost = el('div', { className: 'modal-tagger-slot' });
+    headerCard.appendChild(taggerHost);
+    registerModalWidget(createEntryListTagger(taggerHost, detail.id, {
+      apiRequest,
+      showToast,
+      onListsChanged: (lists) => syncWordListSelects(lists),
+    }));
+
     const speechHost = el('div', { className: 'modal-speech-box hidden' });
     headerCard.appendChild(speechHost);
     container.appendChild(headerCard);
+
+    const notesHost = el('div', { className: 'modal-notes-slot' });
+    registerModalWidget(createNotesWidget(notesHost, detail.id, {
+      apiRequest,
+      showToast,
+      compact: false,
+    }));
+    container.appendChild(notesHost);
 
     if (detail.readings?.length) {
       getSpeechCapabilities()
@@ -835,7 +952,7 @@ if (hwAutoAdvanceBtn) {
 document.getElementById('hw-submit-btn').addEventListener('click', evaluateFullHandwriting);
 
 // =========================================================================
-// FLASHCARDS (SM-2)
+// FLASHCARDS (SM-2 / FSRS)
 // =========================================================================
 
 const srsState = {
@@ -845,7 +962,12 @@ const srsState = {
   revealed: false,
   cardStartedAt: Date.now(),
   writer: null,
+  activeNotesWidget: null,
+  activeCard: null,
+  activeAudioClipKey: null,
+  revealCurrentCard: null,
   suggestedRating: null,
+  submittingReview: false,
 };
 
 async function loadFlashcardSession() {
@@ -855,22 +977,52 @@ async function loadFlashcardSession() {
     srsState.writer.dispose();
     srsState.writer = null;
   }
+  if (srsState.activeNotesWidget) {
+    srsState.activeNotesWidget.dispose();
+    srsState.activeNotesWidget = null;
+  }
   srsState.loadedOnce = true;
   const level = document.getElementById('srs-level').value;
   const cardType = document.getElementById('srs-type').value;
-  const session = await apiRequest(
-    `/api/flashcards/session?level=${level}&cardType=${cardType}&dueLimit=30&newLimit=15`,
-  );
+  const listIdVal = document.getElementById('srs-list-filter')?.value || '';
+  const leechesOnly = Boolean(document.getElementById('srs-leeches-only')?.checked);
+
+  const params = new URLSearchParams({ level, cardType });
+  if (listIdVal) {
+    params.set('listId', listIdVal);
+  }
+  if (leechesOnly) {
+    params.set('leechesOnly', 'true');
+  }
+  const session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+
+  const metaPill = document.getElementById('srs-meta-pill');
+  if (metaPill) {
+    const schedLabel = session.activeScheduler === 'fsrs' ? 'FSRS-5' : 'SM-2';
+    metaPill.textContent = `${schedLabel} · Reviews ${session.reviewsDoneToday ?? 0}/${session.dailyReviewLimit ?? 100} · New ${session.newStudiedToday ?? 0}/${session.dailyNewLimit ?? 20}`;
+  }
 
   const counts = document.getElementById('srs-counts');
   clearNode(counts);
   counts.appendChild(el('span', { className: 'pill' }, [`Due: ${session.dueNowCount}`]));
   counts.appendChild(el('span', { className: 'pill' }, [`New: ${session.newAvailableCount}`]));
   counts.appendChild(el('span', { className: 'pill' }, [`Enrolled: ${session.totalEnrolledCount}`]));
+  if (session.leechCount > 0) {
+    counts.appendChild(el('span', { className: 'pill leech-pill' }, [`Leeches: ${session.leechCount}`]));
+  }
+  if (session.suspendedCount > 0) {
+    counts.appendChild(el('span', { className: 'pill suspended-pill' }, [`Suspended: ${session.suspendedCount}`]));
+  }
+  if (session.buriedCount > 0) {
+    counts.appendChild(el('span', { className: 'pill buried-pill' }, [`Buried: ${session.buriedCount}`]));
+  }
 
   srsState.queue = session.cards || [];
   srsState.index = 0;
   srsState.revealed = false;
+  srsState.activeCard = null;
+  srsState.activeAudioClipKey = null;
+  srsState.revealCurrentCard = null;
   renderCurrentFlashcard();
 }
 
@@ -881,10 +1033,17 @@ async function renderCurrentFlashcard() {
     srsState.writer.dispose();
     srsState.writer = null;
   }
+  if (srsState.activeNotesWidget) {
+    srsState.activeNotesWidget.dispose();
+    srsState.activeNotesWidget = null;
+  }
   const stage = document.getElementById('srs-stage');
   clearNode(stage);
 
   if (srsState.index >= srsState.queue.length) {
+    srsState.activeCard = null;
+    srsState.activeAudioClipKey = null;
+    srsState.revealCurrentCard = null;
     stage.appendChild(el('div', { className: 'card flashcard' }, [
       el('h2', {}, ['Session Complete!']),
       el('p', { className: 'muted' }, ['All queued cards for this session are finished.']),
@@ -894,13 +1053,23 @@ async function renderCurrentFlashcard() {
   }
 
   const card = srsState.queue[srsState.index];
+  srsState.activeCard = card;
   srsState.cardStartedAt = Date.now();
   srsState.suggestedRating = null;
 
   const primaryReading = card.readings[0] || { pinyinTone: '', fullDefinition: '' };
+  srsState.activeAudioClipKey = primaryReading.audioClipKey || null;
+
+  const headerBadges = el('div', { className: 'flashcard-header-badges' }, [
+    hskBadge(card.hskLevel),
+    card.leech
+      ? el('span', { className: 'pill leech-pill' }, [`Leech · ${card.lapses} lapses`])
+      : null,
+  ]);
+
   const wrapper = el('div', { className: 'card flashcard' }, [
     el('div', { className: 'entry-top' }, [
-      hskBadge(card.hskLevel),
+      headerBadges,
       el('span', { className: 'pill' }, [`${card.cardType} · ${srsState.index + 1}/${srsState.queue.length}`]),
     ]),
   ]);
@@ -937,7 +1106,7 @@ async function renderCurrentFlashcard() {
     wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [
       dictAudio || el('span', { className: 'muted' }, ['Audio unavailable for this entry — write from definition']),
     ]));
-    wrapper.appendChild(el('div', { className: 'muted' }, [
+    wrapper.appendChild(el('div', { className: 'muted', lang: 'zh-Hans' }, [
       `听写 Dictation · Write all ${charCount} character${charCount === 1 ? '' : 's'} freehand in strict stroke order`,
     ]));
   } else if (card.cardType === 'speaking') {
@@ -972,7 +1141,7 @@ async function renderCurrentFlashcard() {
         }
         srsState.suggestedRating = recRating;
         suggestionBanner.className = `feedback-banner speech-suggestion-banner ${res.passed ? 'ok' : 'bad'}`;
-        suggestionBanner.textContent = `Score ${pct}% — suggested SM-2 rating: ${recLabel}`;
+        suggestionBanner.textContent = `Score ${pct}% — suggested rating: ${recLabel}`;
         updateSuggestedHighlight();
       },
     });
@@ -989,6 +1158,10 @@ async function renderCurrentFlashcard() {
 
   const renderBackContent = () => {
     clearNode(backHost);
+    if (srsState.activeNotesWidget) {
+      srsState.activeNotesWidget.dispose();
+      srsState.activeNotesWidget = null;
+    }
     backHost.appendChild(el('hr', { className: 'flashcard-divider' }));
     if (card.cardType !== 'recognition' && card.cardType !== 'speaking') {
       backHost.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
@@ -1020,23 +1193,37 @@ async function renderCurrentFlashcard() {
       ]));
     }
 
+    if (card.entryId) {
+      const backNotesHost = el('div', { className: 'flashcard-notes-slot' });
+      srsState.activeNotesWidget = createNotesWidget(backNotesHost, card.entryId, {
+        apiRequest,
+        showToast,
+        compact: true,
+      });
+      backHost.appendChild(backNotesHost);
+    }
+
     backHost.appendChild(el('div', { className: 'rating-row' }, [
       el('button', {
+        type: 'button',
         className: `btn again${srsState.suggestedRating === 1 ? ' suggested-rating' : ''}`,
         'data-rating': '1',
         onClick: () => submitCardReview(card.cardId, 1),
       }, ['Again']),
       el('button', {
+        type: 'button',
         className: `btn hard${srsState.suggestedRating === 2 ? ' suggested-rating' : ''}`,
         'data-rating': '2',
         onClick: () => submitCardReview(card.cardId, 2),
       }, ['Hard']),
       el('button', {
+        type: 'button',
         className: `btn good${srsState.suggestedRating === 3 ? ' suggested-rating' : ''}`,
         'data-rating': '3',
         onClick: () => submitCardReview(card.cardId, 3),
       }, ['Good']),
       el('button', {
+        type: 'button',
         className: `btn primary${srsState.suggestedRating === 4 ? ' suggested-rating' : ''}`,
         'data-rating': '4',
         onClick: () => submitCardReview(card.cardId, 4),
@@ -1053,6 +1240,7 @@ async function renderCurrentFlashcard() {
     }
     renderBackContent();
   };
+  srsState.revealCurrentCard = revealCard;
 
   // Multi-character sequential freehand writer for handwriting, recall, and dictation cards
   if (card.cardType === 'handwriting' || card.cardType === 'recall' || card.cardType === 'dictation') {
@@ -1107,37 +1295,109 @@ async function renderCurrentFlashcard() {
   }
   wrapper.appendChild(backHost);
 
+  const buryBtn = el('button', {
+    type: 'button',
+    className: 'btn secondary small',
+    onClick: async () => {
+      buryBtn.disabled = true;
+      suspendBtn.disabled = true;
+      try {
+        await srsControlsController.buryCard(card.cardId);
+        srsState.index += 1;
+        srsState.revealed = false;
+        renderCurrentFlashcard();
+      } catch {
+        buryBtn.disabled = false;
+        suspendBtn.disabled = false;
+      }
+    },
+  }, ['Bury until tomorrow']);
+
+  const suspendBtn = el('button', {
+    type: 'button',
+    className: 'btn secondary small',
+    onClick: async () => {
+      buryBtn.disabled = true;
+      suspendBtn.disabled = true;
+      try {
+        await srsControlsController.suspendCard(card.cardId, true);
+        srsState.index += 1;
+        srsState.revealed = false;
+        renderCurrentFlashcard();
+      } catch {
+        buryBtn.disabled = false;
+        suspendBtn.disabled = false;
+      }
+    },
+  }, ['Suspend']);
+
+  wrapper.appendChild(el('div', { className: 'flashcard-card-actions' }, [
+    buryBtn,
+    suspendBtn,
+  ]));
+
   stage.appendChild(wrapper);
 }
 
 async function submitCardReview(cardId, rating) {
-  if (srsState.writer) {
-    srsState.writer.dispose();
-    srsState.writer = null;
+  if (srsState.submittingReview) return;
+  srsState.submittingReview = true;
+  try {
+    if (srsState.writer) {
+      srsState.writer.dispose();
+      srsState.writer = null;
+    }
+    if (srsState.activeNotesWidget) {
+      srsState.activeNotesWidget.dispose();
+      srsState.activeNotesWidget = null;
+    }
+    const responseTimeMs = Math.min(600000, Math.max(0, Date.now() - srsState.cardStartedAt));
+    await apiRequest('/api/flashcards/review', {
+      method: 'POST',
+      body: JSON.stringify({ cardId, rating, responseTimeMs }),
+    });
+    srsState.index += 1;
+    srsState.revealed = false;
+    renderCurrentFlashcard();
+  } catch (err) {
+    showToast(err.message || 'Could not record review.', 'error');
+  } finally {
+    srsState.submittingReview = false;
   }
-  const responseTimeMs = Math.min(600000, Math.max(0, Date.now() - srsState.cardStartedAt));
-  await apiRequest('/api/flashcards/review', {
-    method: 'POST',
-    body: JSON.stringify({ cardId, rating, responseTimeMs }),
-  });
-  srsState.index += 1;
-  srsState.revealed = false;
-  renderCurrentFlashcard();
 }
 
 document.getElementById('srs-refresh-btn').addEventListener('click', loadFlashcardSession);
+document.getElementById('srs-list-filter')?.addEventListener('change', loadFlashcardSession);
+document.getElementById('srs-leeches-only')?.addEventListener('change', loadFlashcardSession);
+document.getElementById('srs-settings-btn')?.addEventListener('click', () => {
+  srsControlsController.openSettingsModal();
+});
+document.getElementById('srs-manage-btn')?.addEventListener('click', () => {
+  srsControlsController.openManageModal('leeches');
+});
 document.getElementById('srs-enroll-btn').addEventListener('click', async () => {
+  const listIdVal = document.getElementById('srs-list-filter')?.value || '';
   const levelVal = Number(document.getElementById('srs-level').value) || 1;
   const typeVal = document.getElementById('srs-type').value;
   const cardType = typeVal === 'all' ? 'recognition' : typeVal;
-  const res = await apiRequest('/api/flashcards/enroll', {
-    method: 'POST',
-    body: JSON.stringify({ level: levelVal, cardType }),
-  });
-  await loadFlashcardSession();
-  openModal('Deck Enrolled', el('p', {}, [
-    `Added ${res.enrolledCount} new ${cardType} cards for HSK Level ${formatHskLevel(levelVal)} (Total in deck: ${res.totalCardsForScope}).`,
-  ]));
+  const payload = listIdVal
+    ? { listId: Number(listIdVal), cardType }
+    : { level: levelVal, cardType };
+  try {
+    const res = await apiRequest('/api/flashcards/enroll', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    await loadFlashcardSession();
+    const scopeLabel = listIdVal
+      ? 'selected custom word list'
+      : `HSK Level ${formatHskLevel(levelVal)}`;
+    openModal('Deck Enrolled', el('p', {}, [
+      `Added ${res.enrolledCount} new ${cardType} cards for ${scopeLabel} (Total in deck: ${res.totalCardsForScope}).`,
+    ]));
+  } catch (err) {
+    showToast(err.message || 'Could not enroll flashcards.', 'error');
+  }
 });
 
 // =========================================================================
@@ -1225,6 +1485,16 @@ document.getElementById('dict-query').addEventListener('keydown', (e) => {
 });
 document.getElementById('dict-level').addEventListener('change', () => searchDictionary(0));
 document.getElementById('dict-type').addEventListener('change', () => searchDictionary(0));
+document.getElementById('open-all-notes-btn')?.addEventListener('click', () => {
+  openAllNotesModal({
+    apiRequest,
+    showToast,
+    openEntryDetail: (entryId) => openEntryDetailModal(entryId),
+  });
+});
+document.getElementById('open-wordlists-btn')?.addEventListener('click', () => {
+  wordListsController.openModal();
+});
 
 // =========================================================================
 // PHRASES
@@ -1284,22 +1554,45 @@ const quizState = {
   bannerText: '',
 };
 
-function setPracticeSubView(subView) {
-  quizState.subView = subView === 'tone_pairs' ? 'tone_pairs' : 'standard';
+function setPracticeSubView(subView, options = {}) {
+  const nextView = subView === 'tone_pairs' || subView === 'mock_exam' ? subView : 'standard';
+  if (quizState.subView === 'mock_exam' && nextView !== 'mock_exam' && mockExamController) {
+    mockExamController.dispose();
+  }
+  quizState.subView = nextView;
+
   const stdBtn = document.getElementById('practice-view-standard-btn');
   const tpBtn = document.getElementById('practice-view-tonepair-btn');
+  const mockBtn = document.getElementById('practice-mode-mock-exam');
   const stdToolbar = document.getElementById('practice-standard-toolbar');
   const tpPanel = document.getElementById('tone-pair-trainer-panel');
+  const mockRoot = document.getElementById('mock-exam-root');
+  const quizStage = document.getElementById('quiz-stage');
   if (!stdBtn || !tpBtn || !stdToolbar || !tpPanel) return;
 
-  const isTp = quizState.subView === 'tone_pairs';
-  stdBtn.className = isTp ? 'btn secondary small' : 'btn primary small';
+  const isStd = nextView === 'standard';
+  const isTp = nextView === 'tone_pairs';
+  const isMock = nextView === 'mock_exam';
+
+  stdBtn.className = isStd ? 'btn primary small' : 'btn secondary small';
   tpBtn.className = isTp ? 'btn primary small' : 'btn secondary small';
-  stdToolbar.classList.toggle('hidden', isTp);
+  if (mockBtn) {
+    mockBtn.className = isMock ? 'btn primary small' : 'btn secondary small';
+  }
+
+  stdToolbar.classList.toggle('hidden', !isStd);
   tpPanel.classList.toggle('hidden', !isTp);
+  if (mockRoot) {
+    mockRoot.classList.toggle('hidden', !isMock);
+  }
+  if (quizStage) {
+    quizStage.classList.toggle('hidden', isMock);
+  }
 
   if (isTp) {
     tonePairController.loadAndRenderMatrix(tpPanel, { compact: false }).catch(() => {});
+  } else if (isMock && mockRoot && mockExamController) {
+    mockExamController.mount(mockRoot, { initialLevel: options.initialLevel });
   }
 }
 
@@ -1326,17 +1619,33 @@ async function startQuiz() {
   const mode = document.getElementById('quiz-mode').value;
   const count = Number(document.getElementById('quiz-count').value);
   const focusWeak = document.getElementById('quiz-weak').checked;
+  const listIdVal = document.getElementById('quiz-list-filter')?.value || '';
+  const payload = { level, mode, count, focusWeak };
+  if (listIdVal) {
+    payload.listId = Number(listIdVal);
+  }
 
-  const session = await apiRequest('/api/practice/start', {
-    method: 'POST',
-    body: JSON.stringify({ level, mode, count, focusWeak }),
-  });
+  try {
+    const session = await apiRequest('/api/practice/start', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
 
-  quizState.session = session;
-  quizState.currentIndex = 0;
-  quizState.answers = [];
-  quizState.bannerText = '';
-  renderQuizQuestion();
+    quizState.session = session;
+    quizState.currentIndex = 0;
+    quizState.answers = [];
+    quizState.bannerText = '';
+    renderQuizQuestion();
+  } catch (err) {
+    const stage = document.getElementById('quiz-stage');
+    if (stage) {
+      clearNode(stage);
+      stage.appendChild(el('div', { className: 'feedback-banner bad' }, [
+        err.message || 'Could not start quiz.',
+      ]));
+    }
+    showToast(err.message || 'Could not start quiz.', 'error');
+  }
 }
 
 function renderQuizQuestion() {
@@ -1559,12 +1868,18 @@ async function submitQuizAnswers() {
 document.getElementById('quiz-start-btn').addEventListener('click', startQuiz);
 document.getElementById('practice-view-standard-btn')?.addEventListener('click', () => setPracticeSubView('standard'));
 document.getElementById('practice-view-tonepair-btn')?.addEventListener('click', () => setPracticeSubView('tone_pairs'));
+document.getElementById('practice-mode-mock-exam')?.addEventListener('click', () => setPracticeSubView('mock_exam'));
 
 // =========================================================================
 // PROGRESS & JSON BACKUP
 // =========================================================================
 
 async function loadProgress() {
+  const analyticsRoot = document.getElementById('progress-analytics-root');
+  if (analyticsRoot) {
+    analyticsController.loadAndRender(analyticsRoot).catch(() => {});
+  }
+
   const [summary, audioStatus] = await Promise.all([
     apiRequest('/api/progress/summary'),
     apiRequest('/api/audio/status').catch(() => null),
@@ -1576,7 +1891,7 @@ async function loadProgress() {
   clearNode(root);
 
   root.appendChild(el('div', { className: 'card' }, [
-    el('h2', { style: 'margin-top: 0;' }, ['Study Activity']),
+    el('h2', { className: 'lesson-section-heading' }, ['Study Activity']),
     el('div', { className: 'stats-grid' }, [
       statBox('Streak', `${summary.currentStreakDays} day(s)`),
       statBox('Reviews Today', summary.reviewsToday),
@@ -1621,23 +1936,31 @@ async function loadProgress() {
   root.appendChild(lessonsCard);
 
   const masteryCard = el('div', { className: 'card' }, [
-    el('h2', { style: 'margin-top: 0;' }, ['HSK 3.0 Level Mastery']),
+    el('h2', { className: 'lesson-section-heading' }, ['HSK 3.0 Level Mastery']),
   ]);
   for (const lvl of summary.levelMastery) {
-    const pctMastered = lvl.totalEntries ? (lvl.masteredEntries / lvl.totalEntries) * 100 : 0;
-    const pctLearning = lvl.totalEntries ? (lvl.learningEntries / lvl.totalEntries) * 100 : 0;
-    const track = el('div', { className: 'bar-track' }, [
-      el('div', { className: 'bar-mastered', style: `width: ${pctMastered}%` }),
-      el('div', { className: 'bar-learning', style: `width: ${pctLearning}%` }),
-    ]);
-    masteryCard.appendChild(el('div', { style: 'margin-bottom: 12px;' }, [
+    const studied = (lvl.masteredEntries || 0) + (lvl.learningEntries || 0);
+    const maxEntries = Math.max(1, lvl.totalEntries || 1);
+    const studiedBar = el('progress', {
+      className: 'curriculum-progress mastery-studied-progress',
+      value: String(studied),
+      max: String(maxEntries),
+      'aria-label': `HSK Level ${formatHskLevel(lvl.hskLevel)} mastered and learning progress`,
+    });
+    const masteredBar = el('progress', {
+      className: 'curriculum-progress mastery-mastered-progress',
+      value: String(lvl.masteredEntries || 0),
+      max: String(maxEntries),
+      'aria-label': `HSK Level ${formatHskLevel(lvl.hskLevel)} mastered progress`,
+    });
+    masteryCard.appendChild(el('div', { className: 'progress-level-block' }, [
       el('div', { className: 'entry-top' }, [
         el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
         el('span', { className: 'muted' }, [
           `${lvl.masteredEntries} mastered · ${lvl.learningEntries} learning · ${lvl.unseenEntries} unseen (of ${lvl.totalEntries})`,
         ]),
       ]),
-      track,
+      el('div', { className: 'mastery-bar-stack' }, [studiedBar, masteredBar]),
     ]));
   }
   root.appendChild(masteryCard);
@@ -1653,17 +1976,18 @@ async function loadProgress() {
   if (summary.weakItems?.length) {
     const weakCard = el('div', { className: 'card' }, [
       el('div', { className: 'entry-top' }, [
-        el('h2', { style: 'margin: 0;' }, ['Weak Items Needing Review']),
+        el('h2', { className: 'lesson-section-heading' }, ['Weak Items Needing Review']),
         el('button', {
           className: 'btn primary small',
           onClick: () => {
+            setPracticeSubView('standard');
             document.getElementById('quiz-weak').checked = true;
             switchTab('practice');
             startQuiz();
           },
         }, ['Drill Weak Items']),
       ]),
-      el('div', { className: 'results-grid', style: 'margin-top: 12px;' }, summary.weakItems.map((w) => el('div', {
+      el('div', { className: 'results-grid weak-items-grid' }, summary.weakItems.map((w) => el('div', {
         className: 'card entry-card',
         onClick: () => openEntryDetailModal(w.entryId),
       }, [
@@ -1681,7 +2005,7 @@ async function loadProgress() {
     root.appendChild(weakCard);
   }
 
-  const fileInput = el('input', { type: 'file', accept: 'application/json', style: 'display: none;' });
+  const fileInput = el('input', { type: 'file', accept: 'application/json', className: 'hidden' });
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files?.[0];
     if (!file) return;
@@ -1691,17 +2015,35 @@ async function loadProgress() {
         method: 'POST',
         body: JSON.stringify(parsed),
       });
+      await syncWordListSelects();
       await loadProgress();
-      openModal('Backup Restored', el('p', {}, [
-        `Restored ${res.importedCards} SRS card(s), ${res.importedHandwritingAttempts} handwriting attempt(s), ${res.importedLessons} lesson progress record(s), ${res.importedSpeechAttempts ?? 0} speech attempt(s), and ${res.importedToneReferences ?? 0} tone reference(s).`,
-      ]));
+      const parts = [
+        `${res.importedCards} SRS card(s)`,
+        `${res.importedHandwritingAttempts} handwriting attempt(s)`,
+        `${res.importedLessons} lesson progress record(s)`,
+        `${res.importedSpeechAttempts ?? 0} speech attempt(s)`,
+        `${res.importedToneReferences ?? 0} tone reference(s)`,
+      ];
+      if (typeof res.importedNotes === 'number') {
+        parts.push(`${res.importedNotes} study note(s)`);
+      }
+      if (typeof res.importedWordLists === 'number') {
+        parts.push(`${res.importedWordLists} custom word list(s)`);
+      }
+      if (res.importedSettings === true || (typeof res.importedSettings === 'number' && res.importedSettings > 0)) {
+        parts.push('SRS settings');
+      }
+      const restoreMsg = `Restored ${parts.join(', ')}.`;
+      showToast(restoreMsg, 'ok');
+      openModal('Backup Restored', el('p', {}, [restoreMsg]));
     } catch (err) {
+      showToast(err.message || 'Backup import failed.', 'error');
       openModal('Import Failed', el('p', { className: 'muted' }, [err.message]));
     }
   });
 
   root.appendChild(el('div', { className: 'card' }, [
-    el('h2', { style: 'margin-top: 0;' }, ['Backup & Restore']),
+    el('h2', { className: 'lesson-section-heading' }, ['Backup & Restore']),
     el('div', { className: 'toolbar-actions' }, [
       el('button', {
         className: 'btn secondary',
@@ -1904,5 +2246,273 @@ const lessonsController = createLessonsController({
   disposeSpeechWidgets,
 });
 
-// Initial boot: load Lessons curriculum directory
+// =========================================================================
+// OPTIONS 6–9 CONTROLLERS: WORD LISTS, SRS CONTROLS, ANALYTICS, MOCK EXAM, PWA, PROFILES
+// =========================================================================
+
+function populateSelectWithLists(selectEl, lists, allLabel = 'All Words') {
+  if (!selectEl) return;
+  const previous = selectEl.value;
+  clearNode(selectEl);
+  selectEl.appendChild(el('option', { value: '' }, [allLabel]));
+  for (const list of lists) {
+    selectEl.appendChild(
+      el('option', { value: String(list.id) }, [`${list.name} (${list.itemCount ?? 0})`]),
+    );
+  }
+  if (Array.from(selectEl.options).some((opt) => opt.value === previous)) {
+    selectEl.value = previous;
+  }
+}
+
+async function syncWordListSelects(listsOverride = null) {
+  const srsSelect = document.getElementById('srs-list-filter');
+  const quizSelect = document.getElementById('quiz-list-filter');
+  try {
+    let lists;
+    if (Array.isArray(listsOverride)) {
+      wordListsController.invalidateCache();
+      lists = listsOverride;
+    } else {
+      lists = await wordListsController.getLists(true);
+    }
+    populateSelectWithLists(srsSelect, lists, 'All Words');
+    populateSelectWithLists(quizSelect, lists, 'All Words');
+  } catch {
+    // Keep existing options when offline or unavailable.
+  }
+}
+
+const wordListsController = createWordListsController({
+  apiRequest,
+  showToast,
+  openEntryDetail: (entryId) => openEntryDetailModal(entryId),
+  onStudyList: async (list) => {
+    await syncWordListSelects();
+    const srsSelect = document.getElementById('srs-list-filter');
+    const srsLevel = document.getElementById('srs-level');
+    if (srsLevel) srsLevel.value = '0';
+    if (srsSelect && list?.id) srsSelect.value = String(list.id);
+    switchTab('flashcards');
+    await loadFlashcardSession();
+  },
+  onQuizList: async (list) => {
+    await syncWordListSelects();
+    const quizSelect = document.getElementById('quiz-list-filter');
+    const quizLevel = document.getElementById('quiz-level');
+    if (quizLevel) quizLevel.value = '0';
+    if (quizSelect && list?.id) quizSelect.value = String(list.id);
+    switchTab('practice');
+    setPracticeSubView('standard');
+    await startQuiz();
+  },
+  onListsChanged: (lists) => {
+    syncWordListSelects(lists);
+  },
+});
+
+const srsControlsController = createSrsControlsController({
+  apiRequest,
+  showToast,
+  onSettingsSaved: () => {
+    if (activeTab === 'flashcards') {
+      loadFlashcardSession().catch(() => {});
+    } else {
+      srsState.loadedOnce = false;
+    }
+  },
+  onCardChanged: () => {
+    // Mark flashcards to refresh when returning if edited inside Manage modal.
+    if (activeTab !== 'flashcards') {
+      srsState.loadedOnce = false;
+    }
+  },
+});
+
+bindFlashcardShortcuts({
+  isFlashcardsActive: () => activeTab === 'flashcards' && srsState.index < srsState.queue.length,
+  isRevealed: () => Boolean(
+    srsState.revealed || (srsState.activeCard && srsState.activeCard.cardType === 'speaking'),
+  ),
+  onReveal: () => {
+    if (typeof srsState.revealCurrentCard === 'function') {
+      srsState.revealCurrentCard();
+    }
+  },
+  onRate: (rating) => {
+    if (srsState.activeCard && !srsState.submittingReview) {
+      submitCardReview(srsState.activeCard.cardId, rating);
+    }
+  },
+  onPlayNormal: () => {
+    if (srsState.activeAudioClipKey) {
+      audioPlayer.play(srsState.activeAudioClipKey, { rate: 1.0 });
+    }
+  },
+  onPlaySlow: () => {
+    if (srsState.activeAudioClipKey) {
+      audioPlayer.play(srsState.activeAudioClipKey, { rate: 0.75 });
+    }
+  },
+});
+
+const analyticsController = createAnalyticsController({
+  apiRequest,
+  showToast,
+  onStartMockExam: (level) => {
+    switchTab('practice');
+    setPracticeSubView('mock_exam', { initialLevel: level || 1 });
+  },
+});
+
+function buildMockExamController() {
+  return createMockExamController({
+    apiRequest,
+    showToast,
+    audioPlayer,
+    createMultiCharWriter,
+    onExamCompleted: () => {
+      if (activeTab === 'progress') {
+        loadProgress().catch(() => {});
+      } else {
+        analyticsController.refresh().catch(() => {});
+      }
+    },
+    onEnrolledMissed: () => {
+      srsState.loadedOnce = false;
+    },
+  });
+}
+
+let mockExamController = buildMockExamController();
+
+async function handleProfileChanged() {
+  // Close any open modals & stop active media/animations/timers
+  closeModal();
+  wordListsController.closeModal();
+  srsControlsController.closeModal();
+  document.getElementById('all-notes-modal')?.remove();
+
+  audioPlayer.stop();
+  disposeSpeechWidgets();
+  lessonsController.stopAnimations();
+  hwState.canvas?.stopAnimation();
+  clearHwAutoAdvance();
+
+  if (mockExamController) {
+    mockExamController.dispose();
+  }
+  mockExamController = buildMockExamController();
+
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
+  if (srsState.activeNotesWidget) {
+    srsState.activeNotesWidget.dispose();
+    srsState.activeNotesWidget = null;
+  }
+  srsState.loadedOnce = false;
+  srsState.queue = [];
+  srsState.index = 0;
+  srsState.revealed = false;
+  srsState.activeCard = null;
+  srsState.activeAudioClipKey = null;
+  srsState.revealCurrentCard = null;
+
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
+  quizState.session = null;
+  quizState.currentIndex = 0;
+  quizState.answers = [];
+  quizState.bannerText = '';
+  const quizStage = document.getElementById('quiz-stage');
+  if (quizStage) {
+    clearNode(quizStage);
+    quizStage.appendChild(el('p', { className: 'muted' }, [
+      'Configure your level and question style above, then tap Start Quiz.',
+    ]));
+  }
+
+  hwState.loadedOnce = false;
+  hwState.activeCharData = null;
+  dictState.loadedOnce = false;
+  phraseState.loadedOnce = false;
+
+  wordListsController.invalidateCache();
+  await syncWordListSelects();
+  updateCalibrationBadgeCount();
+
+  // Reload currently visible tab
+  if (activeTab === 'lessons') {
+    await lessonsController.reset();
+  } else if (activeTab === 'flashcards') {
+    await loadFlashcardSession().catch(() => {});
+  } else if (activeTab === 'handwriting') {
+    await loadHandwritingCharacters(0).catch(() => {});
+  } else if (activeTab === 'dictionary') {
+    await searchDictionary(0).catch(() => {});
+  } else if (activeTab === 'phrases') {
+    await searchPhrases(0).catch(() => {});
+  } else if (activeTab === 'reader') {
+    await readerController.reloadIfAnalyzed().catch(() => {});
+  } else if (activeTab === 'practice') {
+    if (quizState.subView === 'mock_exam') {
+      mockExamController.mount(document.getElementById('mock-exam-root'));
+    } else if (quizState.subView === 'tone_pairs') {
+      await tonePairController.loadAndRenderMatrix(
+        document.getElementById('tone-pair-trainer-panel'),
+        { compact: false },
+      ).catch(() => {});
+    }
+  } else if (activeTab === 'progress') {
+    await loadProgress().catch(() => {});
+  }
+}
+
+const profilesController = createProfilesController({
+  apiRequest,
+  showToast,
+  onProfileChanged: () => handleProfileChanged(),
+});
+
+// PWA Service Worker, offline banner, update prompt, and offline write notifications
+const offlineBanner = document.getElementById('offline-banner');
+const pwaUpdateBanner = document.getElementById('pwa-update-banner');
+const pwaUpdateReloadBtn = document.getElementById('pwa-update-reload-btn');
+let pendingPwaUpdate = null;
+
+pwaUpdateReloadBtn?.addEventListener('click', () => {
+  if (typeof pendingPwaUpdate === 'function') {
+    pendingPwaUpdate();
+  } else {
+    window.location.reload();
+  }
+});
+
+initPwa({
+  onOfflineChange: (offline) => {
+    if (offlineBanner) {
+      offlineBanner.classList.toggle('hidden', !offline);
+    }
+  },
+  onUpdateAvailable: (applyUpdate) => {
+    pendingPwaUpdate = applyUpdate;
+    if (pwaUpdateBanner) {
+      pwaUpdateBanner.classList.remove('hidden');
+    }
+  },
+  showToast,
+});
+
+window.addEventListener('hsk:offline-write', (ev) => {
+  const msg = ev?.detail?.message || 'You are offline. Changes cannot be saved until the server is reachable.';
+  showToast(msg, 'warning');
+});
+
+// Initial boot: load Profiles, Word Lists dropdowns, and Lessons curriculum directory
+profilesController.init(document.getElementById('profile-switcher-btn'));
+syncWordListSelects();
 lessonsController.init();
