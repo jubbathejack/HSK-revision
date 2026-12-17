@@ -5,8 +5,13 @@ import com.hsk.app.practice.PracticeModels.StartQuizRequest;
 import com.hsk.app.practice.PracticeModels.StartTonePairDrillRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
+import com.hsk.app.practice.PracticeService.PracticeWordListEmptyException;
+import com.hsk.app.practice.PracticeService.PracticeWordListNotFoundException;
 import jakarta.validation.Valid;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -66,5 +71,27 @@ public class PracticeController {
         return practiceService.submitQuiz(request)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Maps missing or cross-profile custom word list quiz requests to HTTP 404 Not Found.
+     *
+     * @param ex not-found exception
+     * @return HTTP 404 error payload
+     */
+    @ExceptionHandler(PracticeWordListNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleWordListNotFound(PracticeWordListNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
+    }
+
+    /**
+     * Maps empty custom word list quiz requests to HTTP 400 Bad Request.
+     *
+     * @param ex empty-list exception
+     * @return HTTP 400 error payload
+     */
+    @ExceptionHandler(PracticeWordListEmptyException.class)
+    public ResponseEntity<Map<String, String>> handleWordListEmpty(PracticeWordListEmptyException ex) {
+        return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
     }
 }

@@ -1,16 +1,22 @@
 package com.hsk.app.progress;
 
 import com.hsk.app.profile.ProfileContext;
+import com.hsk.app.progress.ProgressModels.BackupEntryNote;
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
 import com.hsk.app.progress.ProgressModels.BackupToneReference;
 import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
+import com.hsk.app.progress.ProgressModels.BackupUserSettings;
+import com.hsk.app.progress.ProgressModels.BackupWordList;
+import com.hsk.app.progress.ProgressModels.BackupWordListEntry;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
 import com.hsk.app.progress.ProgressModels.WeakItemDto;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -296,7 +302,8 @@ public class ProgressRepository {
     public List<BackupSrsCard> exportSrsCards() {
         return jdbcTemplate.query(
                 "SELECT e.simplified, e.hsk_level, c.card_type, c.state, c.ease_factor, "
-                        + "c.interval_days, c.repetitions, c.lapses, c.due_at, c.last_reviewed_at "
+                        + "c.interval_days, c.repetitions, c.lapses, c.due_at, c.last_reviewed_at, "
+                        + "c.suspended, c.buried_until, c.fsrs_stability, c.fsrs_difficulty "
                         + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
                         + "WHERE c.profile_id = ?",
                 (rs, rowNum) -> new BackupSrsCard(
@@ -309,7 +316,11 @@ public class ProgressRepository {
                         rs.getInt("repetitions"),
                         rs.getInt("lapses"),
                         rs.getString("due_at"),
-                        rs.getString("last_reviewed_at")),
+                        rs.getString("last_reviewed_at"),
+                        rs.getInt("suspended") != 0,
+                        rs.getString("buried_until"),
+                        getNullableDouble(rs, "fsrs_stability"),
+                        getNullableDouble(rs, "fsrs_difficulty")),
                 ProfileContext.currentProfileId());
     }
 
@@ -351,15 +362,24 @@ public class ProgressRepository {
             return 0;
         }
         long entryId = ids.get(0);
+        int suspended = Boolean.TRUE.equals(card.suspended()) ? 1 : 0;
+        String buriedUntil = (card.buriedUntil() == null || card.buriedUntil().isBlank())
+                ? null
+                : card.buriedUntil().trim();
+        Double fsrsStability = sanitizeFiniteDouble(card.fsrsStability());
+        Double fsrsDifficulty = sanitizeFiniteDouble(card.fsrsDifficulty());
         return jdbcTemplate.update(
                 "INSERT INTO srs_cards "
                         + "(profile_id, entry_id, card_type, state, ease_factor, interval_days, repetitions, "
-                        + "lapses, due_at, last_reviewed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "lapses, due_at, last_reviewed_at, suspended, buried_until, fsrs_stability, fsrs_difficulty) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id, entry_id, card_type) DO UPDATE SET "
                         + "state = excluded.state, ease_factor = excluded.ease_factor, "
                         + "interval_days = excluded.interval_days, repetitions = excluded.repetitions, "
                         + "lapses = excluded.lapses, due_at = excluded.due_at, "
-                        + "last_reviewed_at = excluded.last_reviewed_at",
+                        + "last_reviewed_at = excluded.last_reviewed_at, "
+                        + "suspended = excluded.suspended, buried_until = excluded.buried_until, "
+                        + "fsrs_stability = excluded.fsrs_stability, fsrs_difficulty = excluded.fsrs_difficulty",
                 ProfileContext.currentProfileId(),
                 entryId,
                 card.cardType(),
@@ -369,7 +389,11 @@ public class ProgressRepository {
                 card.repetitions(),
                 card.lapses(),
                 card.dueAt(),
-                card.lastReviewedAt());
+                card.lastReviewedAt(),
+                suspended,
+                buriedUntil,
+                fsrsStability,
+                fsrsDifficulty);
     }
 
     /**
@@ -783,6 +807,258 @@ public class ProgressRepository {
             }
         }
         return inserted;
+    }
+
+    /**
+     * Exports saved per-profile SRS study settings, or {@code null} if no settings row exists yet
+     * for the active profile.
+     *
+     * @return portable user settings backup record, or {@code null}
+     */
+    public BackupUserSettings exportUserSettings() {
+        List<BackupUserSettings> rows = jdbcTemplate.query(
+                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, updated_at "
+                        + "FROM user_settings WHERE profile_id = ?",
+                (rs, rowNum) -> new BackupUserSettings(
+                        rs.getInt("daily_new_limit"),
+                        rs.getInt("daily_review_limit"),
+                        rs.getString("preferred_scheduler"),
+                        rs.getInt("leech_threshold"),
+                        rs.getString("updated_at")),
+                ProfileContext.currentProfileId());
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * Upserts restored SRS study settings for the active learner profile.
+     *
+     * @param settings backup user settings record
+     * @return number of affected rows
+     */
+    public int upsertBackupUserSettings(BackupUserSettings settings) {
+        String updatedAt = (settings.updatedAt() == null || settings.updatedAt().isBlank())
+                ? Instant.now().toString()
+                : settings.updatedAt().trim();
+        return jdbcTemplate.update(
+                "INSERT INTO user_settings "
+                        + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
+                        + "leech_threshold, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id) DO UPDATE SET "
+                        + "daily_new_limit = excluded.daily_new_limit, "
+                        + "daily_review_limit = excluded.daily_review_limit, "
+                        + "preferred_scheduler = excluded.preferred_scheduler, "
+                        + "leech_threshold = excluded.leech_threshold, "
+                        + "updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
+                Math.clamp(settings.dailyNewLimit(), 0, 200),
+                Math.clamp(settings.dailyReviewLimit(), 1, 500),
+                settings.preferredScheduler(),
+                Math.clamp(settings.leechThreshold(), 2, 30),
+                updatedAt);
+    }
+
+    /**
+     * Exports all personal vocabulary study notes for the active learner profile keyed by
+     * {@code (simplified, hskLevel)}.
+     *
+     * @return list of portable entry note backup records
+     */
+    public List<BackupEntryNote> exportEntryNotes() {
+        return jdbcTemplate.query(
+                "SELECT e.simplified, e.hsk_level, n.note_text, n.updated_at "
+                        + "FROM entry_notes n "
+                        + "INNER JOIN hsk_entries e ON e.id = n.entry_id "
+                        + "WHERE n.profile_id = ? "
+                        + "ORDER BY e.hsk_level ASC, e.source_order ASC, n.id ASC",
+                (rs, rowNum) -> new BackupEntryNote(
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("note_text"),
+                        rs.getString("updated_at")),
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Upserts a restored personal vocabulary study note matched by {@code (simplified, hskLevel)}
+     * for the active learner profile.
+     *
+     * @param note backup entry note record
+     * @return number of affected rows ({@code 0} if entry is unknown or note is blank)
+     */
+    public int upsertBackupEntryNote(BackupEntryNote note) {
+        String trimmedNote = note.noteText() == null ? "" : note.noteText().trim();
+        if (trimmedNote.isEmpty()) {
+            return 0;
+        }
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                Long.class,
+                note.simplified(),
+                note.hskLevel());
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        String updatedAt = (note.updatedAt() == null || note.updatedAt().isBlank())
+                ? Instant.now().toString()
+                : note.updatedAt().trim();
+        return jdbcTemplate.update(
+                "INSERT INTO entry_notes (profile_id, entry_id, note_text, updated_at) "
+                        + "VALUES (?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, entry_id) DO UPDATE SET "
+                        + "note_text = excluded.note_text, updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
+                ids.get(0),
+                trimmedNote,
+                updatedAt);
+    }
+
+    /**
+     * Exports all custom word lists and their tagged entries for the active learner profile using
+     * portable natural keys.
+     *
+     * @return list of portable word list backup records
+     */
+    public List<BackupWordList> exportWordLists() {
+        long profileId = ProfileContext.currentProfileId();
+        Map<Long, List<BackupWordListEntry>> itemsByList = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT wli.list_id, e.simplified, e.hsk_level, wli.added_at "
+                        + "FROM word_list_items wli "
+                        + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                        + "INNER JOIN hsk_entries e ON e.id = wli.entry_id "
+                        + "WHERE wl.profile_id = ? "
+                        + "ORDER BY wli.list_id ASC, e.hsk_level ASC, e.source_order ASC",
+                rs -> {
+                    long listId = rs.getLong("list_id");
+                    itemsByList.computeIfAbsent(listId, k -> new ArrayList<>())
+                            .add(new BackupWordListEntry(
+                                    rs.getString("simplified"),
+                                    rs.getInt("hsk_level"),
+                                    rs.getString("added_at")));
+                },
+                profileId);
+
+        return jdbcTemplate.query(
+                "SELECT id, name, description, created_at, updated_at "
+                        + "FROM word_lists WHERE profile_id = ? ORDER BY id ASC",
+                (rs, rowNum) -> {
+                    long id = rs.getLong("id");
+                    return new BackupWordList(
+                            rs.getString("name"),
+                            rs.getString("description"),
+                            rs.getString("created_at"),
+                            rs.getString("updated_at"),
+                            List.copyOf(itemsByList.getOrDefault(id, List.of())));
+                },
+                profileId);
+    }
+
+    /**
+     * Idempotently upserts a restored custom word list matched by list {@code name} within the
+     * active learner profile, and restores each tagged vocabulary item matched by
+     * {@code (simplified, hskLevel)}.
+     *
+     * @param wordList backup word list record
+     * @return {@code 1} if the list was restored, or {@code 0} if name was blank
+     */
+    public int upsertBackupWordList(BackupWordList wordList) {
+        long profileId = ProfileContext.currentProfileId();
+        String name = wordList.name() == null ? "" : wordList.name().trim();
+        if (name.isEmpty()) {
+            return 0;
+        }
+        String description = wordList.description() == null ? "" : wordList.description().trim();
+        String nowTs = Instant.now().toString();
+        String createdAt = (wordList.createdAt() == null || wordList.createdAt().isBlank())
+                ? nowTs
+                : wordList.createdAt().trim();
+        String updatedAt = (wordList.updatedAt() == null || wordList.updatedAt().isBlank())
+                ? createdAt
+                : wordList.updatedAt().trim();
+
+        List<Long> existingIds = jdbcTemplate.queryForList(
+                "SELECT id FROM word_lists WHERE profile_id = ? AND LOWER(name) = LOWER(?) "
+                        + "ORDER BY id ASC LIMIT 1",
+                Long.class,
+                profileId,
+                name);
+
+        long listId;
+        if (!existingIds.isEmpty()) {
+            listId = existingIds.get(0);
+            jdbcTemplate.update(
+                    "UPDATE word_lists SET description = ?, updated_at = ? WHERE id = ? AND profile_id = ?",
+                    description,
+                    updatedAt,
+                    listId,
+                    profileId);
+        } else {
+            KeyHolder keyHolder = new GeneratedKeyHolder();
+            jdbcTemplate.update(con -> {
+                PreparedStatement ps = con.prepareStatement(
+                        "INSERT INTO word_lists (profile_id, name, description, created_at, updated_at) "
+                                + "VALUES (?, ?, ?, ?, ?)",
+                        new String[]{"id"});
+                ps.setLong(1, profileId);
+                ps.setString(2, name);
+                ps.setString(3, description);
+                ps.setString(4, createdAt);
+                ps.setString(5, updatedAt);
+                return ps;
+            }, keyHolder);
+            Number key = keyHolder.getKey();
+            if (key == null) {
+                return 0;
+            }
+            listId = key.longValue();
+        }
+
+        if (wordList.items() != null) {
+            for (BackupWordListEntry item : wordList.items()) {
+                List<Long> entryIds = jdbcTemplate.queryForList(
+                        "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                        Long.class,
+                        item.simplified(),
+                        item.hskLevel());
+                if (entryIds.isEmpty()) {
+                    continue;
+                }
+                String addedAt = (item.addedAt() == null || item.addedAt().isBlank())
+                        ? updatedAt
+                        : item.addedAt().trim();
+                jdbcTemplate.update(
+                        "INSERT INTO word_list_items (list_id, entry_id, added_at) VALUES (?, ?, ?) "
+                                + "ON CONFLICT(list_id, entry_id) DO UPDATE SET added_at = excluded.added_at",
+                        listId,
+                        entryIds.get(0),
+                        addedAt);
+            }
+        }
+        return 1;
+    }
+
+    /**
+     * Reads a nullable {@code REAL} column as a boxed {@link Double}.
+     *
+     * @param rs JDBC result set
+     * @param column column name
+     * @return boxed double value, or {@code null} if SQL {@code NULL}
+     * @throws SQLException if column reading fails
+     */
+    private Double getNullableDouble(ResultSet rs, String column) throws SQLException {
+        double value = rs.getDouble(column);
+        return rs.wasNull() ? null : value;
+    }
+
+    /**
+     * Returns the supplied finite double value or {@code null} when null or non-finite.
+     *
+     * @param value candidate boxed double
+     * @return finite double value, or {@code null}
+     */
+    private Double sanitizeFiniteDouble(Double value) {
+        return (value == null || !Double.isFinite(value)) ? null : value;
     }
 
     /**

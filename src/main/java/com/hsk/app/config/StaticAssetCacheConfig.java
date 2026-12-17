@@ -43,6 +43,7 @@ public class StaticAssetCacheConfig {
                 "/styles.css",
                 "/manifest.webmanifest",
                 "/icon.svg",
+                "/sw.js",
                 "/js/*",
                 "/fonts/*");
         return registration;

@@ -84,7 +84,8 @@ public class PracticeService {
     }
 
     /**
-     * Starts a new quiz session and generates up to {@code request.count()} questions.
+     * Starts a new quiz session and generates up to {@code request.count()} questions, optionally
+     * scoped strictly to entries in a learner-owned custom word list.
      *
      * @param request quiz configuration
      * @return created session with generated questions
@@ -92,8 +93,21 @@ public class PracticeService {
     @Transactional
     public QuizSessionDto startQuiz(StartQuizRequest request) {
         int count = Math.clamp(request.count(), 1, 30);
+        Long listId = request.listId();
+        boolean listScoped = listId != null;
+        if (listScoped) {
+            if (!repository.wordListExistsForProfile(listId)) {
+                throw new PracticeWordListNotFoundException("Word list not found: " + listId);
+            }
+            if (repository.countEntriesInWordList(listId) == 0) {
+                throw new PracticeWordListEmptyException("Word list has no entries: " + listId);
+            }
+        }
+
         List<QuizCandidate> candidates;
-        if ("dictation".equals(request.mode())) {
+        if (listScoped) {
+            candidates = loadWordListCandidates(listId, request.mode(), request.focusWeak(), count);
+        } else if ("dictation".equals(request.mode())) {
             Map<Long, QuizCandidate> merged = new LinkedHashMap<>();
             for (QuizCandidate c : repository.findCandidates(
                     request.level(), request.focusWeak(), true, count * 2)) {
@@ -114,6 +128,7 @@ public class PracticeService {
                     request.level(), request.focusWeak(), requireAudio, count * 2);
         }
 
+        int effectiveLevelFilter = listScoped ? 0 : request.level();
         List<QuizQuestionDto> questions = new ArrayList<>(count);
         int idx = 0;
         for (QuizCandidate candidate : candidates) {
@@ -123,15 +138,52 @@ public class PracticeService {
             String qType = "mixed".equals(request.mode())
                     ? MIXED_TYPES.get(idx % MIXED_TYPES.size())
                     : request.mode();
-            QuizQuestionDto q = buildQuestion(candidate, qType, request.level());
+            int distractorLevel = listScoped ? candidate.hskLevel() : request.level();
+            QuizQuestionDto q = buildQuestion(candidate, qType, distractorLevel);
             if (q != null) {
                 questions.add(q);
                 idx++;
             }
         }
 
-        long sessionId = repository.createSession(request.level(), request.mode(), questions.size());
-        return new QuizSessionDto(sessionId, request.level(), request.mode(), questions);
+        long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
+        return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
+    }
+
+    /**
+     * Loads candidate entries strictly from a profile-owned custom word list according to quiz mode.
+     *
+     * @param listId custom word list primary key
+     * @param mode requested quiz mode
+     * @param focusWeak whether to prioritize weak items first
+     * @param count requested question count
+     * @return ordered list of candidate entries from the word list
+     */
+    private List<QuizCandidate> loadWordListCandidates(
+            long listId,
+            String mode,
+            boolean focusWeak,
+            int count) {
+        if ("dictation".equals(mode)) {
+            Map<Long, QuizCandidate> merged = new LinkedHashMap<>();
+            for (QuizCandidate c : repository.findCandidatesForWordList(listId, focusWeak, true, count * 2)) {
+                merged.putIfAbsent(c.id(), c);
+            }
+            if (merged.size() < count) {
+                for (QuizCandidate c : repository.findCandidatesForWordList(listId, focusWeak, false, count * 2)) {
+                    merged.putIfAbsent(c.id(), c);
+                }
+            }
+            return new ArrayList<>(merged.values());
+        }
+        if ("listening".equals(mode)) {
+            List<QuizCandidate> withAudio = repository.findCandidatesForWordList(listId, focusWeak, true, count * 2);
+            if (!withAudio.isEmpty()) {
+                return withAudio;
+            }
+            return repository.findCandidatesForWordList(listId, focusWeak, false, count * 2);
+        }
+        return repository.findCandidatesForWordList(listId, focusWeak, false, count * 2);
     }
 
     /**
@@ -1007,5 +1059,35 @@ public class PracticeService {
      */
     private String safeText(String text) {
         return text == null ? "" : text.trim();
+    }
+
+    /**
+     * Exception thrown when a quiz references a custom word list not found in the active profile.
+     */
+    public static class PracticeWordListNotFoundException extends RuntimeException {
+
+        /**
+         * Constructs the exception with an explanatory error message.
+         *
+         * @param message error detail
+         */
+        public PracticeWordListNotFoundException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Exception thrown when a quiz references a custom word list that contains zero vocabulary entries.
+     */
+    public static class PracticeWordListEmptyException extends RuntimeException {
+
+        /**
+         * Constructs the exception with an explanatory error message.
+         *
+         * @param message error detail
+         */
+        public PracticeWordListEmptyException(String message) {
+            super(message);
+        }
     }
 }

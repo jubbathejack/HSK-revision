@@ -25,20 +25,53 @@ public final class PracticeModels {
     /**
      * Request starting a new practice quiz session.
      *
-     * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
+     * @param level optional HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7}); defaults to {@code 0}
+     *              when omitted and is ignored when {@code listId} is set
      * @param mode quiz mode ({@code mixed}, {@code hanzi_to_meaning}, {@code meaning_to_hanzi},
      *             {@code cloze}, {@code tone}, {@code handwriting}, {@code dictation}, {@code listening},
      *             {@code speaking}, {@code confusable_choice}, or {@code confusable_handwriting})
      * @param count number of questions to generate (1–30)
-     * @param focusWeak whether to prioritize weak items from SRS/quizzes/handwriting
+     * @param focusWeak optional flag to prioritize weak items from SRS/quizzes/handwriting (defaults to {@code false})
+     * @param listId optional custom word list ID scoping questions strictly to entries in that list
      */
     public record StartQuizRequest(
-            @Min(0) @Max(9) int level,
+            @Min(0) @Max(9) Integer level,
             @NotBlank @Pattern(
                     regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting")
             String mode,
             @Min(1) @Max(30) int count,
-            boolean focusWeak) {
+            Boolean focusWeak,
+            @Min(1) Long listId) {
+
+        /**
+         * Compact constructor defaulting omitted {@code level} to {@code 0} and {@code focusWeak} to {@code false}.
+         *
+         * @param level optional HSK level filter
+         * @param mode quiz mode
+         * @param count number of questions to generate
+         * @param focusWeak optional weak-item focus flag
+         * @param listId optional custom word list ID
+         */
+        public StartQuizRequest {
+            if (level == null) {
+                level = 0;
+            }
+            if (focusWeak == null) {
+                focusWeak = Boolean.FALSE;
+            }
+        }
+
+        /**
+         * Backward-compatible constructor omitting the optional custom word list ID filter.
+         *
+         * @param level HSK level filter ({@code 0} for all levels 1–9, or {@code 1..7})
+         * @param mode quiz mode
+         * @param count number of questions to generate (1–30)
+         * @param focusWeak whether to prioritize weak items from SRS/quizzes/handwriting
+         */
+        public StartQuizRequest(int level, String mode, int count, boolean focusWeak) {
+            this(level, mode, count, focusWeak, null);
+        }
     }
 
     /**

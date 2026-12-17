@@ -1,10 +1,12 @@
 package com.hsk.app.progress;
 
+import com.hsk.app.progress.ProgressModels.BackupEntryNote;
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
 import com.hsk.app.progress.ProgressModels.BackupToneReference;
+import com.hsk.app.progress.ProgressModels.BackupWordList;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
@@ -95,7 +97,8 @@ public class ProgressService {
 
     /**
      * Exports all learner SRS card schedules, handwriting history, lesson progress, speech attempts,
-     * and native speaker tone reference contours as a portable JSON backup.
+     * native speaker tone reference contours, SRS study settings, personal study notes, and custom
+     * word lists as a portable JSON backup.
      *
      * @return backup payload
      */
@@ -107,15 +110,19 @@ public class ProgressService {
                 repository.exportHandwritingAttempts(),
                 repository.exportLessonProgress(),
                 repository.exportSpeechAttempts(),
-                repository.exportToneReferences());
+                repository.exportToneReferences(),
+                repository.exportUserSettings(),
+                repository.exportEntryNotes(),
+                repository.exportWordLists());
     }
 
     /**
-     * Restores SRS card schedules, handwriting attempts, lesson progress, speech attempts, and
-     * native tone references from a validated JSON backup payload.
+     * Restores SRS card schedules, handwriting attempts, lesson progress, speech attempts, native
+     * tone references, user settings, personal study notes, and custom word lists from a validated
+     * JSON backup payload.
      *
      * @param payload validated backup payload
-     * @return counts of restored cards, attempts, lessons, speech attempts, and tone references
+     * @return counts of restored records across all backup sections
      */
     @Transactional
     public ProgressImportResult importBackup(ProgressBackupPayload payload) {
@@ -148,7 +155,30 @@ public class ProgressService {
         if (restoredToneRefs > 0) {
             toneReferenceService.invalidateCache();
         }
+        boolean restoredSettings = false;
+        if (payload.userSettings() != null) {
+            restoredSettings = repository.upsertBackupUserSettings(payload.userSettings()) > 0;
+        }
+        int restoredNotes = 0;
+        if (payload.entryNotes() != null) {
+            for (BackupEntryNote note : payload.entryNotes()) {
+                restoredNotes += repository.upsertBackupEntryNote(note);
+            }
+        }
+        int restoredWordLists = 0;
+        if (payload.wordLists() != null) {
+            for (BackupWordList wordList : payload.wordLists()) {
+                restoredWordLists += repository.upsertBackupWordList(wordList);
+            }
+        }
         return new ProgressImportResult(
-                restoredCards, restoredAttempts, restoredLessons, restoredSpeech, restoredToneRefs);
+                restoredCards,
+                restoredAttempts,
+                restoredLessons,
+                restoredSpeech,
+                restoredToneRefs,
+                restoredNotes,
+                restoredWordLists,
+                restoredSettings);
     }
 }

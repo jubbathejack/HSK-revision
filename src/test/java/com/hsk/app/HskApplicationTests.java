@@ -159,7 +159,7 @@ class HskApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(header().string("ETag", appJsEtag));
 
-        for (String path : List.of("/styles.css", "/index.html")) {
+        for (String path : List.of("/styles.css", "/index.html", "/sw.js")) {
             mockMvc.perform(get(path))
                     .andExpect(status().isOk())
                     .andExpect(header().exists("ETag"))

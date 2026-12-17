@@ -95,6 +95,91 @@ public class PracticeRepository {
     }
 
     /**
+     * Checks whether a custom word list exists and belongs to the currently active learner profile.
+     *
+     * @param listId custom word list primary key
+     * @return {@code true} if the word list exists for the active profile
+     */
+    public boolean wordListExistsForProfile(long listId) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM word_lists WHERE id = ? AND profile_id = ?",
+                Long.class,
+                listId,
+                ProfileContext.currentProfileId());
+        return count != null && count > 0;
+    }
+
+    /**
+     * Counts vocabulary entries tagged in a custom word list owned by the active learner profile.
+     *
+     * @param listId custom word list primary key
+     * @return number of tagged entries in the word list
+     */
+    public long countEntriesInWordList(long listId) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM word_list_items wli "
+                        + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                        + "WHERE wl.id = ? AND wl.profile_id = ?",
+                Long.class,
+                listId,
+                ProfileContext.currentProfileId());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Loads candidate HSK entries belonging strictly to a custom word list owned by the active
+     * learner profile.
+     *
+     * @param listId custom word list primary key
+     * @param focusWeak whether to sort weak items with higher SRS lapses first
+     * @param requireAudio whether to restrict candidates to readings with an {@code audio_clip_key}
+     * @param limit max candidate rows
+     * @return list of candidate entries from the specified word list
+     */
+    public List<QuizCandidate> findCandidatesForWordList(
+            long listId,
+            boolean focusWeak,
+            boolean requireAudio,
+            int limit) {
+        long profileId = ProfileContext.currentProfileId();
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM word_list_items wli "
+                        + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                        + "INNER JOIN hsk_entries e ON e.id = wli.entry_id "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
+                        + "WHERE wl.id = ? AND wl.profile_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(profileId);
+        params.add(listId);
+        params.add(profileId);
+        if (requireAudio) {
+            sql.append(" AND r.audio_clip_key IS NOT NULL");
+        }
+        sql.append(" GROUP BY e.id ");
+        if (focusWeak) {
+            sql.append("ORDER BY COALESCE(SUM(c.lapses), 0) DESC, RANDOM() LIMIT ?");
+        } else {
+            sql.append("ORDER BY RANDOM() LIMIT ?");
+        }
+        params.add(limit);
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new QuizCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("pinyin_numbered"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
      * Finds same-length HSK homophone distractors sharing the target's base plain pinyin,
      * preferring exact-tone matches first.
      *
