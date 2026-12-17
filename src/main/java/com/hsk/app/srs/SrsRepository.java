@@ -4,14 +4,19 @@ import com.hsk.app.dictionary.DictionaryModels.PhraseDto;
 import com.hsk.app.dictionary.DictionaryModels.ReadingDto;
 import com.hsk.app.dictionary.DictionaryRepository;
 import com.hsk.app.profile.ProfileContext;
+import com.hsk.app.srs.SrsModels.CardStatusResponse;
 import com.hsk.app.srs.SrsModels.FlashcardItem;
+import com.hsk.app.srs.SrsModels.ManagedCardDto;
 import com.hsk.app.srs.SrsScheduler.CardSchedule;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,10 +24,31 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * JDBC repository for enrolling, querying, and updating spaced-repetition flashcards and review logs.
+ * JDBC repository for enrolling, querying, managing, and updating spaced-repetition flashcards,
+ * review logs, and per-profile SRS settings.
  */
 @Repository
 public class SrsRepository {
+
+    /**
+     * Default daily new-card introduction cap.
+     */
+    public static final int DEFAULT_DAILY_NEW_LIMIT = 15;
+
+    /**
+     * Default daily due-review cap.
+     */
+    public static final int DEFAULT_DAILY_REVIEW_LIMIT = 30;
+
+    /**
+     * Default spaced-repetition scheduling engine.
+     */
+    public static final String DEFAULT_SCHEDULER = "sm2";
+
+    /**
+     * Default lapse threshold flagging a card as a leech.
+     */
+    public static final int DEFAULT_LEECH_THRESHOLD = 6;
 
     /**
      * JDBC template connected to SQLite.
@@ -46,6 +72,125 @@ public class SrsRepository {
     }
 
     /**
+     * Loads persisted SRS settings for the active profile, falling back to defaults when no row exists.
+     *
+     * @return active profile's {@link UserSettingsRow}
+     */
+    public UserSettingsRow findUserSettings() {
+        long profileId = ProfileContext.currentProfileId();
+        List<UserSettingsRow> rows = jdbcTemplate.query(
+                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, updated_at "
+                        + "FROM user_settings WHERE profile_id = ?",
+                (rs, rowNum) -> new UserSettingsRow(
+                        rs.getInt("daily_new_limit"),
+                        rs.getInt("daily_review_limit"),
+                        rs.getString("preferred_scheduler"),
+                        rs.getInt("leech_threshold"),
+                        rs.getString("updated_at")),
+                profileId);
+        if (rows.isEmpty()) {
+            return new UserSettingsRow(
+                    DEFAULT_DAILY_NEW_LIMIT,
+                    DEFAULT_DAILY_REVIEW_LIMIT,
+                    DEFAULT_SCHEDULER,
+                    DEFAULT_LEECH_THRESHOLD,
+                    null);
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * Inserts or updates SRS settings for the active profile.
+     *
+     * @param dailyNewLimit daily new-card cap
+     * @param dailyReviewLimit daily review cap
+     * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
+     * @param leechThreshold lapse threshold flagging leeches
+     * @param now current UTC timestamp
+     * @return persisted {@link UserSettingsRow}
+     */
+    public UserSettingsRow upsertUserSettings(
+            int dailyNewLimit,
+            int dailyReviewLimit,
+            String preferredScheduler,
+            int leechThreshold,
+            Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        String updatedAt = now.toString();
+        jdbcTemplate.update(
+                "INSERT INTO user_settings "
+                        + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
+                        + "leech_threshold, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id) DO UPDATE SET "
+                        + "daily_new_limit = excluded.daily_new_limit, "
+                        + "daily_review_limit = excluded.daily_review_limit, "
+                        + "preferred_scheduler = excluded.preferred_scheduler, "
+                        + "leech_threshold = excluded.leech_threshold, "
+                        + "updated_at = excluded.updated_at",
+                profileId,
+                dailyNewLimit,
+                dailyReviewLimit,
+                preferredScheduler,
+                leechThreshold,
+                updatedAt);
+        return new UserSettingsRow(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, updatedAt);
+    }
+
+    /**
+     * Counts total reviews logged today (UTC) for the active profile.
+     *
+     * @param todayStartUtc inclusive UTC start of today
+     * @param tomorrowStartUtc exclusive UTC start of tomorrow
+     * @return review count logged today
+     */
+    public long countReviewsToday(Instant todayStartUtc, Instant tomorrowStartUtc) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM review_logs "
+                        + "WHERE profile_id = ? AND reviewed_at >= ? AND reviewed_at < ?",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                todayStartUtc.toString(),
+                tomorrowStartUtc.toString());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts distinct cards whose very first recorded review occurred today (UTC) for the active profile.
+     *
+     * @param todayStartUtc inclusive UTC start of today
+     * @param tomorrowStartUtc exclusive UTC start of tomorrow
+     * @return number of new cards introduced today
+     */
+    public long countNewStudiedToday(Instant todayStartUtc, Instant tomorrowStartUtc) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM ("
+                        + "SELECT card_id FROM review_logs WHERE profile_id = ? "
+                        + "GROUP BY card_id HAVING MIN(reviewed_at) >= ? AND MIN(reviewed_at) < ?"
+                        + ")",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                todayStartUtc.toString(),
+                tomorrowStartUtc.toString());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Checks whether a word list ID exists and belongs to the active profile.
+     *
+     * @param listId word list primary key
+     * @return {@code true} if the list exists for the active profile
+     */
+    public boolean wordListExistsForProfile(long listId) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM word_lists WHERE id = ? AND profile_id = ?",
+                Long.class,
+                listId,
+                ProfileContext.currentProfileId());
+        return count != null && count > 0;
+    }
+
+    /**
      * Enrolls a single HSK entry into the specified card type if not already present.
      *
      * @param entryId HSK entry primary key
@@ -62,6 +207,50 @@ public class SrsRepository {
                 cardType,
                 now.toString(),
                 entryId);
+    }
+
+    /**
+     * Enrolls a batch of HSK entry IDs into the specified card type for the active profile.
+     *
+     * @param entryIds list of HSK entry IDs
+     * @param cardType card mode
+     * @param now current UTC timestamp
+     * @return number of newly inserted cards
+     */
+    public int enrollEntries(List<Long> entryIds, String cardType, Instant now) {
+        if (entryIds == null || entryIds.isEmpty()) {
+            return 0;
+        }
+        int inserted = 0;
+        for (Long entryId : new LinkedHashSet<>(entryIds)) {
+            if (entryId != null && entryId > 0) {
+                inserted += enrollEntry(entryId, cardType, now);
+            }
+        }
+        return inserted;
+    }
+
+    /**
+     * Enrolls all HSK entries belonging to a custom word list owned by the active profile.
+     *
+     * @param listId custom word list primary key
+     * @param cardType card mode
+     * @param now current UTC timestamp
+     * @return number of newly inserted cards
+     */
+    public int enrollWordList(long listId, String cardType, Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        return jdbcTemplate.update(
+                "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
+                        + "SELECT ?, wli.entry_id, ?, 'new', ? "
+                        + "FROM word_list_items wli "
+                        + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                        + "WHERE wl.id = ? AND wl.profile_id = ?",
+                profileId,
+                cardType,
+                now.toString(),
+                listId,
+                profileId);
     }
 
     /**
@@ -90,50 +279,177 @@ public class SrsRepository {
      * @return total enrolled cards
      */
     public long countEnrolled(int level, String cardType) {
+        return countEnrolled(level, cardType, null);
+    }
+
+    /**
+     * Counts enrolled cards matching the optional level, card type, and custom word list filters.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter ({@code all} or specific mode)
+     * @param listId optional custom word list ID filter
+     * @return total enrolled cards
+     */
+    public long countEnrolled(int level, String cardType, Long listId) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
                         + "WHERE c.profile_id = ?");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
-        appendFilters(sql, params, level, cardType);
+        appendScopeFilters(sql, params, level, cardType, listId);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
     }
 
     /**
-     * Counts due non-new cards at or before {@code now}.
+     * Counts enrolled cards for a specific set of entry IDs and card mode.
+     *
+     * @param entryIds list of entry IDs
+     * @param cardType card mode
+     * @return number of enrolled cards matching the given entries and mode
+     */
+    public long countEnrolledForEntries(List<Long> entryIds, String cardType) {
+        if (entryIds == null || entryIds.isEmpty()) {
+            return 0L;
+        }
+        List<Long> distinctIds = new ArrayList<>(new LinkedHashSet<>(entryIds));
+        String placeholders = String.join(",", Collections.nCopies(distinctIds.size(), "?"));
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        params.add(cardType);
+        params.addAll(distinctIds);
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM srs_cards WHERE profile_id = ? AND card_type = ? "
+                        + "AND entry_id IN (" + placeholders + ")",
+                Long.class,
+                params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts active due non-new cards at or before {@code now}, excluding suspended and buried cards.
      *
      * @param level HSK level filter ({@code 0} for all)
      * @param cardType card type filter
      * @param now current UTC timestamp
-     * @return count of due cards
+     * @return count of due active cards
      */
     public long countDueNow(int level, String cardType, Instant now) {
+        return countDueNow(level, cardType, null, now, LocalDate.ofInstant(now, ZoneOffset.UTC).toString());
+    }
+
+    /**
+     * Counts active due non-new cards at or before {@code now} matching optional list filter.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param now current UTC timestamp
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return count of due active cards
+     */
+    public long countDueNow(int level, String cardType, Long listId, Instant now, String todayUtc) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "WHERE c.profile_id = ? AND c.state != 'new' AND c.due_at <= ?");
+                        + "WHERE c.profile_id = ? AND c.state != 'new' AND c.due_at <= ? ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
         params.add(now.toString());
-        appendFilters(sql, params, level, cardType);
+        appendActivePredicate(sql, params, todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
     }
 
     /**
-     * Counts unseen {@code new} cards matching the filters.
+     * Counts active unseen {@code new} cards matching the filters, excluding suspended and buried cards.
      *
      * @param level HSK level filter ({@code 0} for all)
      * @param cardType card type filter
-     * @return count of unseen new cards
+     * @return count of active unseen new cards
      */
     public long countNewCards(int level, String cardType) {
+        return countNewCards(level, cardType, null, LocalDate.now(ZoneOffset.UTC).toString());
+    }
+
+    /**
+     * Counts active unseen {@code new} cards matching the optional list filter.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return count of active unseen new cards
+     */
+    public long countNewCards(int level, String cardType, Long listId, String todayUtc) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "WHERE c.profile_id = ? AND c.state = 'new'");
+                        + "WHERE c.profile_id = ? AND c.state = 'new' ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
-        appendFilters(sql, params, level, cardType);
+        appendActivePredicate(sql, params, todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts suspended cards matching optional scope filters for the active profile.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter ({@code all} or specific mode)
+     * @param listId optional custom word list ID
+     * @return suspended card count
+     */
+    public long countSuspended(int level, String cardType, Long listId) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND c.suspended = 1");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        appendScopeFilters(sql, params, level, cardType, listId);
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts currently buried cards ({@code buried_until > todayUtc}) matching optional scope filters.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter ({@code all} or specific mode)
+     * @param listId optional custom word list ID
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return currently buried card count
+     */
+    public long countBuried(int level, String cardType, Long listId, String todayUtc) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND c.buried_until IS NOT NULL AND c.buried_until > ?");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        params.add(todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts cards meeting or exceeding the leech lapse threshold matching optional scope filters.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter ({@code all} or specific mode)
+     * @param listId optional custom word list ID
+     * @param leechThreshold lapse threshold
+     * @return leech card count
+     */
+    public long countLeeches(int level, String cardType, Long listId, int leechThreshold) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND c.lapses >= ?");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        params.add(leechThreshold);
+        appendScopeFilters(sql, params, level, cardType, listId);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
     }
@@ -154,38 +470,96 @@ public class SrsRepository {
             int dueLimit,
             int newLimit,
             Instant now) {
-        List<CardRow> dueRows = queryCardRows(level, cardType, false, dueLimit, now);
-        List<CardRow> newRows = queryCardRows(level, cardType, true, newLimit, now);
-        List<CardRow> combined = new ArrayList<>(dueRows.size() + newRows.size());
-        combined.addAll(dueRows);
-        combined.addAll(newRows);
-        return hydrateCards(combined);
+        String todayUtc = LocalDate.ofInstant(now, ZoneOffset.UTC).toString();
+        return findStudyQueue(
+                level, cardType, null, false, DEFAULT_LEECH_THRESHOLD, dueLimit, newLimit, now, todayUtc);
     }
 
     /**
-     * Loads a card's current scheduling parameters by ID.
+     * Fetches active study queue cards supporting custom word list filtering, leech-only drills,
+     * bury/suspend exclusions, and daily cap limits.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param leechesOnly whether to select active leech cards only
+     * @param leechThreshold active profile's leech lapse threshold
+     * @param dueLimit max due cards
+     * @param newLimit max new cards
+     * @param now current UTC timestamp
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return ordered list of hydrated flashcards
+     */
+    public List<FlashcardItem> findStudyQueue(
+            int level,
+            String cardType,
+            Long listId,
+            boolean leechesOnly,
+            int leechThreshold,
+            int dueLimit,
+            int newLimit,
+            Instant now,
+            String todayUtc) {
+        if (leechesOnly) {
+            int maxCards = Math.min(Math.max(0, dueLimit) + Math.max(0, newLimit), 500);
+            List<CardRow> leechRows = queryLeechCardRows(
+                    level, cardType, listId, leechThreshold, maxCards, todayUtc);
+            return hydrateCards(leechRows, leechThreshold);
+        }
+        List<CardRow> dueRows = queryCardRows(level, cardType, listId, false, dueLimit, now, todayUtc);
+        List<CardRow> newRows = queryCardRows(level, cardType, listId, true, newLimit, now, todayUtc);
+        List<CardRow> combined = new ArrayList<>(dueRows.size() + newRows.size());
+        combined.addAll(dueRows);
+        combined.addAll(newRows);
+        return hydrateCards(combined, leechThreshold);
+    }
+
+    /**
+     * Loads a card's current SM-2 scheduling parameters by ID.
      *
      * @param cardId card primary key
      * @return optional scheduling snapshot
      */
     public Optional<CardSchedule> findCardSchedule(long cardId) {
-        List<CardSchedule> rows = jdbcTemplate.query(
-                "SELECT state, ease_factor, interval_days, repetitions, lapses, due_at "
+        return findStoredCardSchedule(cardId).map(c -> new CardSchedule(
+                c.state(),
+                c.easeFactor(),
+                c.intervalDays(),
+                c.repetitions(),
+                c.lapses(),
+                c.dueAt()));
+    }
+
+    /**
+     * Loads a card's full persisted scheduling state (including FSRS stability, difficulty, and
+     * last review timestamp) scoped to the active profile.
+     *
+     * @param cardId card primary key
+     * @return optional stored scheduling snapshot
+     */
+    public Optional<StoredCardSchedule> findStoredCardSchedule(long cardId) {
+        List<StoredCardSchedule> rows = jdbcTemplate.query(
+                "SELECT id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
+                        + "last_reviewed_at, fsrs_stability, fsrs_difficulty "
                         + "FROM srs_cards WHERE id = ? AND profile_id = ?",
-                (rs, rowNum) -> new CardSchedule(
+                (rs, rowNum) -> new StoredCardSchedule(
+                        rs.getLong("id"),
                         rs.getString("state"),
                         rs.getDouble("ease_factor"),
                         rs.getInt("interval_days"),
                         rs.getInt("repetitions"),
                         rs.getInt("lapses"),
-                        Instant.parse(rs.getString("due_at"))),
+                        Instant.parse(rs.getString("due_at")),
+                        parseNullableInstant(rs.getString("last_reviewed_at")),
+                        getNullableDouble(rs, "fsrs_stability"),
+                        getNullableDouble(rs, "fsrs_difficulty")),
                 cardId,
                 ProfileContext.currentProfileId());
         return rows.stream().findFirst();
     }
 
     /**
-     * Persists updated scheduling fields on {@code srs_cards} and appends a {@code review_logs} entry.
+     * Persists updated SM-2 scheduling fields on {@code srs_cards} and appends a {@code review_logs} entry.
      *
      * @param cardId card primary key
      * @param updated updated scheduling parameters
@@ -199,10 +573,34 @@ public class SrsRepository {
             int rating,
             long responseTimeMs,
             Instant now) {
+        saveReview(cardId, updated, null, null, rating, responseTimeMs, now);
+    }
+
+    /**
+     * Persists updated scheduling fields (including optional FSRS stability and difficulty) on
+     * {@code srs_cards}, clears any stale bury marker, and appends a {@code review_logs} entry.
+     *
+     * @param cardId card primary key
+     * @param updated updated scheduling parameters
+     * @param fsrsStability nullable FSRS stability in days
+     * @param fsrsDifficulty nullable FSRS difficulty
+     * @param rating learner rating (1–4)
+     * @param responseTimeMs response latency in milliseconds
+     * @param now current UTC timestamp
+     */
+    public void saveReview(
+            long cardId,
+            CardSchedule updated,
+            Double fsrsStability,
+            Double fsrsDifficulty,
+            int rating,
+            long responseTimeMs,
+            Instant now) {
         long profileId = ProfileContext.currentProfileId();
         jdbcTemplate.update(
                 "UPDATE srs_cards SET state = ?, ease_factor = ?, interval_days = ?, "
-                        + "repetitions = ?, lapses = ?, due_at = ?, last_reviewed_at = ? "
+                        + "repetitions = ?, lapses = ?, due_at = ?, last_reviewed_at = ?, "
+                        + "fsrs_stability = ?, fsrs_difficulty = ?, buried_until = NULL "
                         + "WHERE id = ? AND profile_id = ?",
                 updated.state(),
                 updated.easeFactor(),
@@ -211,6 +609,8 @@ public class SrsRepository {
                 updated.lapses(),
                 updated.dueAt().toString(),
                 now.toString(),
+                fsrsStability,
+                fsrsDifficulty,
                 cardId,
                 profileId);
 
@@ -225,38 +625,218 @@ public class SrsRepository {
     }
 
     /**
-     * Queries either due non-new cards or unseen new cards matching filters.
+     * Buries a card until the given UTC date ({@code YYYY-MM-DD}) for the active profile.
+     *
+     * @param cardId card primary key
+     * @param buriedUntil UTC date string ({@code YYYY-MM-DD})
+     * @param leechThreshold active leech threshold
+     * @return updated card status, or empty if card does not exist in active profile
+     */
+    public Optional<CardStatusResponse> buryCard(long cardId, String buriedUntil, int leechThreshold) {
+        long profileId = ProfileContext.currentProfileId();
+        int updated = jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = ? WHERE id = ? AND profile_id = ?",
+                buriedUntil,
+                cardId,
+                profileId);
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        return findCardStatus(cardId, leechThreshold);
+    }
+
+    /**
+     * Clears any bury date on a card for the active profile.
+     *
+     * @param cardId card primary key
+     * @param leechThreshold active leech threshold
+     * @return updated card status, or empty if card does not exist in active profile
+     */
+    public Optional<CardStatusResponse> unburyCard(long cardId, int leechThreshold) {
+        long profileId = ProfileContext.currentProfileId();
+        int updated = jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = NULL WHERE id = ? AND profile_id = ?",
+                cardId,
+                profileId);
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        return findCardStatus(cardId, leechThreshold);
+    }
+
+    /**
+     * Sets a card's suspended flag for the active profile.
+     *
+     * @param cardId card primary key
+     * @param suspended whether the card should be suspended
+     * @param leechThreshold active leech threshold
+     * @return updated card status, or empty if card does not exist in active profile
+     */
+    public Optional<CardStatusResponse> setSuspended(long cardId, boolean suspended, int leechThreshold) {
+        long profileId = ProfileContext.currentProfileId();
+        int updated = jdbcTemplate.update(
+                "UPDATE srs_cards SET suspended = ? WHERE id = ? AND profile_id = ?",
+                suspended ? 1 : 0,
+                cardId,
+                profileId);
+        if (updated == 0) {
+            return Optional.empty();
+        }
+        return findCardStatus(cardId, leechThreshold);
+    }
+
+    /**
+     * Counts cards matching the card management filter for the active profile.
+     *
+     * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
+     * @param level optional HSK level filter ({@code 0} for all)
+     * @param leechThreshold active leech threshold
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return total matching cards
+     */
+    public long countManagedCards(String filter, int level, int leechThreshold, String todayUtc) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc);
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Lists paginated SRS cards for the card management modal with primary pinyin and definitions.
+     *
+     * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
+     * @param level optional HSK level filter ({@code 0} for all)
+     * @param leechThreshold active leech threshold
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @param limit page size
+     * @param offset page offset
+     * @return page of {@link ManagedCardDto} items
+     */
+    public List<ManagedCardDto> findManagedCards(
+            String filter,
+            int level,
+            int leechThreshold,
+            String todayUtc,
+            int limit,
+            int offset) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
+                        + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
+                        + "c.fsrs_stability, c.fsrs_difficulty, c.due_at, c.last_reviewed_at, "
+                        + "e.simplified, e.hsk_level "
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ?");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc);
+        if ("buried".equals(filter)) {
+            sql.append(" ORDER BY c.buried_until ASC, e.hsk_level ASC, e.source_order ASC");
+        } else if ("leeches".equals(filter) || "suspended".equals(filter)) {
+            sql.append(" ORDER BY c.lapses DESC, e.hsk_level ASC, e.source_order ASC");
+        } else {
+            sql.append(" ORDER BY c.suspended DESC, c.lapses DESC, c.due_at ASC");
+        }
+        sql.append(" LIMIT ? OFFSET ?");
+        params.add(limit);
+        params.add(offset);
+
+        List<ManagedCardRow> rows = jdbcTemplate.query(sql.toString(), this::mapManagedCardRow, params.toArray());
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, PrimaryReading> primaryReadings = loadPrimaryReadings(
+                rows.stream().map(ManagedCardRow::entryId).distinct().toList());
+
+        List<ManagedCardDto> results = new ArrayList<>(rows.size());
+        for (ManagedCardRow r : rows) {
+            PrimaryReading reading = primaryReadings.get(r.entryId());
+            results.add(new ManagedCardDto(
+                    r.cardId(),
+                    r.entryId(),
+                    r.simplified(),
+                    r.hskLevel(),
+                    reading != null ? reading.pinyinTone() : "",
+                    reading != null ? reading.definition() : "",
+                    r.cardType(),
+                    r.state(),
+                    r.intervalDays(),
+                    r.easeFactor(),
+                    r.repetitions(),
+                    r.lapses(),
+                    r.lapses() >= leechThreshold,
+                    r.suspended(),
+                    r.buriedUntil(),
+                    r.fsrsStability(),
+                    r.fsrsDifficulty(),
+                    r.dueAt(),
+                    r.lastReviewedAt()));
+        }
+        return results;
+    }
+
+    /**
+     * Loads a card's current status flags for the active profile.
+     *
+     * @param cardId card primary key
+     * @param leechThreshold active leech threshold
+     * @return optional {@link CardStatusResponse}
+     */
+    private Optional<CardStatusResponse> findCardStatus(long cardId, int leechThreshold) {
+        List<CardStatusResponse> rows = jdbcTemplate.query(
+                "SELECT id, suspended, buried_until, lapses FROM srs_cards WHERE id = ? AND profile_id = ?",
+                (rs, rowNum) -> new CardStatusResponse(
+                        rs.getLong("id"),
+                        rs.getInt("suspended") == 1,
+                        rs.getString("buried_until"),
+                        rs.getInt("lapses") >= leechThreshold),
+                cardId,
+                ProfileContext.currentProfileId());
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Queries either due non-new cards or unseen new cards matching filters, excluding suspended and buried cards.
      *
      * @param level HSK level filter
      * @param cardType card type filter
+     * @param listId optional custom word list ID
      * @param selectNew {@code true} to select {@code new} cards, {@code false} for due cards
      * @param limit max rows
      * @param now current UTC timestamp
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
      * @return base card rows
      */
     private List<CardRow> queryCardRows(
             int level,
             String cardType,
+            Long listId,
             boolean selectNew,
             int limit,
-            Instant now) {
+            Instant now,
+            String todayUtc) {
         if (limit <= 0) {
             return List.of();
         }
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
-                        + "c.repetitions, c.lapses, e.simplified, e.hsk_level "
+                        + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
+                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
                         + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
                         + "WHERE c.profile_id = ? AND ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
         if (selectNew) {
-            sql.append("c.state = 'new'");
+            sql.append("c.state = 'new' ");
         } else {
-            sql.append("c.state != 'new' AND c.due_at <= ?");
+            sql.append("c.state != 'new' AND c.due_at <= ? ");
             params.add(now.toString());
         }
-        appendFilters(sql, params, level, cardType);
+        appendActivePredicate(sql, params, todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
         if (selectNew) {
             sql.append(" ORDER BY e.hsk_level ASC, e.source_order ASC LIMIT ?");
         } else {
@@ -268,14 +848,70 @@ public class SrsRepository {
     }
 
     /**
-     * Appends HSK level and card type predicates to a parameterized SQL builder.
+     * Queries active leech cards ordered by highest lapse count first.
+     *
+     * @param level HSK level filter
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param leechThreshold lapse threshold
+     * @param limit max rows
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return base leech card rows
+     */
+    private List<CardRow> queryLeechCardRows(
+            int level,
+            String cardType,
+            Long listId,
+            int leechThreshold,
+            int limit,
+            String todayUtc) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        StringBuilder sql = new StringBuilder(
+                "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
+                        + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
+                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND c.lapses >= ? ");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        params.add(leechThreshold);
+        appendActivePredicate(sql, params, todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
+        sql.append(" ORDER BY c.lapses DESC, c.due_at ASC LIMIT ?");
+        params.add(limit);
+
+        return jdbcTemplate.query(sql.toString(), this::mapCardRow, params.toArray());
+    }
+
+    /**
+     * Appends the active-card predicate excluding suspended cards and cards buried past today (UTC).
+     *
+     * @param sql SQL string builder
+     * @param params bind parameter list
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     */
+    private void appendActivePredicate(StringBuilder sql, List<Object> params, String todayUtc) {
+        sql.append("AND c.suspended = 0 AND (c.buried_until IS NULL OR c.buried_until <= ?)");
+        params.add(todayUtc);
+    }
+
+    /**
+     * Appends HSK level, card type, and optional custom word list predicates to a parameterized SQL builder.
      *
      * @param sql SQL string builder
      * @param params bind parameter list
      * @param level HSK level filter ({@code 0} for all)
      * @param cardType card type filter ({@code all} or specific mode)
+     * @param listId optional custom word list ID filter
      */
-    private void appendFilters(StringBuilder sql, List<Object> params, int level, String cardType) {
+    private void appendScopeFilters(
+            StringBuilder sql,
+            List<Object> params,
+            int level,
+            String cardType,
+            Long listId) {
         if (level > 0) {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
@@ -286,15 +922,58 @@ public class SrsRepository {
             sql.append(" AND c.card_type = ?");
             params.add(cardType);
         }
+        if (listId != null) {
+            sql.append(" AND EXISTS ("
+                    + "SELECT 1 FROM word_list_items wli "
+                    + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                    + "WHERE wli.list_id = ? AND wl.profile_id = ? AND wli.entry_id = c.entry_id"
+                    + ")");
+            params.add(listId);
+            params.add(ProfileContext.currentProfileId());
+        }
     }
 
     /**
-     * Hydrates base card rows with readings, individual CJK character lists, and up to 2 example phrases.
+     * Appends filter predicates for the card management browser.
+     *
+     * @param sql SQL string builder
+     * @param params bind parameter list
+     * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
+     * @param level HSK level filter ({@code 0} for all)
+     * @param leechThreshold active leech threshold
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     */
+    private void appendManageFilters(
+            StringBuilder sql,
+            List<Object> params,
+            String filter,
+            int level,
+            int leechThreshold,
+            String todayUtc) {
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        if ("leeches".equals(filter)) {
+            sql.append(" AND c.lapses >= ?");
+            params.add(leechThreshold);
+        } else if ("suspended".equals(filter)) {
+            sql.append(" AND c.suspended = 1");
+        } else if ("buried".equals(filter)) {
+            sql.append(" AND c.buried_until IS NOT NULL AND c.buried_until > ?");
+            params.add(todayUtc);
+        }
+    }
+
+    /**
+     * Hydrates base card rows with readings, individual CJK character lists, up to 2 example phrases,
+     * and leech/status/FSRS fields.
      *
      * @param rows base card rows
+     * @param leechThreshold active profile's leech threshold
      * @return hydrated {@link FlashcardItem} list
      */
-    private List<FlashcardItem> hydrateCards(List<CardRow> rows) {
+    private List<FlashcardItem> hydrateCards(List<CardRow> rows, int leechThreshold) {
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -348,9 +1027,40 @@ public class SrsRepository {
                     r.hskLevel(),
                     readingsByEntry.getOrDefault(r.entryId(), List.of()),
                     chars,
-                    phrasesByEntry.getOrDefault(r.entryId(), List.of())));
+                    phrasesByEntry.getOrDefault(r.entryId(), List.of()),
+                    r.lapses() >= leechThreshold,
+                    r.suspended(),
+                    r.buriedUntil(),
+                    r.fsrsStability(),
+                    r.fsrsDifficulty()));
         }
         return items;
+    }
+
+    /**
+     * Loads the primary reading (pinyin and concise definition) for each requested HSK entry ID.
+     *
+     * @param entryIds distinct HSK entry IDs
+     * @return map of entry ID to primary reading
+     */
+    private Map<Long, PrimaryReading> loadPrimaryReadings(List<Long> entryIds) {
+        if (entryIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(entryIds.size(), "?"));
+        Map<Long, PrimaryReading> map = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT entry_id, pinyin_tone, definition "
+                        + "FROM hsk_entry_readings WHERE entry_id IN (" + placeholders + ") "
+                        + "ORDER BY is_primary DESC, id ASC",
+                rs -> {
+                    long entryId = rs.getLong("entry_id");
+                    map.putIfAbsent(entryId, new PrimaryReading(
+                            rs.getString("pinyin_tone"),
+                            rs.getString("definition")));
+                },
+                entryIds.toArray());
+        return map;
     }
 
     /**
@@ -371,8 +1081,113 @@ public class SrsRepository {
                 rs.getDouble("ease_factor"),
                 rs.getInt("repetitions"),
                 rs.getInt("lapses"),
+                rs.getInt("suspended") == 1,
+                rs.getString("buried_until"),
+                getNullableDouble(rs, "fsrs_stability"),
+                getNullableDouble(rs, "fsrs_difficulty"),
                 rs.getString("simplified"),
                 rs.getInt("hsk_level"));
+    }
+
+    /**
+     * Maps a JDBC row into a {@link ManagedCardRow}.
+     *
+     * @param rs result set positioned on a row
+     * @param rowNum row index
+     * @return mapped {@link ManagedCardRow}
+     * @throws SQLException if column reading fails
+     */
+    private ManagedCardRow mapManagedCardRow(ResultSet rs, int rowNum) throws SQLException {
+        return new ManagedCardRow(
+                rs.getLong("id"),
+                rs.getLong("entry_id"),
+                rs.getString("card_type"),
+                rs.getString("state"),
+                rs.getInt("interval_days"),
+                rs.getDouble("ease_factor"),
+                rs.getInt("repetitions"),
+                rs.getInt("lapses"),
+                rs.getInt("suspended") == 1,
+                rs.getString("buried_until"),
+                getNullableDouble(rs, "fsrs_stability"),
+                getNullableDouble(rs, "fsrs_difficulty"),
+                rs.getString("due_at"),
+                rs.getString("last_reviewed_at"),
+                rs.getString("simplified"),
+                rs.getInt("hsk_level"));
+    }
+
+    /**
+     * Reads a nullable SQLite {@code REAL} column as a boxed {@link Double}.
+     *
+     * @param rs result set positioned on a row
+     * @param column column name
+     * @return boxed double or {@code null} if SQL {@code NULL}
+     * @throws SQLException if column reading fails
+     */
+    private Double getNullableDouble(ResultSet rs, String column) throws SQLException {
+        Object value = rs.getObject(column);
+        if (value == null) {
+            return null;
+        }
+        return ((Number) value).doubleValue();
+    }
+
+    /**
+     * Parses a nullable ISO-8601 UTC timestamp string into an {@link Instant}.
+     *
+     * @param raw timestamp string or {@code null}
+     * @return parsed {@link Instant} or {@code null}
+     */
+    private Instant parseNullableInstant(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return Instant.parse(raw);
+    }
+
+    /**
+     * Persisted user settings row for a learner profile.
+     *
+     * @param dailyNewLimit daily new-card cap
+     * @param dailyReviewLimit daily review cap
+     * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
+     * @param leechThreshold lapse threshold flagging leeches
+     * @param updatedAt ISO-8601 UTC update timestamp, or {@code null} if default
+     */
+    public record UserSettingsRow(
+            int dailyNewLimit,
+            int dailyReviewLimit,
+            String preferredScheduler,
+            int leechThreshold,
+            String updatedAt) {
+    }
+
+    /**
+     * Persisted scheduling state of an SRS card including optional FSRS columns.
+     *
+     * @param cardId card primary key
+     * @param state lifecycle state
+     * @param easeFactor SM-2 ease factor
+     * @param intervalDays current scheduled interval in days
+     * @param repetitions consecutive successful review count
+     * @param lapses historical lapse count
+     * @param dueAt next scheduled due timestamp
+     * @param lastReviewedAt timestamp of most recent review, or {@code null}
+     * @param fsrsStability persisted FSRS stability in days, or {@code null}
+     * @param fsrsDifficulty persisted FSRS difficulty, or {@code null}
+     */
+    public record StoredCardSchedule(
+            long cardId,
+            String state,
+            double easeFactor,
+            int intervalDays,
+            int repetitions,
+            int lapses,
+            Instant dueAt,
+            Instant lastReviewedAt,
+            Double fsrsStability,
+            Double fsrsDifficulty) {
     }
 
     /**
@@ -386,6 +1201,10 @@ public class SrsRepository {
      * @param easeFactor current ease factor
      * @param repetitions consecutive repetitions
      * @param lapses lapse count
+     * @param suspended whether the card is suspended
+     * @param buriedUntil optional UTC date until which the card is buried
+     * @param fsrsStability optional persisted FSRS stability
+     * @param fsrsDifficulty optional persisted FSRS difficulty
      * @param simplified simplified Chinese word
      * @param hskLevel HSK level
      */
@@ -398,7 +1217,59 @@ public class SrsRepository {
             double easeFactor,
             int repetitions,
             int lapses,
+            boolean suspended,
+            String buriedUntil,
+            Double fsrsStability,
+            Double fsrsDifficulty,
             String simplified,
             int hskLevel) {
+    }
+
+    /**
+     * Internal projection for managed card listing rows.
+     *
+     * @param cardId card primary key
+     * @param entryId HSK entry ID
+     * @param cardType card mode
+     * @param state lifecycle state
+     * @param intervalDays current interval in days
+     * @param easeFactor current ease factor
+     * @param repetitions consecutive repetitions
+     * @param lapses lapse count
+     * @param suspended whether the card is suspended
+     * @param buriedUntil optional UTC date until which the card is buried
+     * @param fsrsStability optional persisted FSRS stability
+     * @param fsrsDifficulty optional persisted FSRS difficulty
+     * @param dueAt ISO-8601 due timestamp
+     * @param lastReviewedAt optional ISO-8601 last reviewed timestamp
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK level
+     */
+    private record ManagedCardRow(
+            long cardId,
+            long entryId,
+            String cardType,
+            String state,
+            int intervalDays,
+            double easeFactor,
+            int repetitions,
+            int lapses,
+            boolean suspended,
+            String buriedUntil,
+            Double fsrsStability,
+            Double fsrsDifficulty,
+            String dueAt,
+            String lastReviewedAt,
+            String simplified,
+            int hskLevel) {
+    }
+
+    /**
+     * Primary reading tuple for lightweight card hydration.
+     *
+     * @param pinyinTone tone-marked pinyin
+     * @param definition concise English definition
+     */
+    private record PrimaryReading(String pinyinTone, String definition) {
     }
 }

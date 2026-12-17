@@ -1,26 +1,39 @@
 package com.hsk.app.srs;
 
+import com.hsk.app.srs.SrsModels.BatchEnrollRequest;
+import com.hsk.app.srs.SrsModels.CardManageListResponse;
+import com.hsk.app.srs.SrsModels.CardStatusResponse;
 import com.hsk.app.srs.SrsModels.EnrollRequest;
 import com.hsk.app.srs.SrsModels.EnrollResponse;
 import com.hsk.app.srs.SrsModels.ReviewRequest;
 import com.hsk.app.srs.SrsModels.ReviewResponse;
+import com.hsk.app.srs.SrsModels.SrsSettingsDto;
 import com.hsk.app.srs.SrsModels.StudySessionResponse;
+import com.hsk.app.srs.SrsModels.SuspendCardRequest;
+import com.hsk.app.srs.SrsModels.UpdateSrsSettingsRequest;
+import com.hsk.app.srs.SrsService.SrsNotFoundException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
+import java.util.Map;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST endpoints for spaced-repetition flashcard enrollment, study queue retrieval,
- * and SM-2 review grading.
+ * REST endpoints for spaced-repetition flashcard enrollment, learner SRS settings,
+ * study queue retrieval, SM-2/FSRS review grading, bury/suspend controls, and card management.
  */
 @RestController
 @RequestMapping("/api/flashcards")
@@ -28,7 +41,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class SrsController {
 
     /**
-     * Service coordinating flashcard decks and SM-2 scheduling.
+     * Service coordinating flashcard decks, settings, and spaced-repetition scheduling.
      */
     private final SrsService srsService;
 
@@ -42,7 +55,29 @@ public class SrsController {
     }
 
     /**
-     * Enrolls a single vocabulary entry or an entire HSK level into spaced-repetition flashcards.
+     * Returns the active profile's SRS settings and live daily progress/status counts.
+     *
+     * @return settings and live counts DTO
+     */
+    @GetMapping("/settings")
+    public SrsSettingsDto getSettings() {
+        return srsService.getSettings();
+    }
+
+    /**
+     * Updates the active profile's SRS daily caps, scheduler algorithm, and leech threshold.
+     *
+     * @param request validated settings payload
+     * @return persisted settings and live counts DTO
+     */
+    @PutMapping("/settings")
+    public SrsSettingsDto updateSettings(@Valid @RequestBody UpdateSrsSettingsRequest request) {
+        return srsService.updateSettings(request);
+    }
+
+    /**
+     * Enrolls a single vocabulary entry, a custom word list, or an entire HSK level into
+     * spaced-repetition flashcards.
      *
      * @param request enrollment payload
      * @return enrollment count summary
@@ -53,34 +88,136 @@ public class SrsController {
     }
 
     /**
-     * Returns due and new flashcards for an active study session.
+     * Enrolls a batch of up to 100 vocabulary entries into a single flashcard mode.
+     *
+     * @param request batch enrollment payload
+     * @return enrollment count summary
+     */
+    @PostMapping("/enroll-batch")
+    public EnrollResponse enrollBatch(@Valid @RequestBody BatchEnrollRequest request) {
+        return srsService.enrollBatch(request);
+    }
+
+    /**
+     * Returns due and new flashcards for an active study session, honoring daily settings caps when
+     * {@code dueLimit}/{@code newLimit} are omitted and always excluding suspended or buried cards.
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
      *                 {@code dictation}, {@code listening}, or {@code speaking})
-     * @param dueLimit maximum due cards to return
-     * @param newLimit maximum new cards to return
-     * @return session queue and deck statistics
+     * @param dueLimit optional explicit maximum due cards to return
+     * @param newLimit optional explicit maximum new cards to return
+     * @param listId optional custom word list ID filter
+     * @param leechesOnly whether to restrict the session to active leech cards
+     * @return session queue, deck statistics, and daily budget telemetry
      */
     @GetMapping("/session")
     public StudySessionResponse getSession(
             @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level,
             @RequestParam(defaultValue = "all") @Size(max = 20) String cardType,
-            @RequestParam(defaultValue = "30") @Min(0) @Max(100) int dueLimit,
-            @RequestParam(defaultValue = "15") @Min(0) @Max(50) int newLimit) {
-        return srsService.getStudySession(level, cardType, dueLimit, newLimit);
+            @RequestParam(required = false) @Min(0) @Max(500) Integer dueLimit,
+            @RequestParam(required = false) @Min(0) @Max(200) Integer newLimit,
+            @RequestParam(required = false) @Min(1) Long listId,
+            @RequestParam(defaultValue = "false") boolean leechesOnly) {
+        return srsService.getStudySession(level, cardType, dueLimit, newLimit, listId, leechesOnly);
     }
 
     /**
-     * Grades a flashcard review using SM-2 and schedules its next due timestamp.
+     * Grades a flashcard review using the active profile's preferred scheduler ({@code sm2} or
+     * {@code fsrs}) and schedules its next due timestamp.
      *
      * @param request review rating payload
-     * @return updated card schedule or HTTP 404 if card ID does not exist
+     * @return updated card schedule or HTTP 404 if card ID does not exist in active profile
      */
     @PostMapping("/review")
     public ResponseEntity<ReviewResponse> review(@Valid @RequestBody ReviewRequest request) {
         return srsService.recordReview(request)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Buries a card until tomorrow (UTC) so it is skipped for the rest of today's sessions.
+     *
+     * @param cardId card primary key
+     * @return updated card status or HTTP 404 if card ID does not exist in active profile
+     */
+    @PostMapping("/cards/{cardId}/bury")
+    public ResponseEntity<CardStatusResponse> buryCard(@PathVariable @Min(1) long cardId) {
+        return srsService.buryCard(cardId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Clears any active bury date on a card so it returns to active study sessions immediately.
+     *
+     * @param cardId card primary key
+     * @return updated card status or HTTP 404 if card ID does not exist in active profile
+     */
+    @PostMapping("/cards/{cardId}/unbury")
+    public ResponseEntity<CardStatusResponse> unburyCard(@PathVariable @Min(1) long cardId) {
+        return srsService.unburyCard(cardId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Clears any active bury date on a card via HTTP DELETE.
+     *
+     * @param cardId card primary key
+     * @return updated card status or HTTP 404 if card ID does not exist in active profile
+     */
+    @DeleteMapping("/cards/{cardId}/bury")
+    public ResponseEntity<CardStatusResponse> clearCardBury(@PathVariable @Min(1) long cardId) {
+        return srsService.unburyCard(cardId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Suspends or unsuspends a card for the active profile.
+     *
+     * @param cardId card primary key
+     * @param request suspend state toggle payload
+     * @return updated card status or HTTP 404 if card ID does not exist in active profile
+     */
+    @PostMapping("/cards/{cardId}/suspend")
+    public ResponseEntity<CardStatusResponse> suspendCard(
+            @PathVariable @Min(1) long cardId,
+            @Valid @RequestBody SuspendCardRequest request) {
+        return srsService.suspendCard(cardId, request.suspended())
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Lists enrolled flashcards filtered by management category ({@code all}, {@code leeches},
+     * {@code suspended}, or {@code buried}) for the active profile.
+     *
+     * @param filter category filter
+     * @param level HSK level filter ({@code 0} for all)
+     * @param limit page size ({@code 1..200})
+     * @param offset zero-based pagination offset
+     * @return paginated managed cards response
+     */
+    @GetMapping("/manage")
+    public CardManageListResponse manageCards(
+            @RequestParam(defaultValue = "all") @Size(max = 20) String filter,
+            @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level,
+            @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
+            @RequestParam(defaultValue = "0") @Min(0) int offset) {
+        return srsService.listManagedCards(filter, level, limit, offset);
+    }
+
+    /**
+     * Maps missing SRS scope resources (such as unknown word lists) to HTTP 404 JSON errors.
+     *
+     * @param ex not-found exception
+     * @return HTTP 404 error payload
+     */
+    @ExceptionHandler(SrsNotFoundException.class)
+    public ResponseEntity<Map<String, String>> handleNotFound(SrsNotFoundException ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", ex.getMessage()));
     }
 }
