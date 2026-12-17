@@ -2,6 +2,12 @@ import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
 import { createLessonsController } from './lessons.js';
+import {
+  createMultiCharWriter,
+  cycleAutoAdvanceDelayMs,
+  formatAutoAdvanceLabel,
+  getAutoAdvanceDelayMs,
+} from './multi-char-writer.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
 import { initThemeToggle } from './theme.js';
 import { createToneCalibrationController } from './tone-calibration.js';
@@ -158,6 +164,15 @@ function switchTab(tabName) {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
   lessonsController.stopAnimations();
+  clearHwAutoAdvance();
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
   document.querySelectorAll('.nav-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
@@ -300,6 +315,13 @@ async function openEntryDetailModal(entryId) {
             ev.currentTarget.textContent = 'Speaking Card Enrolled ✓';
           },
         }, ['+ Speaking Card']),
+        el('button', {
+          className: 'btn secondary small',
+          onClick: async (ev) => {
+            await enrollEntry(detail.id, 'dictation');
+            ev.currentTarget.textContent = 'Dictation Card Enrolled ✓';
+          },
+        }, ['+ Dictation Card']),
       ]),
     ]);
 
@@ -426,6 +448,8 @@ const hwState = {
   mode: 'guided', // 'guided' | 'freehand'
   activeCharData: null,
   canvas: null,
+  charList: [],
+  autoAdvanceTimer: null,
   offset: 0,
   limit: 120,
 };
@@ -433,12 +457,20 @@ const hwState = {
 const hwCanvasEl = document.getElementById('hw-canvas');
 const hwFeedback = document.getElementById('hw-feedback');
 
+function clearHwAutoAdvance() {
+  if (hwState.autoAdvanceTimer !== null) {
+    window.clearTimeout(hwState.autoAdvanceTimer);
+    hwState.autoAdvanceTimer = null;
+  }
+}
+
 function setHwFeedback(type, msg) {
   hwFeedback.className = `feedback-banner ${type}`;
   hwFeedback.textContent = msg;
 }
 
 hwState.canvas = new HanziCanvas(hwCanvasEl, {
+  onPointerDown: () => clearHwAutoAdvance(),
   onStrokeComplete: async (strokeIndex, points) => {
     if (hwState.mode !== 'guided' || !hwState.activeCharData) {
       return;
@@ -476,6 +508,7 @@ async function loadHandwritingCharacters(offset = hwState.offset) {
   const chars = await apiRequest(
     `/api/handwriting/characters?level=${level}&limit=${hwState.limit}&offset=${hwState.offset}`,
   );
+  hwState.charList = chars.map((c) => c.character);
   const grid = document.getElementById('hw-char-grid');
   clearNode(grid);
 
@@ -520,6 +553,7 @@ async function selectHandwritingChar(ch) {
   if (!ch) {
     return;
   }
+  clearHwAutoAdvance();
   try {
     const data = await apiRequest(`/api/handwriting/character?char=${encodeURIComponent(ch)}`);
     hwState.activeCharData = data;
@@ -575,10 +609,21 @@ async function evaluateFullHandwriting() {
     for (const fb of res.strokeResults) {
       hwState.canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
     }
-    setHwFeedback(
-      res.passed ? 'ok' : 'bad',
-      `${res.feedbackSummary} (Score: ${Math.round(res.overallScore * 100)}%)`,
-    );
+    let feedbackText = `${res.feedbackSummary} (Score: ${Math.round(res.overallScore * 100)}%)`;
+    const delayMs = getAutoAdvanceDelayMs();
+    if (res.passed && delayMs > 0 && hwState.charList.length > 0) {
+      const idx = hwState.charList.indexOf(hwState.activeCharData.character);
+      const nextChar = idx >= 0 && idx + 1 < hwState.charList.length ? hwState.charList[idx + 1] : null;
+      if (nextChar) {
+        clearHwAutoAdvance();
+        feedbackText += ` Advancing to '${nextChar}' in ${(delayMs / 1000).toFixed(1)}s…`;
+        hwState.autoAdvanceTimer = window.setTimeout(() => {
+          hwState.autoAdvanceTimer = null;
+          selectHandwritingChar(nextChar);
+        }, delayMs);
+      }
+    }
+    setHwFeedback(res.passed ? 'ok' : 'bad', feedbackText);
   } catch (err) {
     setHwFeedback('bad', err.message);
   }
@@ -593,6 +638,7 @@ document.getElementById('hw-load-char-btn').addEventListener('click', () => {
 });
 
 document.getElementById('hw-mode-guided').addEventListener('click', () => {
+  clearHwAutoAdvance();
   hwState.mode = 'guided';
   document.getElementById('hw-mode-guided').className = 'btn primary small';
   document.getElementById('hw-mode-freehand').className = 'btn secondary small';
@@ -604,6 +650,7 @@ document.getElementById('hw-mode-guided').addEventListener('click', () => {
 });
 
 document.getElementById('hw-mode-freehand').addEventListener('click', () => {
+  clearHwAutoAdvance();
   hwState.mode = 'freehand';
   document.getElementById('hw-mode-freehand').className = 'btn primary small';
   document.getElementById('hw-mode-guided').className = 'btn secondary small';
@@ -614,9 +661,16 @@ document.getElementById('hw-mode-freehand').addEventListener('click', () => {
   }
 });
 
-document.getElementById('hw-animate-btn').addEventListener('click', () => hwState.canvas.playStrokeOrderAnimation());
-document.getElementById('hw-undo-btn').addEventListener('click', () => hwState.canvas.undo());
+document.getElementById('hw-animate-btn').addEventListener('click', () => {
+  clearHwAutoAdvance();
+  hwState.canvas.playStrokeOrderAnimation();
+});
+document.getElementById('hw-undo-btn').addEventListener('click', () => {
+  clearHwAutoAdvance();
+  hwState.canvas.undo();
+});
 document.getElementById('hw-clear-btn').addEventListener('click', () => {
+  clearHwAutoAdvance();
   hwState.canvas.clear();
   if (hwState.activeCharData) {
     setHwFeedback('info', `Cleared. Ready for '${hwState.activeCharData.character}'.`);
@@ -627,6 +681,21 @@ document.getElementById('hw-grid-btn').addEventListener('click', (ev) => {
   const label = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
   ev.target.textContent = label;
 });
+const hwAutoAdvanceBtn = document.getElementById('hw-auto-advance-btn');
+if (hwAutoAdvanceBtn) {
+  const syncHwAutoAdvanceBtn = () => {
+    const delayMs = getAutoAdvanceDelayMs();
+    hwAutoAdvanceBtn.textContent = formatAutoAdvanceLabel(delayMs);
+    hwAutoAdvanceBtn.classList.toggle('is-on', delayMs > 0);
+    hwAutoAdvanceBtn.setAttribute('aria-pressed', delayMs > 0 ? 'true' : 'false');
+  };
+  hwAutoAdvanceBtn.addEventListener('click', () => {
+    cycleAutoAdvanceDelayMs();
+    syncHwAutoAdvanceBtn();
+  });
+  window.addEventListener('hsk:auto-advance-changed', syncHwAutoAdvanceBtn);
+  syncHwAutoAdvanceBtn();
+}
 document.getElementById('hw-submit-btn').addEventListener('click', evaluateFullHandwriting);
 
 // =========================================================================
@@ -639,15 +708,17 @@ const srsState = {
   index: 0,
   revealed: false,
   cardStartedAt: Date.now(),
-  hwCanvas: null,
-  hwCharData: null,
-  hwPassed: false,
+  writer: null,
   suggestedRating: null,
 };
 
 async function loadFlashcardSession() {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
   srsState.loadedOnce = true;
   const level = document.getElementById('srs-level').value;
   const cardType = document.getElementById('srs-type').value;
@@ -670,6 +741,10 @@ async function loadFlashcardSession() {
 async function renderCurrentFlashcard() {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
   const stage = document.getElementById('srs-stage');
   clearNode(stage);
 
@@ -684,8 +759,6 @@ async function renderCurrentFlashcard() {
 
   const card = srsState.queue[srsState.index];
   srsState.cardStartedAt = Date.now();
-  srsState.hwPassed = false;
-  srsState.hwCharData = null;
   srsState.suggestedRating = null;
 
   const primaryReading = card.readings[0] || { pinyinTone: '', fullDefinition: '' };
@@ -695,6 +768,13 @@ async function renderCurrentFlashcard() {
       el('span', { className: 'pill' }, [`${card.cardType} · ${srsState.index + 1}/${srsState.queue.length}`]),
     ]),
   ]);
+
+  const updateSuggestedHighlight = () => {
+    const buttons = wrapper.querySelectorAll('.rating-row button[data-rating]');
+    for (const b of buttons) {
+      b.classList.toggle('suggested-rating', Number(b.dataset.rating) === srsState.suggestedRating);
+    }
+  };
 
   if (card.cardType === 'recognition') {
     wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
@@ -712,6 +792,18 @@ async function renderCurrentFlashcard() {
     wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [
       listenAudio || el('span', { className: 'muted' }, ['Audio unavailable for this entry']),
     ]));
+  } else if (card.cardType === 'dictation') {
+    const charCount = (card.characters && card.characters.length) || 1;
+    wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, [primaryReading.fullDefinition]));
+    const dictAudio = createAudioControls(el, primaryReading.audioClipKey, {
+      label: 'Play dictation audio',
+    });
+    wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [
+      dictAudio || el('span', { className: 'muted' }, ['Audio unavailable for this entry — write from definition']),
+    ]));
+    wrapper.appendChild(el('div', { className: 'muted' }, [
+      `听写 Dictation · Write all ${charCount} character${charCount === 1 ? '' : 's'} freehand in strict stroke order`,
+    ]));
   } else if (card.cardType === 'speaking') {
     wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
     wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [primaryReading.pinyinTone]));
@@ -723,12 +815,6 @@ async function renderCurrentFlashcard() {
       wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [refAudio]));
     }
     const suggestionBanner = el('div', { className: 'feedback-banner speech-suggestion-banner hidden' });
-    const updateSuggestedHighlight = () => {
-      const buttons = wrapper.querySelectorAll('.rating-row button[data-rating]');
-      for (const b of buttons) {
-        b.classList.toggle('suggested-rating', Number(b.dataset.rating) === srsState.suggestedRating);
-      }
-    };
     const widget = createSpeechPracticeWidget(el, {
       targetType: 'entry',
       entryId: card.entryId,
@@ -762,69 +848,17 @@ async function renderCurrentFlashcard() {
     wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [primaryReading.pinyinTone]));
   }
 
-  // Optional inline scratchpad / handwriting check for recall & handwriting cards
-  if (card.cardType === 'handwriting' || card.cardType === 'recall') {
-    const firstChar = (card.characters && card.characters[0]) || null;
-    if (firstChar) {
-      const miniFrame = el('div', { className: 'canvas-frame', style: 'margin: 12px auto; width: min(100%, 280px);' });
-      const miniCanvasEl = el('canvas', { width: 1024, height: 1024 });
-      miniFrame.appendChild(miniCanvasEl);
-      wrapper.appendChild(miniFrame);
+  const revealRow = el('div', { className: 'flashcard-reveal-row' });
+  const backHost = el('div', { className: 'flashcard-back-host' });
 
-      const hwMsg = el('div', { className: 'feedback-banner' });
-      const miniCanvas = new HanziCanvas(miniCanvasEl);
-      miniCanvas.setShowGuide(false);
-      srsState.hwCanvas = miniCanvas;
-
-      apiRequest(`/api/handwriting/character?char=${encodeURIComponent(firstChar)}`)
-        .then((charData) => {
-          srsState.hwCharData = charData;
-          miniCanvas.setCharacter(charData);
-        })
-        .catch(() => {});
-
-      wrapper.appendChild(el('div', { className: 'hw-actions' }, [
-        el('button', { className: 'btn secondary small', onClick: () => miniCanvas.clear() }, ['Clear Pad']),
-        el('button', {
-          className: 'btn secondary small',
-          onClick: async () => {
-            if (!srsState.hwCharData) return;
-            const res = await apiRequest('/api/handwriting/evaluate', {
-              method: 'POST',
-              body: JSON.stringify({
-                character: firstChar,
-                mode: 'freehand',
-                strokes: miniCanvas.getCanonicalStrokes(),
-              }),
-            });
-            srsState.hwPassed = res.passed;
-            hwMsg.className = `feedback-banner ${res.passed ? 'ok' : 'bad'}`;
-            hwMsg.textContent = res.feedbackSummary;
-          },
-        }, [`Verify '${firstChar}' Stroke Order`]),
-      ]));
-      wrapper.appendChild(hwMsg);
-    }
-  }
-
-  const showBack = srsState.revealed || card.cardType === 'speaking';
-  if (!showBack) {
-    wrapper.appendChild(el('div', { style: 'margin-top: 18px;' }, [
-      el('button', {
-        className: 'btn primary',
-        onClick: () => {
-          srsState.revealed = true;
-          renderCurrentFlashcard();
-        },
-      }, ['Show Answer']),
-    ]));
-  } else {
-    wrapper.appendChild(el('hr', { style: 'margin: 16px 0; border: 0; border-top: 1px solid var(--border);' }));
+  const renderBackContent = () => {
+    clearNode(backHost);
+    backHost.appendChild(el('hr', { className: 'flashcard-divider' }));
     if (card.cardType !== 'recognition' && card.cardType !== 'speaking') {
-      wrapper.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
+      backHost.appendChild(el('div', { className: 'flashcard-front', lang: 'zh-Hans' }, [card.simplified]));
     }
     for (const r of card.readings) {
-      wrapper.appendChild(el('p', { className: 'reading-audio-row' }, [
+      backHost.appendChild(el('p', { className: 'reading-audio-row' }, [
         el('span', { className: 'pinyin-text' }, [r.pinyinTone]),
         ` — ${r.fullDefinition}`,
         createAudioControls(el, r.audioClipKey, {
@@ -834,7 +868,7 @@ async function renderCurrentFlashcard() {
     }
     if (card.phrases?.length) {
       const p = card.phrases[0];
-      wrapper.appendChild(el('div', { className: 'stat-box', style: 'text-align: left; margin-top: 10px;' }, [
+      backHost.appendChild(el('div', { className: 'stat-box flashcard-phrase-box' }, [
         el('div', { className: 'entry-top' }, [
           el('div', { className: 'token-row' }, (p.tokens || []).map((t) => el('button', {
             className: 'word-token',
@@ -850,7 +884,7 @@ async function renderCurrentFlashcard() {
       ]));
     }
 
-    wrapper.appendChild(el('div', { className: 'rating-row' }, [
+    backHost.appendChild(el('div', { className: 'rating-row' }, [
       el('button', {
         className: `btn again${srsState.suggestedRating === 1 ? ' suggested-rating' : ''}`,
         'data-rating': '1',
@@ -872,12 +906,79 @@ async function renderCurrentFlashcard() {
         onClick: () => submitCardReview(card.cardId, 4),
       }, ['Easy']),
     ]));
+  };
+
+  const revealCard = () => {
+    if (srsState.revealed) return;
+    srsState.revealed = true;
+    revealRow.classList.add('hidden');
+    if (srsState.writer?.revealAll) {
+      srsState.writer.revealAll();
+    }
+    renderBackContent();
+  };
+
+  // Multi-character sequential freehand writer for handwriting, recall, and dictation cards
+  if (card.cardType === 'handwriting' || card.cardType === 'recall' || card.cardType === 'dictation') {
+    const chars = card.characters || [];
+    if (chars.length > 0) {
+      const writingSuggestionBanner = el('div', { className: 'feedback-banner writing-suggestion-banner hidden' });
+      const writer = createMultiCharWriter(el, {
+        mode: 'verify',
+        characters: chars,
+        maskCharacters: true,
+        compact: true,
+        onProgressChange: (summary) => {
+          if (summary.allPassed) {
+            const firstTryClean = summary.attempts === summary.totalCount && summary.averageScore >= 0.85;
+            srsState.suggestedRating = firstTryClean ? 4 : 3;
+            const recLabel = firstTryClean ? 'Easy' : 'Good';
+            const avgPct = Math.round(summary.averageScore * 100);
+            writingSuggestionBanner.className = 'feedback-banner writing-suggestion-banner ok';
+            writingSuggestionBanner.textContent =
+              `All ${summary.totalCount}/${summary.totalCount} chars passed (Avg ${avgPct}%) — suggested rating: ${recLabel}`;
+          } else if (summary.anyFailed) {
+            srsState.suggestedRating = 2;
+            writingSuggestionBanner.className = 'feedback-banner writing-suggestion-banner info';
+            writingSuggestionBanner.textContent =
+              `${summary.passedCount}/${summary.totalCount} chars passed so far — suggested rating: Hard`;
+          }
+          updateSuggestedHighlight();
+        },
+        onAllPassedAutoAdvance: () => {
+          revealCard();
+        },
+      });
+      srsState.writer = writer;
+      wrapper.appendChild(writer.element);
+      wrapper.appendChild(writingSuggestionBanner);
+    }
   }
+
+  const showBack = srsState.revealed || card.cardType === 'speaking';
+  if (!showBack) {
+    revealRow.appendChild(el('button', {
+      type: 'button',
+      className: 'btn primary',
+      onClick: revealCard,
+    }, ['Show Answer']));
+    wrapper.appendChild(revealRow);
+  } else {
+    if (srsState.writer?.revealAll) {
+      srsState.writer.revealAll();
+    }
+    renderBackContent();
+  }
+  wrapper.appendChild(backHost);
 
   stage.appendChild(wrapper);
 }
 
 async function submitCardReview(cardId, rating) {
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
   const responseTimeMs = Math.min(600000, Math.max(0, Date.now() - srsState.cardStartedAt));
   await apiRequest('/api/flashcards/review', {
     method: 'POST',
@@ -1042,10 +1143,14 @@ const quizState = {
   session: null,
   currentIndex: 0,
   answers: [],
-  activeCanvas: null,
+  activeWriter: null,
 };
 
 async function startQuiz() {
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
   const level = Number(document.getElementById('quiz-level').value);
   const mode = document.getElementById('quiz-mode').value;
   const count = Number(document.getElementById('quiz-count').value);
@@ -1065,6 +1170,10 @@ async function startQuiz() {
 function renderQuizQuestion() {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
   const stage = document.getElementById('quiz-stage');
   clearNode(stage);
 
@@ -1084,7 +1193,11 @@ function renderQuizQuestion() {
     el('span', { className: 'pill' }, [`Question ${quizState.currentIndex + 1} / ${questions.length}`]),
     el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
   ]));
-  stage.appendChild(el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]));
+  const promptAttrs = { className: 'lesson-quiz-prompt' };
+  if (q.questionType !== 'dictation' && q.questionType !== 'listening' && q.questionType !== 'meaning_to_hanzi') {
+    promptAttrs.lang = 'zh-Hans';
+  }
+  stage.appendChild(el('h2', promptAttrs, [q.promptText]));
   if (q.audioClipKey) {
     const qAudio = createAudioControls(el, q.audioClipKey, {
       label: 'Play question audio',
@@ -1099,35 +1212,36 @@ function renderQuizQuestion() {
     stage.appendChild(el('div', { className: 'muted' }, [`Meaning: ${q.hintText}`]));
   }
 
-  if (q.questionType === 'handwriting') {
-    const frame = el('div', { className: 'canvas-frame', style: 'margin: 14px auto; width: min(100%, 340px);' });
-    const cEl = el('canvas', { width: 1024, height: 1024 });
-    frame.appendChild(cEl);
-    stage.appendChild(frame);
+  if (q.questionType === 'handwriting' || q.questionType === 'dictation') {
+    const isDictation = q.questionType === 'dictation';
+    const targetChars = isDictation
+      ? []
+      : (q.targetCharacters?.length ? q.targetCharacters : (q.targetCharacter ? [q.targetCharacter] : []));
+    const charCount = Math.max(1, q.targetCharacterCount || targetChars.length || 1);
 
-    const canvas = new HanziCanvas(cEl);
-    canvas.setShowGuide(false);
-    quizState.activeCanvas = canvas;
-
-    stage.appendChild(el('div', { className: 'hw-actions' }, [
-      el('button', { className: 'btn secondary', onClick: () => canvas.clear() }, ['Clear']),
-      el('button', {
-        className: 'btn primary',
-        onClick: () => {
-          quizState.answers.push({
-            entryId: q.entryId,
-            questionType: q.questionType,
-            promptText: q.promptText,
-            submittedAnswer: 'handwriting',
-            strokes: canvas.getCanonicalStrokes(),
-            targetCharacter: q.targetCharacter,
-            speechAttemptId: null,
-          });
-          quizState.currentIndex += 1;
-          renderQuizQuestion();
-        },
-      }, ['Submit Character']),
-    ]));
+    const writer = createMultiCharWriter(el, {
+      mode: 'capture',
+      characters: targetChars,
+      characterCount: charCount,
+      maskCharacters: isDictation,
+      compact: false,
+      onSubmit: (characterStrokes) => {
+        quizState.answers.push({
+          entryId: q.entryId,
+          questionType: q.questionType,
+          promptText: q.promptText,
+          submittedAnswer: q.questionType,
+          strokes: characterStrokes.length === 1 ? characterStrokes[0] : null,
+          targetCharacter: q.targetCharacter || null,
+          speechAttemptId: null,
+          characterStrokes,
+        });
+        quizState.currentIndex += 1;
+        renderQuizQuestion();
+      },
+    });
+    quizState.activeWriter = writer;
+    stage.appendChild(writer.element);
   } else if (q.questionType === 'speaking') {
     let latestAttemptId = null;
     const hintParts = (q.hintText || '').split(' — ');
@@ -1145,6 +1259,7 @@ function renderQuizQuestion() {
           strokes: null,
           targetCharacter: null,
           speechAttemptId: latestAttemptId,
+          characterStrokes: null,
         });
         quizState.currentIndex += 1;
         renderQuizQuestion();
@@ -1181,6 +1296,7 @@ function renderQuizQuestion() {
               strokes: null,
               targetCharacter: null,
               speechAttemptId: null,
+              characterStrokes: null,
             });
             quizState.currentIndex += 1;
             renderQuizQuestion();
@@ -1202,6 +1318,7 @@ function renderQuizQuestion() {
           strokes: null,
           targetCharacter: null,
           speechAttemptId: null,
+          characterStrokes: null,
         });
         quizState.currentIndex += 1;
         renderQuizQuestion();
@@ -1214,6 +1331,10 @@ function renderQuizQuestion() {
 async function submitQuizAnswers() {
   audioPlayer.stop();
   disposeSpeechWidgets('main');
+  if (quizState.activeWriter) {
+    quizState.activeWriter.dispose();
+    quizState.activeWriter = null;
+  }
   const stage = document.getElementById('quiz-stage');
   clearNode(stage);
   stage.appendChild(el('p', { className: 'muted' }, ['Grading quiz...']));
@@ -1230,10 +1351,19 @@ async function submitQuizAnswers() {
   stage.appendChild(el('h2', {}, [
     `Score: ${res.correctCount} / ${res.totalQuestions} (${Math.round(res.score * 100)}%)`,
   ]));
-  const list = el('div', { className: 'progress-stack', style: 'margin-top: 12px;' });
+  const list = el('div', { className: 'progress-stack lesson-quiz-results' });
   for (const r of res.results) {
+    const charChips = r.characterResults?.length
+      ? el('div', { className: 'char-result-chip-row' }, r.characterResults.map((cr) => el('span', {
+        className: `char-result-chip ${cr.passed ? 'ok' : 'bad'}`,
+        lang: 'zh-Hans',
+      }, [
+        `${cr.character} ${cr.passed ? `✓ ${Math.round((cr.score || 0) * 100)}%` : '✗'}`,
+      ])))
+      : null;
     list.appendChild(el('div', { className: `feedback-banner ${r.correct ? 'ok' : 'bad'}` }, [
-      `${r.correct ? '✓' : '✗'} ${r.explanation} (Your answer: ${r.submittedAnswer})`,
+      el('div', {}, [`${r.correct ? '✓' : '✗'} ${r.explanation} (Your answer: ${r.submittedAnswer})`]),
+      charChips,
     ]));
   }
   stage.appendChild(list);

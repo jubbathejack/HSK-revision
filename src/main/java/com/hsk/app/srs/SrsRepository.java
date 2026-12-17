@@ -48,7 +48,8 @@ public class SrsRepository {
      * Enrolls a single HSK entry into the specified card type if not already present.
      *
      * @param entryId HSK entry primary key
-     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, or {@code listening})
+     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
+     *                 {@code listening}, or {@code speaking})
      * @param now current UTC timestamp
      * @return number of inserted rows ({@code 0} or {@code 1})
      */
@@ -265,8 +266,8 @@ public class SrsRepository {
             params.add(level);
         }
         if ("recognition".equals(cardType) || "recall".equals(cardType)
-                || "handwriting".equals(cardType) || "listening".equals(cardType)
-                || "speaking".equals(cardType)) {
+                || "handwriting".equals(cardType) || "dictation".equals(cardType)
+                || "listening".equals(cardType) || "speaking".equals(cardType)) {
             sql.append(" AND c.card_type = ?");
             params.add(cardType);
         }

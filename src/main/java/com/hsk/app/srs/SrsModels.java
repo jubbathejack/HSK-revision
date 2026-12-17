@@ -24,13 +24,13 @@ public final class SrsModels {
      *
      * @param entryId optional single HSK entry ID
      * @param level optional HSK level ({@code 1..9}) when bulk-enrolling a level
-     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code listening},
-     *                 or {@code speaking})
+     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
+     *                 {@code listening}, or {@code speaking})
      */
     public record EnrollRequest(
             Long entryId,
             @Min(1) @Max(9) Integer level,
-            @Pattern(regexp = "recognition|recall|handwriting|listening|speaking") String cardType) {
+            @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking") String cardType) {
     }
 
     /**
@@ -47,8 +47,8 @@ public final class SrsModels {
      *
      * @param cardId SRS card ID
      * @param entryId linked HSK entry ID
-     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code listening},
-     *                 or {@code speaking})
+     * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
+     *                 {@code listening}, or {@code speaking})
      * @param state current SRS state
      * @param intervalDays current scheduled interval in days
      * @param easeFactor current SM-2 ease factor

@@ -1,5 +1,10 @@
 import { apiRequest } from './api.js';
 import { HanziCanvas } from './canvas.js';
+import {
+  createAutoAdvanceToggle,
+  createMultiCharWriter,
+  getAutoAdvanceDelayMs,
+} from './multi-char-writer.js';
 
 const STEP_LABELS = [
   '1. Overview',
@@ -65,11 +70,13 @@ export function createLessonsController(deps) {
     hwTileEls: new Map(),
     hwStatsPill: null,
     hwFeedbackEl: null,
+    hwAutoAdvanceTimer: null,
     quizSession: null,
     quizIndex: 0,
     quizAnswers: [],
     quizResult: null,
     quizCanvas: null,
+    quizWriter: null,
     enrollFeedbackText: '',
     enrollFeedbackOk: true,
   };
@@ -78,7 +85,15 @@ export function createLessonsController(deps) {
     return document.getElementById('lessons-root');
   }
 
+  function clearHwAutoAdvance() {
+    if (state.hwAutoAdvanceTimer !== null) {
+      window.clearTimeout(state.hwAutoAdvanceTimer);
+      state.hwAutoAdvanceTimer = null;
+    }
+  }
+
   function stopAnimations() {
+    clearHwAutoAdvance();
     if (audioPlayer) {
       audioPlayer.stop();
     }
@@ -90,6 +105,10 @@ export function createLessonsController(deps) {
     }
     if (state.quizCanvas) {
       state.quizCanvas.stopAnimation();
+    }
+    if (state.quizWriter) {
+      state.quizWriter.dispose();
+      state.quizWriter = null;
     }
   }
 
@@ -558,6 +577,7 @@ export function createLessonsController(deps) {
     recCb.checked = true;
     const recallCb = el('input', { type: 'checkbox' });
     const hwCb = el('input', { type: 'checkbox' });
+    const dictationCb = el('input', { type: 'checkbox' });
     const listenCb = el('input', { type: 'checkbox' });
     const speakCb = el('input', { type: 'checkbox' });
 
@@ -576,6 +596,7 @@ export function createLessonsController(deps) {
         el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
         el('label', { className: 'checkbox-label' }, [recallCb, 'Recall (Meaning → Hanzi)']),
         el('label', { className: 'checkbox-label' }, [hwCb, 'Writing (Strict Stroke)']),
+        el('label', { className: 'checkbox-label' }, [dictationCb, 'Dictation (听写: Audio → Write)']),
         el('label', { className: 'checkbox-label' }, [listenCb, 'Listening (Audio → Meaning)']),
         el('label', { className: 'checkbox-label' }, [speakCb, 'Speaking (Say Word & Tones)']),
       ]),
@@ -587,6 +608,7 @@ export function createLessonsController(deps) {
             if (recCb.checked) cardTypes.push('recognition');
             if (recallCb.checked) cardTypes.push('recall');
             if (hwCb.checked) cardTypes.push('handwriting');
+            if (dictationCb.checked) cardTypes.push('dictation');
             if (listenCb.checked) cardTypes.push('listening');
             if (speakCb.checked) cardTypes.push('speaking');
             if (cardTypes.length === 0) {
@@ -793,6 +815,15 @@ export function createLessonsController(deps) {
       feedbackEl.textContent = msg;
     };
 
+    const findNextUnpassedChar = () => {
+      const list = getFilteredLessonChars(lesson);
+      const currentIdx = list.findIndex((c) => c.character === state.hwActiveChar);
+      const ordered = currentIdx >= 0
+        ? [...list.slice(currentIdx + 1), ...list.slice(0, currentIdx + 1)]
+        : list;
+      return ordered.find((c) => !c.passedInLesson && c.character !== state.hwActiveChar) || null;
+    };
+
     const evaluateLessonCanvas = async () => {
       if (!state.hwActiveCharData) return;
       const strokes = canvas.getCanonicalStrokes();
@@ -812,23 +843,34 @@ export function createLessonsController(deps) {
         for (const fb of res.strokeResults) {
           canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
         }
+        let feedbackText = `${res.feedbackSummary} (Score: ${Math.round(res.overallScore * 100)}%)`;
         if (res.passed) {
           await persistProgress({
             currentStep: 3,
             passedHandwritingChar: state.hwActiveCharData.character,
           });
           updateHwStatsAndTile(state.hwActiveCharData.character, true);
+          const delayMs = getAutoAdvanceDelayMs();
+          if (delayMs > 0) {
+            const nextChar = findNextUnpassedChar();
+            if (nextChar) {
+              clearHwAutoAdvance();
+              feedbackText += ` Advancing to '${nextChar.character}' in ${(delayMs / 1000).toFixed(1)}s…`;
+              state.hwAutoAdvanceTimer = window.setTimeout(() => {
+                state.hwAutoAdvanceTimer = null;
+                selectLessonChar(nextChar.character);
+              }, delayMs);
+            }
+          }
         }
-        setFeedback(
-          res.passed ? 'ok' : 'bad',
-          `${res.feedbackSummary} (Score: ${Math.round(res.overallScore * 100)}%)`,
-        );
+        setFeedback(res.passed ? 'ok' : 'bad', feedbackText);
       } catch (err) {
         setFeedback('bad', err.message);
       }
     };
 
     const canvas = new HanziCanvas(canvasEl, {
+      onPointerDown: () => clearHwAutoAdvance(),
       onStrokeComplete: async (strokeIndex, points) => {
         if (state.hwMode !== 'guided' || !state.hwActiveCharData) {
           return;
@@ -862,6 +904,7 @@ export function createLessonsController(deps) {
 
     const selectLessonChar = async (ch) => {
       if (!ch) return;
+      clearHwAutoAdvance();
       state.hwActiveChar = ch;
       for (const [key, tile] of state.hwTileEls.entries()) {
         tile.classList.toggle('active', key === ch);
@@ -886,6 +929,7 @@ export function createLessonsController(deps) {
     };
 
     guidedBtn.addEventListener('click', () => {
+      clearHwAutoAdvance();
       state.hwMode = 'guided';
       guidedBtn.className = 'btn small primary';
       freehandBtn.className = 'btn small secondary';
@@ -897,6 +941,7 @@ export function createLessonsController(deps) {
     });
 
     freehandBtn.addEventListener('click', () => {
+      clearHwAutoAdvance();
       state.hwMode = 'freehand';
       freehandBtn.className = 'btn small primary';
       guidedBtn.className = 'btn small secondary';
@@ -916,6 +961,7 @@ export function createLessonsController(deps) {
     const nextUnpassedBtn = el('button', {
       className: 'btn secondary',
       onClick: () => {
+        clearHwAutoAdvance();
         const list = getFilteredLessonChars(lesson);
         const currentIdx = list.findIndex((c) => c.character === state.hwActiveChar);
         const ordered = currentIdx >= 0
@@ -941,11 +987,24 @@ export function createLessonsController(deps) {
       ]),
       canvasStage,
       el('div', { className: 'hw-actions' }, [
-        el('button', { className: 'btn secondary', onClick: () => canvas.playStrokeOrderAnimation() }, ['Animate Order']),
-        el('button', { className: 'btn secondary', onClick: () => canvas.undo() }, ['Undo']),
         el('button', {
           className: 'btn secondary',
           onClick: () => {
+            clearHwAutoAdvance();
+            canvas.playStrokeOrderAnimation();
+          },
+        }, ['Animate Order']),
+        el('button', {
+          className: 'btn secondary',
+          onClick: () => {
+            clearHwAutoAdvance();
+            canvas.undo();
+          },
+        }, ['Undo']),
+        el('button', {
+          className: 'btn secondary',
+          onClick: () => {
+            clearHwAutoAdvance();
             canvas.clear();
             if (state.hwActiveCharData) {
               setFeedback('info', `Cleared. Ready for '${state.hwActiveCharData.character}'.`);
@@ -953,6 +1012,7 @@ export function createLessonsController(deps) {
           },
         }, ['Clear']),
         gridBtn,
+        createAutoAdvanceToggle(el),
         el('button', { className: 'btn primary', onClick: evaluateLessonCanvas }, ['Check Strict Order']),
         nextUnpassedBtn,
       ]),
@@ -1036,11 +1096,22 @@ export function createLessonsController(deps) {
       ]);
 
       const enrollBanner = el('div', { className: 'feedback-banner' });
-      const resultsList = el('div', { className: 'progress-stack lesson-quiz-results' }, (qr.results || []).map((r) => el('div', {
-        className: `feedback-banner ${r.correct ? 'ok' : 'bad'}`,
-      }, [
-        `${r.correct ? '✓' : '✗'} ${r.explanation} (Your answer: ${r.submittedAnswer})`,
-      ])));
+      const resultsList = el('div', { className: 'progress-stack lesson-quiz-results' }, (qr.results || []).map((r) => {
+        const charChips = r.characterResults?.length
+          ? el('div', { className: 'char-result-chip-row' }, r.characterResults.map((cr) => el('span', {
+            className: `char-result-chip ${cr.passed ? 'ok' : 'bad'}`,
+            lang: 'zh-Hans',
+          }, [
+            `${cr.character} ${cr.passed ? `✓ ${Math.round((cr.score || 0) * 100)}%` : '✗'}`,
+          ])))
+          : null;
+        return el('div', {
+          className: `feedback-banner ${r.correct ? 'ok' : 'bad'}`,
+        }, [
+          el('div', {}, [`${r.correct ? '✓' : '✗'} ${r.explanation} (Your answer: ${r.submittedAnswer})`]),
+          charChips,
+        ]);
+      }));
 
       const actions = el('div', { className: 'toolbar-actions lesson-quiz-actions' }, [
         el('button', {
@@ -1108,37 +1179,44 @@ export function createLessonsController(deps) {
         ]) : null,
       ]);
 
-      if (q.questionType === 'handwriting') {
-        const cEl = el('canvas', { width: 1024, height: 1024 });
-        const frame = el('div', { className: 'canvas-frame lesson-quiz-canvas-frame' }, [cEl]);
-        stage.appendChild(frame);
+      if (q.questionType === 'handwriting' || q.questionType === 'dictation') {
+        if (state.quizWriter) {
+          state.quizWriter.dispose();
+          state.quizWriter = null;
+        }
+        const isDictation = q.questionType === 'dictation';
+        const targetChars = isDictation
+          ? []
+          : (q.targetCharacters?.length ? q.targetCharacters : (q.targetCharacter ? [q.targetCharacter] : []));
+        const charCount = Math.max(1, q.targetCharacterCount || targetChars.length || 1);
 
-        const canvas = new HanziCanvas(cEl);
-        canvas.setShowGuide(false);
-        state.quizCanvas = canvas;
-
-        stage.appendChild(el('div', { className: 'hw-actions' }, [
-          el('button', { className: 'btn secondary', onClick: () => canvas.clear() }, ['Clear']),
-          el('button', {
-            className: 'btn primary',
-            onClick: async () => {
-              state.quizAnswers.push({
-                entryId: q.entryId,
-                questionType: q.questionType,
-                promptText: q.promptText,
-                submittedAnswer: 'handwriting',
-                strokes: canvas.getCanonicalStrokes(),
-                targetCharacter: q.targetCharacter,
-              });
-              state.quizIndex += 1;
-              if (state.quizIndex >= questions.length) {
-                await submitCheckpointQuiz(lesson);
-              } else {
-                renderPlayer();
-              }
-            },
-          }, ['Submit Character']),
-        ]));
+        const writer = createMultiCharWriter(el, {
+          mode: 'capture',
+          characters: targetChars,
+          characterCount: charCount,
+          maskCharacters: isDictation,
+          compact: false,
+          onSubmit: async (characterStrokes) => {
+            state.quizAnswers.push({
+              entryId: q.entryId,
+              questionType: q.questionType,
+              promptText: q.promptText,
+              submittedAnswer: q.questionType,
+              strokes: characterStrokes.length === 1 ? characterStrokes[0] : null,
+              targetCharacter: q.targetCharacter || null,
+              speechAttemptId: null,
+              characterStrokes,
+            });
+            state.quizIndex += 1;
+            if (state.quizIndex >= questions.length) {
+              await submitCheckpointQuiz(lesson);
+            } else {
+              renderPlayer();
+            }
+          },
+        });
+        state.quizWriter = writer;
+        stage.appendChild(writer.element);
       } else {
         const optGrid = el('div', { className: 'quiz-options' }, (q.options || []).map((opt) => el('button', {
           className: 'btn quiz-opt',
@@ -1151,6 +1229,8 @@ export function createLessonsController(deps) {
               submittedAnswer: opt,
               strokes: null,
               targetCharacter: null,
+              speechAttemptId: null,
+              characterStrokes: null,
             });
             state.quizIndex += 1;
             if (state.quizIndex >= questions.length) {

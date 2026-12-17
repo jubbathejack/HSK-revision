@@ -82,6 +82,11 @@ class HskApplicationTests {
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
 
+        mockMvc.perform(get("/js/multi-char-writer.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
         mockMvc.perform(get("/js/audio.js"))
                 .andExpect(status().isOk())
                 .andExpect(content().string(org.hamcrest.Matchers.not(
@@ -110,6 +115,42 @@ class HskApplicationTests {
                 .getResponse()
                 .getContentAsByteArray();
         assertArrayEquals(new byte[]{'w', 'O', 'F', '2'}, Arrays.copyOf(woff2Bytes, 4));
+    }
+
+    @Test
+    void staticAssetsUseContentEtagsAndIgnoreStaleLastModified() throws Exception {
+        MvcResult appJsRes = mockMvc.perform(get("/js/app.js"))
+                .andExpect(status().isOk())
+                .andExpect(header().exists("ETag"))
+                .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-cache")))
+                .andExpect(header().doesNotExist("Last-Modified"))
+                .andReturn();
+
+        String appJsEtag = appJsRes.getResponse().getHeader("ETag");
+        assertFalse(appJsEtag == null || appJsEtag.isBlank());
+
+        mockMvc.perform(get("/js/app.js")
+                        .header("If-Modified-Since", "Fri, 01 Feb 1980 00:00:00 GMT"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", appJsEtag));
+
+        mockMvc.perform(get("/js/app.js")
+                        .header("If-None-Match", appJsEtag))
+                .andExpect(status().isNotModified())
+                .andExpect(header().string("ETag", appJsEtag));
+
+        mockMvc.perform(get("/js/app.js")
+                        .header("If-None-Match", "\"stale-etag\""))
+                .andExpect(status().isOk())
+                .andExpect(header().string("ETag", appJsEtag));
+
+        for (String path : List.of("/styles.css", "/index.html")) {
+            mockMvc.perform(get(path))
+                    .andExpect(status().isOk())
+                    .andExpect(header().exists("ETag"))
+                    .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-cache")))
+                    .andExpect(header().doesNotExist("Last-Modified"));
+        }
     }
 
     @Test
@@ -488,15 +529,27 @@ class HskApplicationTests {
             ans.put("promptText", q.get("promptText").asString());
 
             if ("handwriting".equals(qType)) {
-                String targetChar = q.get("targetCharacter").asString();
-                MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
-                                .param("char", targetChar))
-                        .andExpect(status().isOk())
-                        .andReturn();
-                JsonNode medians = objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians");
+                List<JsonNode> charStrokes = new ArrayList<>();
+                JsonNode targetCharsNode = q.get("targetCharacters");
+                if (targetCharsNode != null && targetCharsNode.isArray() && !targetCharsNode.isEmpty()) {
+                    for (JsonNode chNode : targetCharsNode) {
+                        MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
+                                        .param("char", chNode.asString()))
+                                .andExpect(status().isOk())
+                                .andReturn();
+                        charStrokes.add(objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians"));
+                    }
+                } else {
+                    String targetChar = q.get("targetCharacter").asString();
+                    MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
+                                    .param("char", targetChar))
+                            .andExpect(status().isOk())
+                            .andReturn();
+                    charStrokes.add(objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians"));
+                }
                 ans.put("submittedAnswer", "handwriting");
-                ans.put("targetCharacter", targetChar);
-                ans.put("strokes", medians);
+                ans.put("targetCharacter", q.get("targetCharacter").asString());
+                ans.put("characterStrokes", charStrokes);
             } else {
                 String expected = switch (qType) {
                     case "meaning_to_hanzi", "cloze" -> entry.get("simplified").asString();
@@ -749,5 +802,186 @@ class HskApplicationTests {
             Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-wal"));
             Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-shm"));
         }
+    }
+
+    @Test
+    void multiCharacterHandwritingAndDictationWorkEndToEnd() throws Exception {
+        // 1. Enroll Level 2 into dictation SRS flashcards (never touches Level 1 recognition)
+        mockMvc.perform(post("/api/flashcards/enroll")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"cardType\":\"dictation\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.enrolledCount").value(200));
+
+        MvcResult dictSessionRes = mockMvc.perform(get("/api/flashcards/session")
+                        .param("level", "2")
+                        .param("cardType", "dictation")
+                        .param("newLimit", "5"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cards.length()").value(5))
+                .andExpect(jsonPath("$.cards[0].cardType").value("dictation"))
+                .andExpect(jsonPath("$.cards[0].characters.length()").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)))
+                .andReturn();
+
+        long dictCardId = objectMapper.readTree(dictSessionRes.getResponse().getContentAsString())
+                .get("cards").get(0).get("cardId").asLong();
+
+        mockMvc.perform(post("/api/flashcards/review")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardId\":" + dictCardId + ",\"rating\":3,\"responseTimeMs\":2400}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.intervalDays").value(1));
+
+        // Verify JSON export/import round-trips dictation cards cleanly
+        MvcResult backupRes = mockMvc.perform(get("/api/progress/export"))
+                .andExpect(status().isOk())
+                .andReturn();
+        assertTrue(backupRes.getResponse().getContentAsString().contains("\"dictation\""));
+
+        mockMvc.perform(post("/api/progress/import")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(backupRes.getResponse().getContentAsString()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.importedCards").value(org.hamcrest.Matchers.greaterThanOrEqualTo(1)));
+
+        // Verify Level 2 lesson enrollment supports dictation
+        MvcResult l2LessonsRes = mockMvc.perform(get("/api/lessons").param("level", "2"))
+                .andExpect(status().isOk())
+                .andReturn();
+        long l2LessonId = objectMapper.readTree(l2LessonsRes.getResponse().getContentAsString())
+                .get("lessons").get(0).get("id").asLong();
+        mockMvc.perform(post("/api/lessons/" + l2LessonId + "/enroll-srs")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"cardTypes\":[\"dictation\"]}"))
+                .andExpect(status().isOk());
+
+        // 2. Multi-character handwriting quiz (Level 7 includes multi-char words & idioms)
+        MvcResult hwQuizStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":7,\"mode\":\"handwriting\",\"count\":10,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions.length()").value(org.hamcrest.Matchers.greaterThan(0)))
+                .andReturn();
+
+        JsonNode hwQuizJson = objectMapper.readTree(hwQuizStart.getResponse().getContentAsString());
+        long hwSessionId = hwQuizJson.get("sessionId").asLong();
+        JsonNode multiCharQuestion = null;
+        for (JsonNode q : hwQuizJson.get("questions")) {
+            assertEquals("handwriting", q.get("questionType").asString());
+            assertEquals(q.get("targetCharacters").size(), q.get("targetCharacterCount").asInt());
+            if (q.get("targetCharacterCount").asInt() >= 2 && multiCharQuestion == null) {
+                multiCharQuestion = q;
+            }
+        }
+        assertTrue(multiCharQuestion != null, "Expected at least one multi-character Level 7 handwriting question");
+
+        List<JsonNode> passCharStrokes = new ArrayList<>();
+        for (JsonNode chNode : multiCharQuestion.get("targetCharacters")) {
+            MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
+                            .param("char", chNode.asString()))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            passCharStrokes.add(objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians"));
+        }
+
+        Map<String, Object> hwPassAns = new HashMap<>();
+        hwPassAns.put("entryId", multiCharQuestion.get("entryId").asLong());
+        hwPassAns.put("questionType", "handwriting");
+        hwPassAns.put("promptText", multiCharQuestion.get("promptText").asString());
+        hwPassAns.put("submittedAnswer", "handwriting");
+        hwPassAns.put("targetCharacter", multiCharQuestion.get("targetCharacter").asString());
+        hwPassAns.put("characterStrokes", passCharStrokes);
+
+        List<Object> failCharStrokes = new ArrayList<>(passCharStrokes);
+        failCharStrokes.set(0, List.of());
+        Map<String, Object> hwFailAns = new HashMap<>(hwPassAns);
+        hwFailAns.put("characterStrokes", failCharStrokes);
+
+        mockMvc.perform(post("/api/practice/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sessionId", hwSessionId,
+                                "answers", List.of(hwPassAns, hwFailAns)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalQuestions").value(2))
+                .andExpect(jsonPath("$.correctCount").value(1))
+                .andExpect(jsonPath("$.results[0].correct").value(true))
+                .andExpect(jsonPath("$.results[0].characterResults.length()")
+                        .value(multiCharQuestion.get("targetCharacterCount").asInt()))
+                .andExpect(jsonPath("$.results[1].correct").value(false))
+                .andExpect(jsonPath("$.results[1].characterResults[0].passed").value(false));
+
+        // 3. Dictation (听写) quiz hides Hanzi/pinyin and grades all characters
+        boolean hasAudioManifest = Files.isRegularFile(Path.of("data/audio/audio-manifest.json"));
+        MvcResult dictQuizStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"mode\":\"dictation\",\"count\":3,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.questions.length()").value(3))
+                .andReturn();
+
+        JsonNode dictQuizJson = objectMapper.readTree(dictQuizStart.getResponse().getContentAsString());
+        long dictQuizSessionId = dictQuizJson.get("sessionId").asLong();
+        JsonNode dq0 = dictQuizJson.get("questions").get(0);
+        assertEquals("dictation", dq0.get("questionType").asString());
+        assertTrue(dq0.get("targetCharacter").isNull());
+        assertEquals(0, dq0.get("targetCharacters").size());
+        assertTrue(dq0.get("targetCharacterCount").asInt() >= 1);
+        if (hasAudioManifest) {
+            assertFalse(dq0.get("audioClipKey").isNull());
+            assertFalse(dq0.get("audioClipKey").asString().isBlank());
+        }
+
+        // Fetch canonical entry characters for dq0 to confirm Hanzi & pinyin were hidden and grading passes
+        MvcResult entryDetailRes = mockMvc.perform(get("/api/dictionary/entries/" + dq0.get("entryId").asLong()))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode entryDetailJson = objectMapper.readTree(entryDetailRes.getResponse().getContentAsString());
+        String simplified = entryDetailJson.get("simplified").asString();
+        String primaryPinyin = entryDetailJson.get("readings").get(0).get("pinyinTone").asString();
+        assertFalse(dq0.get("promptText").asString().contains(simplified));
+        assertFalse(dq0.get("hintText").asString().contains(simplified));
+        assertFalse(dq0.get("hintText").asString().contains(primaryPinyin));
+
+        List<JsonNode> dictPassStrokes = new ArrayList<>();
+        for (JsonNode chObj : entryDetailJson.get("characters")) {
+            MvcResult charRes = mockMvc.perform(get("/api/handwriting/character")
+                            .param("char", chObj.get("character").asString()))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            dictPassStrokes.add(objectMapper.readTree(charRes.getResponse().getContentAsString()).get("medians"));
+        }
+
+        Map<String, Object> dictPassAns = new HashMap<>();
+        dictPassAns.put("entryId", dq0.get("entryId").asLong());
+        dictPassAns.put("questionType", "dictation");
+        dictPassAns.put("promptText", dq0.get("promptText").asString());
+        dictPassAns.put("submittedAnswer", "dictation");
+        dictPassAns.put("characterStrokes", dictPassStrokes);
+
+        List<Object> dictFailStrokes = new ArrayList<>(dictPassStrokes);
+        dictFailStrokes.set(0, List.of());
+        Map<String, Object> dictFailAns = new HashMap<>(dictPassAns);
+        dictFailAns.put("characterStrokes", dictFailStrokes);
+
+        mockMvc.perform(post("/api/practice/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sessionId", dictQuizSessionId,
+                                "answers", List.of(dictPassAns, dictFailAns)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalQuestions").value(2))
+                .andExpect(jsonPath("$.correctCount").value(1))
+                .andExpect(jsonPath("$.results[0].correct").value(true))
+                .andExpect(jsonPath("$.results[0].expectedAnswer").value(simplified))
+                .andExpect(jsonPath("$.results[1].correct").value(false));
     }
 }

@@ -11,6 +11,12 @@ spring:
   autoconfigure:
     exclude:
       - org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
+  web:
+    resources:
+      cache:
+        use-last-modified: false
+        cachecontrol:
+          no-cache: true
   datasource:
     url: jdbc:sqlite:${HSK_DB_PATH:/tmp/hsk-dev.db}
     driver-class-name: org.sqlite.JDBC

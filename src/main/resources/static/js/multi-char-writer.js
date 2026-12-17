@@ -1,0 +1,660 @@
+import { apiRequest } from './api.js';
+import { HanziCanvas } from './canvas.js';
+
+const AUTO_ADVANCE_STORAGE_KEY = 'hsk-hw-auto-advance-ms';
+const AUTO_ADVANCE_PRESETS = [0, 800, 1400];
+
+/**
+ * Reads the persisted iPad palm/stylus auto-advance delay in milliseconds.
+ * @returns {number}
+ */
+export function getAutoAdvanceDelayMs() {
+  try {
+    const raw = window.localStorage.getItem(AUTO_ADVANCE_STORAGE_KEY);
+    const parsed = Number(raw);
+    if (AUTO_ADVANCE_PRESETS.includes(parsed)) {
+      return parsed;
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+  return 0;
+}
+
+/**
+ * Cycles the auto-advance delay preset (Off -> 0.8s -> 1.4s -> Off) and notifies listeners.
+ * @returns {number}
+ */
+export function cycleAutoAdvanceDelayMs() {
+  const current = getAutoAdvanceDelayMs();
+  const idx = AUTO_ADVANCE_PRESETS.indexOf(current);
+  const next = AUTO_ADVANCE_PRESETS[(idx + 1) % AUTO_ADVANCE_PRESETS.length];
+  try {
+    window.localStorage.setItem(AUTO_ADVANCE_STORAGE_KEY, String(next));
+  } catch {
+    // Ignore storage access errors.
+  }
+  window.dispatchEvent(new CustomEvent('hsk:auto-advance-changed', { detail: { delayMs: next } }));
+  return next;
+}
+
+/**
+ * Formats the auto-advance button label for display.
+ * @param {number} delayMs
+ * @returns {string}
+ */
+export function formatAutoAdvanceLabel(delayMs) {
+  if (!delayMs || delayMs <= 0) {
+    return 'Auto-advance: Off';
+  }
+  return `Auto-advance: ${(delayMs / 1000).toFixed(1)}s`;
+}
+
+/**
+ * Creates a touch-friendly button toggling the iPad palm/stylus auto-advance delay.
+ * @param {Function} el
+ * @returns {HTMLButtonElement}
+ */
+export function createAutoAdvanceToggle(el) {
+  const btn = el('button', {
+    type: 'button',
+    className: 'btn secondary small auto-advance-toggle',
+    title: 'Auto-advance delay after passing a character (helps avoid iPad palm/stylus smudges)',
+  });
+
+  const sync = () => {
+    const delayMs = getAutoAdvanceDelayMs();
+    btn.textContent = formatAutoAdvanceLabel(delayMs);
+    btn.classList.toggle('is-on', delayMs > 0);
+    btn.setAttribute('aria-pressed', delayMs > 0 ? 'true' : 'false');
+  };
+
+  const handleChanged = () => {
+    if (!btn.isConnected) {
+      window.removeEventListener('hsk:auto-advance-changed', handleChanged);
+      return;
+    }
+    sync();
+  };
+
+  btn.addEventListener('click', () => {
+    cycleAutoAdvanceDelayMs();
+    sync();
+  });
+
+  window.addEventListener('hsk:auto-advance-changed', handleChanged);
+  sync();
+  return btn;
+}
+
+/**
+ * Creates a multi-character strict stroke-order writer component supporting both
+ * flashcard per-character verification ('verify') and quiz multi-character stroke capture ('capture').
+ * @param {Function} el
+ * @param {{
+ *   mode: 'verify' | 'capture',
+ *   characters?: string[],
+ *   characterCount?: number,
+ *   maskCharacters?: boolean,
+ *   compact?: boolean,
+ *   onProgressChange?: (summary: { passedCount: number, totalCount: number, allPassed: boolean, averageScore: number, attempts: number, anyFailed: boolean }) => void,
+ *   onAllPassedAutoAdvance?: () => void,
+ *   onSubmit?: (characterStrokes: Array<Array<Array<{x: number, y: number}>>>) => void
+ * }} options
+ * @returns {{ element: HTMLElement, revealAll?: () => void, dispose: () => void, getSummary?: () => object }}
+ */
+export function createMultiCharWriter(el, options) {
+  const mode = options.mode || 'verify';
+  if (mode === 'capture') {
+    return createCaptureWriter(el, options);
+  }
+  return createVerifyWriter(el, options);
+}
+
+function createVerifyWriter(el, options) {
+  const chars = Array.isArray(options.characters) ? options.characters : [];
+  const totalCount = chars.length;
+  const maskCharacters = options.maskCharacters !== false;
+  const compact = options.compact !== false;
+
+  const slots = chars.map((ch) => ({
+    char: ch,
+    strokes: [],
+    status: 'neutral',
+    passed: false,
+    failed: false,
+    score: 0,
+    attempts: 0,
+    summary: '',
+  }));
+
+  let activeIndex = 0;
+  let revealed = !maskCharacters;
+  let autoAdvanceTimer = null;
+  let disposed = false;
+  const charDataCache = new Map();
+
+  const root = el('div', { className: 'multi-char-writer' });
+  const stepper = el('div', { className: 'char-stepper' });
+  const statusLine = el('div', { className: 'char-step-status muted' });
+  const frameClass = compact
+    ? 'canvas-frame multi-char-canvas-frame-compact'
+    : 'canvas-frame multi-char-canvas-frame';
+  const canvasEl = el('canvas', { width: 1024, height: 1024 });
+  const canvasFrame = el('div', { className: frameClass }, [canvasEl]);
+  const feedbackEl = el('div', { className: 'feedback-banner', 'aria-live': 'polite' });
+
+  const clearAutoAdvance = () => {
+    if (autoAdvanceTimer !== null) {
+      window.clearTimeout(autoAdvanceTimer);
+      autoAdvanceTimer = null;
+    }
+  };
+
+  const canvas = new HanziCanvas(canvasEl, {
+    onPointerDown: () => clearAutoAdvance(),
+  });
+  canvas.setShowGuide(false);
+
+  const setFeedback = (type, msg) => {
+    feedbackEl.className = type ? `feedback-banner ${type}` : 'feedback-banner';
+    feedbackEl.textContent = msg || '';
+  };
+
+  const ensureCharData = async (ch) => {
+    if (!ch) return null;
+    if (charDataCache.has(ch)) {
+      return charDataCache.get(ch);
+    }
+    try {
+      const data = await apiRequest(`/api/handwriting/character?char=${encodeURIComponent(ch)}`);
+      charDataCache.set(ch, data);
+      return data;
+    } catch {
+      return null;
+    }
+  };
+
+  const computeSummary = () => {
+    let passedCount = 0;
+    let scoreSum = 0;
+    let attempts = 0;
+    let anyFailed = false;
+    for (const s of slots) {
+      if (s.passed) {
+        passedCount += 1;
+        scoreSum += s.score;
+      }
+      if (s.failed && !s.passed) {
+        anyFailed = true;
+      }
+      attempts += s.attempts;
+    }
+    const averageScore = passedCount > 0 ? scoreSum / passedCount : 0;
+    return {
+      passedCount,
+      totalCount,
+      allPassed: totalCount > 0 && passedCount === totalCount,
+      averageScore,
+      attempts,
+      anyFailed,
+    };
+  };
+
+  const gridBtn = el('button', { type: 'button', className: 'btn secondary small' }, ['Grid: 米']);
+  gridBtn.addEventListener('click', () => {
+    const style = canvas.cycleGrid();
+    gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+  });
+
+  const animateBtn = el('button', {
+    type: 'button',
+    className: `btn secondary small${revealed ? '' : ' hidden'}`,
+    onClick: async () => {
+      clearAutoAdvance();
+      const slot = slots[activeIndex];
+      if (!slot) return;
+      const data = await ensureCharData(slot.char);
+      if (disposed || !data) return;
+      canvas.setCharacterGeometry(data);
+      canvas.playStrokeOrderAnimation();
+    },
+  }, ['Animate']);
+
+  const prevBtn = totalCount > 1
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: () => {
+        clearAutoAdvance();
+        if (activeIndex > 0) {
+          selectSlot(activeIndex - 1);
+        }
+      },
+    }, ['← Prev'])
+    : null;
+
+  const nextBtn = totalCount > 1
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: () => {
+        clearAutoAdvance();
+        if (activeIndex + 1 < totalCount) {
+          selectSlot(activeIndex + 1);
+        }
+      },
+    }, ['Next Char →'])
+    : null;
+
+  const renderStepper = () => {
+    while (stepper.firstChild) {
+      stepper.removeChild(stepper.firstChild);
+    }
+    slots.forEach((slot, idx) => {
+      const showChar = revealed || slot.passed;
+      const chipCls = ['char-step-chip'];
+      if (idx === activeIndex) chipCls.push('active');
+      if (slot.passed) chipCls.push('passed');
+      else if (slot.failed) chipCls.push('failed');
+
+      const labelNode = showChar
+        ? el('span', { lang: 'zh-Hans' }, [slot.char])
+        : el('span', {}, [String(idx + 1)]);
+      const badgeText = slot.passed ? '✓' : slot.failed ? '✗' : '';
+      const chip = el('button', {
+        type: 'button',
+        className: chipCls.join(' '),
+        'aria-label': `Character ${idx + 1} of ${totalCount}`,
+        onClick: () => {
+          clearAutoAdvance();
+          selectSlot(idx);
+        },
+      }, [
+        labelNode,
+        badgeText ? el('span', { className: 'char-step-badge' }, [badgeText]) : null,
+      ]);
+      stepper.appendChild(chip);
+    });
+
+    const summary = computeSummary();
+    const activeSlot = slots[activeIndex];
+    const cached = activeSlot ? charDataCache.get(activeSlot.char) : null;
+    const strokeInfo = (revealed || activeSlot?.passed) && cached?.strokeCount
+      ? ` · ${cached.strokeCount} strokes`
+      : '';
+    statusLine.textContent = `Character ${activeIndex + 1} of ${totalCount} · Passed ${summary.passedCount} / ${totalCount}${strokeInfo}`;
+
+    if (prevBtn) {
+      prevBtn.disabled = activeIndex <= 0;
+    }
+    if (nextBtn) {
+      nextBtn.disabled = activeIndex >= totalCount - 1;
+    }
+  };
+
+  const saveCurrentStrokes = () => {
+    if (slots[activeIndex]) {
+      slots[activeIndex].strokes = canvas.getCanonicalStrokes();
+    }
+  };
+
+  const selectSlot = async (idx) => {
+    if (idx < 0 || idx >= totalCount || disposed) return;
+    saveCurrentStrokes();
+    activeIndex = idx;
+    const slot = slots[activeIndex];
+    canvas.stopAnimation();
+    canvas.setStrokes(slot.strokes, slot.status);
+    if (revealed) {
+      const data = await ensureCharData(slot.char);
+      if (!disposed && data && activeIndex === idx) {
+        canvas.setCharacterGeometry(data);
+      }
+    } else {
+      canvas.setCharacterGeometry(null);
+      ensureCharData(slot.char);
+    }
+    renderStepper();
+    if (slot.passed) {
+      setFeedback('ok', `Character ${idx + 1} passed (${Math.round(slot.score * 100)}%).`);
+    } else if (slot.failed && slot.summary) {
+      setFeedback('bad', slot.summary);
+    } else {
+      setFeedback('', '');
+    }
+  };
+
+  const findNextUnpassedIndex = () => {
+    for (let i = activeIndex + 1; i < totalCount; i++) {
+      if (!slots[i].passed) return i;
+    }
+    for (let i = 0; i < activeIndex; i++) {
+      if (!slots[i].passed) return i;
+    }
+    return -1;
+  };
+
+  const checkCurrentChar = async () => {
+    clearAutoAdvance();
+    const slot = slots[activeIndex];
+    if (!slot) return;
+    const strokes = canvas.getCanonicalStrokes();
+    if (strokes.length === 0) {
+      setFeedback('bad', 'Draw the character on the pad first.');
+      return;
+    }
+    slot.strokes = strokes;
+    try {
+      const res = await apiRequest('/api/handwriting/evaluate', {
+        method: 'POST',
+        body: JSON.stringify({
+          character: slot.char,
+          mode: 'freehand',
+          strokes,
+        }),
+      });
+      if (disposed) return;
+
+      for (const fb of (res.strokeResults || [])) {
+        canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
+      }
+      slot.attempts += 1;
+      slot.passed = Boolean(res.passed);
+      slot.failed = !res.passed;
+      slot.status = res.passed ? 'ok' : 'bad';
+      slot.score = res.overallScore || 0;
+      slot.summary = res.feedbackSummary || '';
+
+      renderStepper();
+      const summary = computeSummary();
+      if (options.onProgressChange) {
+        options.onProgressChange(summary);
+      }
+
+      if (res.passed) {
+        const pct = Math.round((res.overallScore || 0) * 100);
+        const delayMs = getAutoAdvanceDelayMs();
+        const nextUnpassed = findNextUnpassedIndex();
+        if (nextUnpassed >= 0) {
+          if (delayMs > 0) {
+            setFeedback('ok', `✓ Passed (${pct}%) — moving to char ${nextUnpassed + 1} in ${(delayMs / 1000).toFixed(1)}s…`);
+            autoAdvanceTimer = window.setTimeout(() => {
+              autoAdvanceTimer = null;
+              if (!disposed) {
+                selectSlot(nextUnpassed);
+              }
+            }, delayMs);
+          } else {
+            setFeedback('ok', `✓ Passed (${pct}%)! Tap Next Char → to continue.`);
+          }
+        } else {
+          const avgPct = Math.round(summary.averageScore * 100);
+          setFeedback('ok', `✓ All ${totalCount}/${totalCount} characters passed strict stroke order! (Avg ${avgPct}%)`);
+          if (delayMs > 0 && options.onAllPassedAutoAdvance) {
+            autoAdvanceTimer = window.setTimeout(() => {
+              autoAdvanceTimer = null;
+              if (!disposed) {
+                options.onAllPassedAutoAdvance();
+              }
+            }, delayMs);
+          }
+        }
+      } else {
+        setFeedback('bad', res.feedbackSummary || 'Stroke order did not match.');
+      }
+    } catch (err) {
+      setFeedback('bad', err.message);
+    }
+  };
+
+  const actions = el('div', { className: 'hw-actions' }, [
+    el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: () => {
+        clearAutoAdvance();
+        canvas.undo();
+        if (slots[activeIndex]) {
+          slots[activeIndex].strokes = canvas.getCanonicalStrokes();
+          slots[activeIndex].status = 'neutral';
+        }
+      },
+    }, ['Undo']),
+    el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: () => {
+        clearAutoAdvance();
+        canvas.clear();
+        if (slots[activeIndex]) {
+          slots[activeIndex].strokes = [];
+          slots[activeIndex].status = 'neutral';
+        }
+        setFeedback('', '');
+      },
+    }, ['Clear']),
+    gridBtn,
+    animateBtn,
+    prevBtn,
+    el('button', {
+      type: 'button',
+      className: 'btn primary small',
+      onClick: checkCurrentChar,
+    }, ['Check Char']),
+    nextBtn,
+    createAutoAdvanceToggle(el),
+  ]);
+
+  if (totalCount > 1) {
+    root.appendChild(stepper);
+  }
+  root.appendChild(statusLine);
+  root.appendChild(canvasFrame);
+  root.appendChild(actions);
+  root.appendChild(feedbackEl);
+
+  renderStepper();
+  if (slots[0]) {
+    ensureCharData(slots[0].char).then((data) => {
+      if (!disposed && data && revealed && activeIndex === 0) {
+        canvas.setCharacterGeometry(data);
+        renderStepper();
+      }
+    });
+  }
+
+  return {
+    element: root,
+    revealAll: async () => {
+      if (revealed || disposed) return;
+      clearAutoAdvance();
+      revealed = true;
+      animateBtn.classList.remove('hidden');
+      renderStepper();
+      const slot = slots[activeIndex];
+      if (slot) {
+        const data = await ensureCharData(slot.char);
+        if (!disposed && data) {
+          canvas.setCharacterGeometry(data);
+          renderStepper();
+        }
+      }
+    },
+    getSummary: computeSummary,
+    dispose: () => {
+      disposed = true;
+      clearAutoAdvance();
+      canvas.stopAnimation();
+    },
+  };
+}
+
+function createCaptureWriter(el, options) {
+  const chars = Array.isArray(options.characters) ? options.characters : [];
+  const totalCount = Math.max(1, options.characterCount || chars.length || 1);
+  const maskCharacters = Boolean(options.maskCharacters);
+  const compact = Boolean(options.compact);
+
+  const savedStrokes = Array.from({ length: totalCount }, () => []);
+  let activeIndex = 0;
+  let disposed = false;
+
+  const root = el('div', { className: 'multi-char-writer' });
+  const stepper = el('div', { className: 'char-stepper' });
+  const statusLine = el('div', { className: 'char-step-status muted' });
+  const frameClass = compact
+    ? 'canvas-frame multi-char-canvas-frame-compact'
+    : 'canvas-frame multi-char-canvas-frame';
+  const canvasEl = el('canvas', { width: 1024, height: 1024 });
+  const canvasFrame = el('div', { className: frameClass }, [canvasEl]);
+
+  const prevBtn = totalCount > 1
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      onClick: () => {
+        if (activeIndex > 0) {
+          switchSlot(activeIndex - 1);
+        }
+      },
+    }, ['← Prev Char'])
+    : null;
+
+  const nextBtn = totalCount > 1
+    ? el('button', {
+      type: 'button',
+      className: 'btn primary',
+      onClick: () => {
+        if (activeIndex + 1 < totalCount) {
+          switchSlot(activeIndex + 1);
+        }
+      },
+    }, ['Next Char →'])
+    : null;
+
+  const submitBtn = el('button', {
+    type: 'button',
+    className: 'btn primary',
+    onClick: () => {
+      savedStrokes[activeIndex] = canvas.getCanonicalStrokes();
+      if (options.onSubmit) {
+        options.onSubmit(savedStrokes.map((s) => s.slice()));
+      }
+    },
+  }, [totalCount === 1 ? 'Submit Character' : 'Submit Word']);
+
+  const refreshChrome = () => {
+    savedStrokes[activeIndex] = canvas.getCanonicalStrokes();
+    while (stepper.firstChild) {
+      stepper.removeChild(stepper.firstChild);
+    }
+
+    let drawnCount = 0;
+    for (let i = 0; i < totalCount; i++) {
+      const count = savedStrokes[i].length;
+      if (count > 0) {
+        drawnCount += 1;
+      }
+      const chipCls = ['char-step-chip'];
+      if (i === activeIndex) chipCls.push('active');
+      if (count > 0) chipCls.push('captured');
+
+      const ch = !maskCharacters && chars[i] ? chars[i] : null;
+      const labelNode = ch
+        ? el('span', { lang: 'zh-Hans' }, [ch])
+        : el('span', {}, [String(i + 1)]);
+      const badge = count > 0
+        ? el('span', { className: 'char-step-badge' }, [`✓ ${count}s`])
+        : null;
+
+      stepper.appendChild(el('button', {
+        type: 'button',
+        className: chipCls.join(' '),
+        'aria-label': `Character ${i + 1} of ${totalCount}`,
+        onClick: () => switchSlot(i),
+      }, [labelNode, badge]));
+    }
+
+    while (statusLine.firstChild) {
+      statusLine.removeChild(statusLine.firstChild);
+    }
+    if (totalCount > 1 && !maskCharacters && chars[activeIndex]) {
+      statusLine.append(
+        `Writing character ${activeIndex + 1} of ${totalCount}: `,
+        el('strong', { lang: 'zh-Hans' }, [chars[activeIndex]]),
+        ` · Drawn ${drawnCount} / ${totalCount}`,
+      );
+    } else {
+      statusLine.textContent = `Character ${activeIndex + 1} of ${totalCount} · Drawn ${drawnCount} / ${totalCount}`;
+    }
+
+    if (prevBtn) {
+      prevBtn.disabled = activeIndex <= 0;
+    }
+    if (nextBtn) {
+      const hasNext = activeIndex < totalCount - 1;
+      nextBtn.classList.toggle('hidden', !hasNext);
+      submitBtn.className = hasNext ? 'btn secondary' : 'btn primary';
+    }
+  };
+
+  const canvas = new HanziCanvas(canvasEl, {
+    onStrokeComplete: () => refreshChrome(),
+  });
+  canvas.setShowGuide(false);
+
+  const switchSlot = (newIndex) => {
+    if (disposed || newIndex < 0 || newIndex >= totalCount) return;
+    savedStrokes[activeIndex] = canvas.getCanonicalStrokes();
+    activeIndex = newIndex;
+    canvas.setStrokes(savedStrokes[activeIndex], 'neutral');
+    refreshChrome();
+  };
+
+  const gridBtn = el('button', { type: 'button', className: 'btn secondary' }, ['Grid: 米']);
+  gridBtn.addEventListener('click', () => {
+    const style = canvas.cycleGrid();
+    gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+  });
+
+  const actions = el('div', { className: 'hw-actions' }, [
+    el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      onClick: () => {
+        canvas.undo();
+        refreshChrome();
+      },
+    }, ['Undo']),
+    el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      onClick: () => {
+        canvas.clear();
+        refreshChrome();
+      },
+    }, ['Clear']),
+    gridBtn,
+    prevBtn,
+    nextBtn,
+    submitBtn,
+  ]);
+
+  if (totalCount > 1) {
+    root.appendChild(stepper);
+  }
+  root.appendChild(statusLine);
+  root.appendChild(canvasFrame);
+  root.appendChild(actions);
+
+  refreshChrome();
+
+  return {
+    element: root,
+    dispose: () => {
+      disposed = true;
+      canvas.stopAnimation();
+    },
+  };
+}

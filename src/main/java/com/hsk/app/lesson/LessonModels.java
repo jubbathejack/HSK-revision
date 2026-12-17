@@ -183,11 +183,12 @@ public final class LessonModels {
     /**
      * Request enrolling all vocabulary entries of a lesson into spaced-repetition flashcards.
      *
-     * @param cardTypes list of card modes to enroll
-     *                  ({@code recognition}, {@code recall}, {@code handwriting}, or {@code listening})
+     * @param cardTypes list of card modes to enroll ({@code recognition}, {@code recall}, {@code handwriting},
+     *                  {@code dictation}, {@code listening}, or {@code speaking})
      */
     public record LessonEnrollSrsRequest(
-            @NotEmpty @Size(max = 5) List<@Pattern(regexp = "recognition|recall|handwriting|listening|speaking") String> cardTypes) {
+            @NotEmpty @Size(max = 6) List<@Pattern(
+                    regexp = "recognition|recall|handwriting|dictation|listening|speaking") String> cardTypes) {
     }
 
     /**

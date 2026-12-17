@@ -66,6 +66,7 @@
               <option value="recognition">Recognition (Hanzi → Meaning)</option>
               <option value="recall">Recall (Meaning → Hanzi)</option>
               <option value="handwriting">Writing (Strict Stroke)</option>
+              <option value="dictation">Dictation (听写: Audio → Write)</option>
               <option value="listening">Listening (Audio → Meaning)</option>
               <option value="speaking">Speaking (Say Word &amp; Tones)</option>
             </select>
@@ -131,6 +132,7 @@
               <button id="hw-undo-btn" class="btn secondary">Undo</button>
               <button id="hw-clear-btn" class="btn secondary">Clear</button>
               <button id="hw-grid-btn" class="btn secondary" lang="zh-Hans">Grid: 米</button>
+              <button id="hw-auto-advance-btn" type="button" class="btn secondary auto-advance-toggle">Auto-advance: Off</button>
               <button id="hw-submit-btn" class="btn primary">Check Strict Order</button>
             </div>
             <div id="hw-feedback" class="feedback-banner" aria-live="polite"></div>
@@ -211,6 +213,7 @@
             <option value="cloze">Sentence Fill-in-the-Blank</option>
             <option value="tone">Tone Identification</option>
             <option value="handwriting">Strict Handwriting</option>
+            <option value="dictation">Audio Dictation (听写)</option>
             <option value="listening">Listening Comprehension</option>
             <option value="speaking">Speaking &amp; Tones</option>
           </select>

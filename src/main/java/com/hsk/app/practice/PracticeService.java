@@ -3,7 +3,9 @@ package com.hsk.app.practice;
 import com.hsk.app.dataprep.PinyinNormalizer;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateRequest;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateResponse;
+import com.hsk.app.handwriting.HandwritingModels.PointDto;
 import com.hsk.app.handwriting.HandwritingService;
+import com.hsk.app.practice.PracticeModels.CharacterGradeResult;
 import com.hsk.app.practice.PracticeModels.QuizAnswerResult;
 import com.hsk.app.practice.PracticeModels.QuizAnswerSubmission;
 import com.hsk.app.practice.PracticeModels.QuizQuestionDto;
@@ -17,8 +19,10 @@ import com.hsk.app.speech.SpeechRepository;
 import com.hsk.app.speech.SpeechRepository.SpeechAttemptSummary;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -27,8 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Service generating HSK 3.0 practice questions (multiple choice, sentence cloze,
- * tone identification, listening comprehension, speaking pronunciation, and strict stroke-order handwriting)
- * and grading answers server-side.
+ * tone identification, listening comprehension, audio dictation, speaking pronunciation,
+ * and multi-character strict stroke-order handwriting) and grading answers server-side.
  */
 @Service
 public class PracticeService {
@@ -83,9 +87,25 @@ public class PracticeService {
     @Transactional
     public QuizSessionDto startQuiz(StartQuizRequest request) {
         int count = Math.clamp(request.count(), 1, 30);
-        boolean requireAudio = "listening".equals(request.mode());
-        List<QuizCandidate> candidates = repository.findCandidates(
-                request.level(), request.focusWeak(), requireAudio, count * 2);
+        List<QuizCandidate> candidates;
+        if ("dictation".equals(request.mode())) {
+            Map<Long, QuizCandidate> merged = new LinkedHashMap<>();
+            for (QuizCandidate c : repository.findCandidates(
+                    request.level(), request.focusWeak(), true, count * 2)) {
+                merged.putIfAbsent(c.id(), c);
+            }
+            if (merged.size() < count) {
+                for (QuizCandidate c : repository.findCandidates(
+                        request.level(), request.focusWeak(), false, count * 2)) {
+                    merged.putIfAbsent(c.id(), c);
+                }
+            }
+            candidates = new ArrayList<>(merged.values());
+        } else {
+            boolean requireAudio = "listening".equals(request.mode());
+            candidates = repository.findCandidates(
+                    request.level(), request.focusWeak(), requireAudio, count * 2);
+        }
 
         List<QuizQuestionDto> questions = new ArrayList<>(count);
         int idx = 0;
@@ -205,6 +225,8 @@ public class PracticeService {
                     target.pinyinTone() + " — " + target.definition(),
                     List.of(),
                     null,
+                    List.of(),
+                    0,
                     target.audioClipKey());
         }
 
@@ -217,6 +239,8 @@ public class PracticeService {
                         "Tap Play to hear the word",
                         buildMeaningOptions(target, levelFilter),
                         null,
+                        List.of(),
+                        0,
                         target.audioClipKey());
             }
             qType = "hanzi_to_meaning";
@@ -236,21 +260,52 @@ public class PracticeService {
                         phrase.englishTranslation(),
                         options,
                         null,
+                        List.of(),
+                        0,
                         null);
             }
             qType = "hanzi_to_meaning";
         }
 
         if ("handwriting".equals(qType)) {
-            String targetChar = firstHanziCharacter(target.simplified());
-            if (targetChar != null && handwritingService.getCharacter(targetChar).isPresent()) {
+            List<String> chars = extractHanziCharacters(target.simplified());
+            if (hasStrokeDataForAll(chars)) {
+                String prompt = chars.size() == 1
+                        ? "Write character '" + chars.get(0) + "' (from " + target.simplified() + ")"
+                        : "Write '" + target.simplified() + "' in strict stroke order ("
+                                + chars.size() + " characters)";
                 return new QuizQuestionDto(
                         target.id(),
                         "handwriting",
-                        "Write character '" + targetChar + "' (from " + target.simplified() + ")",
+                        prompt,
                         target.pinyinTone() + " — " + target.definition(),
                         List.of(),
-                        targetChar,
+                        chars.get(0),
+                        List.copyOf(chars),
+                        chars.size(),
+                        target.audioClipKey());
+            }
+            qType = "meaning_to_hanzi";
+        }
+
+        if ("dictation".equals(qType)) {
+            List<String> chars = extractHanziCharacters(target.simplified());
+            if (hasStrokeDataForAll(chars)) {
+                String unit = chars.size() == 1 ? "character" : "characters";
+                String hint = (target.audioClipKey() != null && !target.audioClipKey().isBlank())
+                        ? "听写 Dictation — Listen and write all " + chars.size() + " " + unit
+                                + " freehand in strict stroke order"
+                        : "听写 Dictation — Write all " + chars.size() + " " + unit
+                                + " from memory in strict stroke order";
+                return new QuizQuestionDto(
+                        target.id(),
+                        "dictation",
+                        target.definition(),
+                        hint,
+                        List.of(),
+                        null,
+                        List.of(),
+                        chars.size(),
                         target.audioClipKey());
             }
             qType = "meaning_to_hanzi";
@@ -266,6 +321,8 @@ public class PracticeService {
                         target.definition(),
                         toneOptions,
                         null,
+                        List.of(),
+                        0,
                         null);
             }
             qType = "hanzi_to_meaning";
@@ -279,6 +336,8 @@ public class PracticeService {
                     target.pinyinTone(),
                     buildWordOptions(target, levelFilter),
                     null,
+                    List.of(),
+                    0,
                     target.audioClipKey());
         }
 
@@ -289,6 +348,8 @@ public class PracticeService {
                 target.pinyinTone(),
                 buildMeaningOptions(target, levelFilter),
                 null,
+                List.of(),
+                0,
                 target.audioClipKey());
     }
 
@@ -303,34 +364,13 @@ public class PracticeService {
         if (maybeCandidate.isEmpty()) {
             return new QuizAnswerResult(
                     sub.entryId(), sub.questionType(), false, "", safeText(sub.submittedAnswer()),
-                    "Entry not found.");
+                    "Entry not found.", List.of());
         }
         QuizCandidate target = maybeCandidate.get();
         String explanation = target.simplified() + " (" + target.pinyinTone() + ") — " + target.definition();
 
-        if ("handwriting".equals(sub.questionType())) {
-            String targetChar = sub.targetCharacter() != null && !sub.targetCharacter().isBlank()
-                    ? sub.targetCharacter().trim()
-                    : firstHanziCharacter(target.simplified());
-            if (targetChar == null || sub.strokes() == null || sub.strokes().isEmpty()) {
-                return new QuizAnswerResult(
-                        sub.entryId(), "handwriting", false,
-                        targetChar == null ? target.simplified() : targetChar,
-                        "(no strokes)",
-                        explanation);
-            }
-            Optional<HandwritingEvaluateResponse> eval = handwritingService.evaluate(
-                    new HandwritingEvaluateRequest(targetChar, "freehand", sub.strokes()));
-            boolean passed = eval.map(HandwritingEvaluateResponse::passed).orElse(false);
-            String summary = eval.map(HandwritingEvaluateResponse::feedbackSummary)
-                    .orElse("Character stroke data unavailable.");
-            return new QuizAnswerResult(
-                    sub.entryId(),
-                    "handwriting",
-                    passed,
-                    targetChar,
-                    passed ? "Stroke order passed" : summary,
-                    explanation + " | " + summary);
+        if ("handwriting".equals(sub.questionType()) || "dictation".equals(sub.questionType())) {
+            return gradeWritingAnswer(sub, target, explanation);
         }
 
         if ("speaking".equals(sub.questionType())) {
@@ -338,14 +378,14 @@ public class PracticeService {
                 return new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(no speech attempt)",
-                        explanation);
+                        explanation, List.of());
             }
             Optional<SpeechAttemptSummary> maybeAttempt = speechRepository.findAttemptSummary(sub.speechAttemptId());
             if (maybeAttempt.isEmpty()) {
                 return new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(speech attempt not found)",
-                        explanation + " | Recorded attempt could not be verified.");
+                        explanation + " | Recorded attempt could not be verified.", List.of());
             }
             SpeechAttemptSummary attempt = maybeAttempt.get();
             String attemptExpected = attempt.expectedText() == null ? "" : attempt.expectedText().trim();
@@ -355,7 +395,7 @@ public class PracticeService {
                 return new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(speech attempt mismatch)",
-                        explanation + " | Recorded attempt does not match the quiz prompt.");
+                        explanation + " | Recorded attempt does not match the quiz prompt.", List.of());
             }
             String recognized = attempt.recognizedText() == null || attempt.recognizedText().isBlank()
                     ? "(no speech detected)"
@@ -369,7 +409,8 @@ public class PracticeService {
                     target.simplified(),
                     recognized + " (" + overallPct + "%)",
                     explanation + " | Recognized \"" + recognized + "\" (" + overallPct
-                            + "%, tones " + tonePct + "%)");
+                            + "%, tones " + tonePct + "%)",
+                    List.of());
         }
 
         String expected = switch (sub.questionType()) {
@@ -379,7 +420,177 @@ public class PracticeService {
         };
         String submitted = safeText(sub.submittedAnswer());
         boolean correct = expected.equalsIgnoreCase(submitted);
-        return new QuizAnswerResult(sub.entryId(), sub.questionType(), correct, expected, submitted, explanation);
+        return new QuizAnswerResult(
+                sub.entryId(), sub.questionType(), correct, expected, submitted, explanation, List.of());
+    }
+
+    /**
+     * Grades single- or multi-character {@code handwriting} and {@code dictation} answers strictly
+     * by stroke order and form for every character in the target word.
+     *
+     * @param sub submitted writing answer
+     * @param target canonical vocabulary candidate
+     * @param explanation base word explanation
+     * @return graded quiz result including per-character feedback
+     */
+    private QuizAnswerResult gradeWritingAnswer(
+            QuizAnswerSubmission sub,
+            QuizCandidate target,
+            String explanation) {
+        String qType = sub.questionType();
+        List<String> expectedChars = extractHanziCharacters(target.simplified());
+        if (expectedChars.isEmpty()) {
+            return new QuizAnswerResult(
+                    sub.entryId(), qType, false, target.simplified(), "(no characters)", explanation, List.of());
+        }
+
+        List<List<List<PointDto>>> charStrokesList = sub.characterStrokes();
+        if (charStrokesList != null && !charStrokesList.isEmpty()) {
+            List<CharacterGradeResult> charResults = new ArrayList<>(expectedChars.size());
+            boolean allPassed = charStrokesList.size() == expectedChars.size();
+            int passedCount = 0;
+            List<String> failedNotes = new ArrayList<>();
+
+            for (int i = 0; i < expectedChars.size(); i++) {
+                String ch = expectedChars.get(i);
+                List<List<PointDto>> charStrokes = i < charStrokesList.size() ? charStrokesList.get(i) : null;
+                if (charStrokes == null || charStrokes.isEmpty()) {
+                    String msg = "No strokes submitted";
+                    charResults.add(new CharacterGradeResult(ch, false, 0.0, msg));
+                    allPassed = false;
+                    failedNotes.add(ch + ": " + msg);
+                } else {
+                    Optional<HandwritingEvaluateResponse> eval = handwritingService.evaluate(
+                            new HandwritingEvaluateRequest(ch, "freehand", charStrokes));
+                    boolean passed = eval.map(HandwritingEvaluateResponse::passed).orElse(false);
+                    double score = eval.map(HandwritingEvaluateResponse::overallScore).orElse(0.0);
+                    String summary = eval.map(HandwritingEvaluateResponse::feedbackSummary)
+                            .orElse("Character stroke data unavailable.");
+                    charResults.add(new CharacterGradeResult(ch, passed, score, summary));
+                    if (passed) {
+                        passedCount++;
+                    } else {
+                        allPassed = false;
+                        failedNotes.add(ch + ": " + summary);
+                    }
+                }
+            }
+
+            String submittedSummary = passedCount + "/" + expectedChars.size() + " characters passed";
+            String detailNote = allPassed
+                    ? "All characters passed strict stroke order"
+                    : String.join("; ", failedNotes);
+            return new QuizAnswerResult(
+                    sub.entryId(),
+                    qType,
+                    allPassed,
+                    target.simplified(),
+                    submittedSummary,
+                    explanation + " | " + detailNote,
+                    List.copyOf(charResults));
+        }
+
+        // Legacy single-character stroke payload compatibility
+        if ("handwriting".equals(qType)
+                && sub.strokes() != null
+                && !sub.strokes().isEmpty()
+                && (expectedChars.size() == 1 || isLegacySingleCharPrompt(sub.promptText()))) {
+            String targetChar = sub.targetCharacter() != null && !sub.targetCharacter().isBlank()
+                    ? sub.targetCharacter().trim()
+                    : expectedChars.get(0);
+            Optional<HandwritingEvaluateResponse> eval = handwritingService.evaluate(
+                    new HandwritingEvaluateRequest(targetChar, "freehand", sub.strokes()));
+            boolean passed = eval.map(HandwritingEvaluateResponse::passed).orElse(false);
+            double score = eval.map(HandwritingEvaluateResponse::overallScore).orElse(0.0);
+            String summary = eval.map(HandwritingEvaluateResponse::feedbackSummary)
+                    .orElse("Character stroke data unavailable.");
+            return new QuizAnswerResult(
+                    sub.entryId(),
+                    "handwriting",
+                    passed,
+                    targetChar,
+                    passed ? "Stroke order passed" : summary,
+                    explanation + " | " + summary,
+                    List.of(new CharacterGradeResult(targetChar, passed, score, summary)));
+        }
+
+        if (("handwriting".equals(qType) || "dictation".equals(qType))
+                && sub.strokes() != null
+                && !sub.strokes().isEmpty()) {
+            return gradeIncompleteLegacyMultiCharStrokes(sub, target, explanation, expectedChars);
+        }
+
+        List<CharacterGradeResult> missingResults = new ArrayList<>(expectedChars.size());
+        for (String ch : expectedChars) {
+            missingResults.add(new CharacterGradeResult(ch, false, 0.0, "No strokes submitted"));
+        }
+        String legacyTarget = ("handwriting".equals(qType)
+                && isLegacySingleCharPrompt(sub.promptText())
+                && sub.targetCharacter() != null && !sub.targetCharacter().isBlank())
+                ? sub.targetCharacter().trim()
+                : target.simplified();
+        return new QuizAnswerResult(
+                sub.entryId(),
+                qType,
+                false,
+                legacyTarget,
+                "(no strokes)",
+                explanation + " | No strokes submitted.",
+                List.copyOf(missingResults));
+    }
+
+    /**
+     * Checks whether a quiz prompt came from a legacy single-character handwriting question.
+     *
+     * @param promptText submitted question prompt text
+     * @return {@code true} if the prompt asks for a single character via the legacy prefix
+     */
+    private boolean isLegacySingleCharPrompt(String promptText) {
+        return promptText != null && promptText.startsWith("Write character '");
+    }
+
+    /**
+     * Grades a legacy single-{@code strokes} payload submitted against a multi-character
+     * {@code handwriting} or {@code dictation} question by grading only the first character
+     * and failing any remaining unsubmitted characters.
+     *
+     * @param sub submitted writing answer containing legacy {@code strokes}
+     * @param target canonical vocabulary candidate
+     * @param explanation base word explanation
+     * @param expectedChars ordered expected Hanzi characters for the target word
+     * @return graded quiz result with per-character breakdown
+     */
+    private QuizAnswerResult gradeIncompleteLegacyMultiCharStrokes(
+            QuizAnswerSubmission sub,
+            QuizCandidate target,
+            String explanation,
+            List<String> expectedChars) {
+        String qType = sub.questionType();
+        String firstChar = expectedChars.get(0);
+        Optional<HandwritingEvaluateResponse> eval = handwritingService.evaluate(
+                new HandwritingEvaluateRequest(firstChar, "freehand", sub.strokes()));
+        boolean firstPassed = eval.map(HandwritingEvaluateResponse::passed).orElse(false);
+        double firstScore = eval.map(HandwritingEvaluateResponse::overallScore).orElse(0.0);
+        String firstSummary = eval.map(HandwritingEvaluateResponse::feedbackSummary)
+                .orElse("Character stroke data unavailable.");
+        List<CharacterGradeResult> charResults = new ArrayList<>(expectedChars.size());
+        charResults.add(new CharacterGradeResult(firstChar, firstPassed, firstScore, firstSummary));
+        for (int i = 1; i < expectedChars.size(); i++) {
+            charResults.add(new CharacterGradeResult(expectedChars.get(i), false, 0.0, "No strokes submitted"));
+        }
+        boolean allPassed = expectedChars.size() == 1 && firstPassed;
+        int passedCount = firstPassed ? 1 : 0;
+        String incompleteLabel = "dictation".equals(qType)
+                ? "Incomplete multi-character dictation"
+                : "Incomplete multi-character handwriting";
+        return new QuizAnswerResult(
+                sub.entryId(),
+                qType,
+                allPassed,
+                target.simplified(),
+                passedCount + "/" + expectedChars.size() + " characters passed",
+                explanation + " | " + (allPassed ? firstSummary : incompleteLabel),
+                List.copyOf(charResults));
     }
 
     /**
@@ -457,20 +668,42 @@ public class PracticeService {
     }
 
     /**
-     * Extracts the first Hanzi code point from a Chinese string.
+     * Extracts all Hanzi code points from a Chinese string in order, preserving duplicates.
      *
      * @param text Chinese text
-     * @return first CJK character string, or {@code null} if none present
+     * @return ordered list of single CJK character strings
      */
-    private String firstHanziCharacter(String text) {
+    private List<String> extractHanziCharacters(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        List<String> chars = new ArrayList<>();
         for (int i = 0; i < text.length(); ) {
             int cp = text.codePointAt(i);
             if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
-                return new String(Character.toChars(cp));
+                chars.add(new String(Character.toChars(cp)));
             }
             i += Character.charCount(cp);
         }
-        return null;
+        return chars;
+    }
+
+    /**
+     * Checks whether stroke geometry is available for every character in the given list.
+     *
+     * @param chars ordered Hanzi character list
+     * @return {@code true} if {@code chars} is non-empty and all characters have stroke data
+     */
+    private boolean hasStrokeDataForAll(List<String> chars) {
+        if (chars == null || chars.isEmpty()) {
+            return false;
+        }
+        for (String ch : chars) {
+            if (handwritingService.getCharacter(ch).isEmpty()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

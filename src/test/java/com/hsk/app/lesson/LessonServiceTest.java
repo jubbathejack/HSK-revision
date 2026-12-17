@@ -90,7 +90,8 @@ class LessonServiceTest {
     void submitCheckpointQuizEvaluatesThresholdAndOwnership() {
         SubmitQuizRequest req = new SubmitQuizRequest(
                 99L,
-                List.of(new QuizAnswerSubmission(10L, "hanzi_to_meaning", "好", "good", null, null, null)));
+                List.of(new QuizAnswerSubmission(
+                        10L, "hanzi_to_meaning", "好", "good", null, null, null, null)));
 
         when(lessonRepository.findLessonHeader(1L)).thenReturn(Optional.of(header(1L)));
         when(practiceService.isLessonQuizSession(99L, 1L)).thenReturn(false);

@@ -57,7 +57,7 @@ public class SrsController {
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
-     *                 {@code listening}, or {@code speaking})
+     *                 {@code dictation}, {@code listening}, or {@code speaking})
      * @param dueLimit maximum due cards to return
      * @param newLimit maximum new cards to return
      * @return session queue and deck statistics

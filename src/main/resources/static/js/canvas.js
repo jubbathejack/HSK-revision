@@ -5,7 +5,10 @@
 export class HanziCanvas {
   /**
    * @param {HTMLCanvasElement} canvas
-   * @param {{ onStrokeComplete?: (strokeIndex: number, points: Array<{x:number,y:number}>) => void }} [hooks]
+   * @param {{
+   *   onStrokeComplete?: (strokeIndex: number, points: Array<{x:number,y:number}>) => void,
+   *   onPointerDown?: () => void
+   * }} [hooks]
    */
   constructor(canvas, hooks = {}) {
     this.canvas = canvas;
@@ -28,7 +31,7 @@ export class HanziCanvas {
   }
 
   /**
-   * Loads character SVG stroke paths and canonical medians onto the canvas.
+   * Loads character SVG stroke paths and canonical medians onto the canvas and clears strokes.
    * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>> } | null} charData
    */
   setCharacter(charData) {
@@ -36,6 +39,39 @@ export class HanziCanvas {
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
     this.clear();
+  }
+
+  /**
+   * Updates character SVG stroke paths and medians without clearing user-drawn strokes.
+   * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>> } | null} charData
+   */
+  setCharacterGeometry(charData) {
+    this.stopAnimation();
+    this.svgPaths = charData?.svgPaths || [];
+    this.medians = charData?.medians || [];
+    this.render();
+  }
+
+  /**
+   * Restores canonical strokes onto the canvas without modifying guide geometry.
+   * @param {Array<Array<{x: number, y: number}>>} canonicalStrokes
+   * @param {'neutral'|'ok'|'bad'} [status]
+   */
+  setStrokes(canonicalStrokes, status = 'neutral') {
+    this.activeStroke = null;
+    this.activePointerId = null;
+    const restored = [];
+    for (const stroke of (canonicalStrokes || [])) {
+      if (!Array.isArray(stroke) || stroke.length < 2) {
+        continue;
+      }
+      restored.push({
+        points: stroke.map((pt) => ({ x: pt.x, y: pt.y, p: 0.5 })),
+        status,
+      });
+    }
+    this.strokes = restored;
+    this.render();
   }
 
   /**
@@ -178,6 +214,9 @@ export class HanziCanvas {
       }
       ev.preventDefault();
       this.stopAnimation();
+      if (this.hooks.onPointerDown) {
+        this.hooks.onPointerDown();
+      }
       this.activePointerId = ev.pointerId;
       if (this.canvas.setPointerCapture) {
         try {
