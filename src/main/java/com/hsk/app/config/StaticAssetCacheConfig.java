@@ -7,9 +7,15 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.web.filter.ShallowEtagHeaderFilter;
 
 /**
- * Configures content-based {@code ETag} generation for static frontend assets so browsers
+ * Configures content-based {@code ETag} generation for direct static frontend assets so browsers
  * automatically revalidate and refresh updated JS, CSS, and HTML across container rebuilds
  * despite reproducible JAR entry timestamps.
+ *
+ * <p>The filter is intentionally restricted to direct static asset URLs (excluding {@code /} and
+ * {@code /error}) so Tomcat does not suspend a buffered response during internal
+ * {@code RequestDispatcher.forward} dispatches from {@code WelcomePageHandlerMapping}; {@code GET /}
+ * still avoids stale {@code 1980-02-01} revalidation via {@code use-last-modified=false} and
+ * {@code Cache-Control: no-cache}.
  */
 @Configuration
 public class StaticAssetCacheConfig {
@@ -22,8 +28,9 @@ public class StaticAssetCacheConfig {
     }
 
     /**
-     * Registers a {@link ShallowEtagHeaderFilter} scoped strictly to static asset GET/HEAD
-     * requests while leaving API endpoints (such as Range-capable audio streaming) untouched.
+     * Registers a {@link ShallowEtagHeaderFilter} scoped strictly to direct static asset URL
+     * patterns while leaving forwarded routes (such as {@code /}) and API endpoints (such as
+     * Range-capable audio streaming) untouched.
      *
      * @return configured {@link FilterRegistrationBean} for {@link StaticAssetEtagFilter}
      */
@@ -31,7 +38,13 @@ public class StaticAssetCacheConfig {
     public FilterRegistrationBean<ShallowEtagHeaderFilter> staticAssetEtagFilter() {
         FilterRegistrationBean<ShallowEtagHeaderFilter> registration =
                 new FilterRegistrationBean<>(new StaticAssetEtagFilter());
-        registration.addUrlPatterns("/*");
+        registration.addUrlPatterns(
+                "/index.html",
+                "/styles.css",
+                "/manifest.webmanifest",
+                "/icon.svg",
+                "/js/*",
+                "/fonts/*");
         return registration;
     }
 
