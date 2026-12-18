@@ -2214,6 +2214,10 @@ select, input[type="text"], input[type="search"], input[type="number"] {
   background: var(--surface-alt);
 }
 
+.hw-filter-panel.hidden {
+  display: none;
+}
+
 .radical-grid {
   display: flex;
   flex-wrap: wrap;
@@ -2520,6 +2524,10 @@ select, input[type="text"], input[type="search"], input[type="number"] {
   font-size: 14px;
   font-weight: 600;
   border-bottom: 1px solid var(--border);
+}
+
+.status-banner.hidden {
+  display: none;
 }
 
 .status-banner-offline {

@@ -2485,11 +2485,13 @@ const pwaUpdateReloadBtn = document.getElementById('pwa-update-reload-btn');
 let pendingPwaUpdate = null;
 
 pwaUpdateReloadBtn?.addEventListener('click', () => {
-  if (typeof pendingPwaUpdate === 'function') {
-    pendingPwaUpdate();
-  } else {
-    window.location.reload();
+  // applyUpdate() returns true when a waiting worker was told to activate;
+  // pwa.js then reloads on controllerchange. Otherwise reload directly.
+  if (typeof pendingPwaUpdate === 'function' && pendingPwaUpdate() === true) {
+    return;
   }
+  document.getElementById('pwa-update-banner')?.classList.add('hidden');
+  window.location.reload();
 });
 
 initPwa({
