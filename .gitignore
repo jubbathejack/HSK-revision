@@ -32,3 +32,8 @@ data/
 *.db
 *.db-wal
 *.db-shm
+.vscode/
+
+# Agent Sandbox
+.workshop/
+.workshop.lock
