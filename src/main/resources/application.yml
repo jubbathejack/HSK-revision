@@ -50,3 +50,6 @@ hsk:
     max-audio-bytes: ${HSK_SPEECH_MAX_BYTES:1572864}
     max-duration-seconds: ${HSK_SPEECH_MAX_DURATION_SECONDS:15}
     pass-threshold: ${HSK_SPEECH_PASS_THRESHOLD:0.75}
+  metrics:
+    enabled: ${HSK_METRICS_ENABLED:true}
+    bearer-token: ${HSK_METRICS_TOKEN:}

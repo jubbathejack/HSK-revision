@@ -11,6 +11,7 @@ services:
       HSK_SPEECH_ENABLED: "true"
       HSK_SPEECH_MODEL_DIR: /app/models/asr
       HSK_SPEECH_NATIVE_DIR: /app/native
+      HSK_METRICS_ENABLED: "${HSK_METRICS_ENABLED:-true}"
     expose:
       - "8080"
     volumes:

@@ -62,6 +62,8 @@ Use `nginx.conf.example` as a starting point when placing the container behind y
 | `HSK_SPEECH_MAX_BYTES` | `1572864` | Maximum WAV upload size in bytes (`1.5 MiB`) |
 | `HSK_SPEECH_MAX_DURATION_SECONDS` | `15` | Maximum accepted speech recording length in seconds |
 | `HSK_SPEECH_PASS_THRESHOLD` | `0.75` | Combined score threshold (`0.0–1.0`) to pass speaking evaluation |
+| `HSK_METRICS_ENABLED` | `true` | Enables the Prometheus metrics exporter (`/metrics` and `/actuator/prometheus`) |
+| `HSK_METRICS_TOKEN` | _(empty)_ | Optional bearer token required on `Authorization: Bearer <token>` for metrics scrapes |
 
 > [!NOTE]
 > Spring Boot also enforces `spring.servlet.multipart.max-file-size: 2MB` and `max-request-size: 2MB`, keeping uploaded audio bounded in memory.
@@ -105,6 +107,38 @@ Regenerate the subsetted **LXGW WenKai GB** WOFF2 font (`src/main/resources/stat
 ```bash
 uv run --with fonttools --with brotli python3 data-prep/build_font.py
 ```
+
+---
+
+## Prometheus Metrics Exporter
+
+The application exposes a built-in Prometheus text exposition (`0.0.4`) exporter with zero external dependencies at both:
+
+- `GET /metrics` (standard Prometheus default path)
+- `GET /actuator/prometheus` (Spring Boot convention)
+
+Scrapes return `text/plain;version=0.0.4;charset=utf-8` with `Cache-Control: no-store`, aggregate across all configured learner profiles (labeled with `profile_id` and `profile`), and cover curriculum totals, vocabulary mastery (`enrolled`, `learning`, `mastered`, `unseen`), completed/in-progress lessons, SRS card states/reviews/retention/lapses, study streaks & active days, handwriting accuracy & distinct characters, quizzes & mock HSK exams, speech & tone averages, study notes/word lists, audio clip counts, SQLite database size, uptime, and scrape duration.
+
+Example `prometheus.yml` scrape job:
+
+```yaml
+scrape_configs:
+  - job_name: hsk-revision
+    scrape_interval: 60s
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["hsk-revision:8080"]
+    # Optional if HSK_METRICS_TOKEN is set:
+    # authorization:
+    #   credentials: "your-secret-token"
+```
+
+Example PromQL queries:
+
+- Total mastered words per learner: `sum by (profile) (hsk_vocabulary_mastered)`
+- Total completed lessons per learner: `sum by (profile) (hsk_lessons_completed)`
+- Reviews completed over the last 7 days: `sum by (profile) (increase(hsk_srs_reviews_total[7d]))`
+- Current study streak: `hsk_study_streak_days`
 
 ---
 
