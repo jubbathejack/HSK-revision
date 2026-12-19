@@ -126,7 +126,11 @@ export function createMockExamController(options = {}) {
   let timerId = null;
   let timerDisplayEl = null;
   let submitting = false;
-  let confirmPending = false;
+  let reviewMode = false;
+  let hasVisitedReview = false;
+  let returnedFromReview = false;
+  let reviewFilter = 'all';
+  let flaggedIndices = new Set();
   let activeWriter = null;
   let lastResult = null;
   let missedEnrolled = false;
@@ -184,6 +188,16 @@ export function createMockExamController(options = {}) {
   }
 
   /**
+   * Returns whether a character-strokes matrix contains at least one drawn stroke.
+   * @param {any} characterStrokes
+   * @returns {boolean}
+   */
+  function hasAnyStrokes(characterStrokes) {
+    return Array.isArray(characterStrokes)
+      && characterStrokes.some((strokes) => Array.isArray(strokes) && strokes.length > 0);
+  }
+
+  /**
    * Returns whether question at {@code index} has a saved local answer.
    * @param {number} index
    * @returns {boolean}
@@ -192,10 +206,99 @@ export function createMockExamController(options = {}) {
     const entry = answersByIndex.get(index);
     if (!entry) return false;
     if (entry.questionType === 'handwriting') {
-      return Array.isArray(entry.characterStrokes)
-        && entry.characterStrokes.some((strokes) => Array.isArray(strokes) && strokes.length > 0);
+      return hasAnyStrokes(entry.characterStrokes);
     }
     return typeof entry.submittedAnswer === 'string' && entry.submittedAnswer.trim().length > 0;
+  }
+
+  /**
+   * Persists the active handwriting canvas draft into {@code answersByIndex} before navigating
+   * away or submitting, so drawn strokes are never lost.
+   */
+  function captureActiveWritingDraft() {
+    if (!activeSession || reviewMode || !activeWriter || typeof activeWriter.getCharacterStrokes !== 'function') {
+      return;
+    }
+    const question = (activeSession.questions || [])[currentQuestionIndex];
+    if (!question || question.questionType !== 'handwriting') {
+      return;
+    }
+    const strokes = activeWriter.getCharacterStrokes();
+    if (hasAnyStrokes(strokes)) {
+      answersByIndex.set(currentQuestionIndex, {
+        questionType: 'handwriting',
+        characterStrokes: strokes,
+      });
+    } else if (typeof activeWriter.isDirty === 'function' && activeWriter.isDirty()) {
+      answersByIndex.delete(currentQuestionIndex);
+    }
+  }
+
+  /**
+   * Counts the total number of answered questions in the active exam session.
+   * @returns {number}
+   */
+  function countAnswered() {
+    if (!activeSession) return 0;
+    const total = (activeSession.questions || []).length;
+    let count = 0;
+    for (let i = 0; i < total; i++) {
+      if (isQuestionAnswered(i)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  /**
+   * Builds a human-readable summary of a learner's saved answer for the pre-submission review screen.
+   * @param {any} question
+   * @returns {{ answered: boolean, text: string, isHanzi: boolean }}
+   */
+  function summarizeSavedAnswer(question) {
+    const saved = answersByIndex.get(question.questionIndex);
+    if (!saved || !isQuestionAnswered(question.questionIndex)) {
+      return { answered: false, text: 'Unanswered', isHanzi: false };
+    }
+    if (question.questionType === 'handwriting') {
+      const charStrokes = Array.isArray(saved.characterStrokes) ? saved.characterStrokes : [];
+      const totalChars = Number(
+        question.targetCharacterCount
+          || (Array.isArray(question.targetCharacters) ? question.targetCharacters.length : 0)
+          || 1,
+      );
+      let drawnChars = 0;
+      let strokeCount = 0;
+      for (const slot of charStrokes) {
+        if (Array.isArray(slot) && slot.length > 0) {
+          drawnChars += 1;
+          strokeCount += slot.length;
+        }
+      }
+      return {
+        answered: true,
+        text: `Drawing saved (${drawnChars}/${totalChars} char${totalChars === 1 ? '' : 's'}, `
+          + `${strokeCount} stroke${strokeCount === 1 ? '' : 's'})`,
+        isHanzi: false,
+      };
+    }
+    const answerText = saved.submittedAnswer || '';
+    return {
+      answered: true,
+      text: answerText,
+      isHanzi: containsHanzi(answerText),
+    };
+  }
+
+  /**
+   * Resets per-session UI state when starting, exiting, or finishing an exam.
+   */
+  function resetSessionUiState() {
+    reviewMode = false;
+    hasVisitedReview = false;
+    returnedFromReview = false;
+    reviewFilter = 'all';
+    flaggedIndices = new Set();
   }
 
   /**
@@ -253,7 +356,7 @@ export function createMockExamController(options = {}) {
       missedEnrolled = false;
       currentQuestionIndex = 0;
       answersByIndex = new Map();
-      confirmPending = false;
+      resetSessionUiState();
       submitting = false;
       remainingSeconds = Number(session.timeLimitSeconds || 900);
       startedAtMs = Date.now();
@@ -278,8 +381,8 @@ export function createMockExamController(options = {}) {
       return null;
     }
     submitting = true;
-    confirmPending = false;
     stopTimer();
+    captureActiveWritingDraft();
     disposeActiveWriter();
     if (audio && typeof audio.stop === 'function') {
       audio.stop();
@@ -336,6 +439,7 @@ export function createMockExamController(options = {}) {
         }),
       });
       activeSession = null;
+      resetSessionUiState();
       lastResult = result;
       submitting = false;
       renderResults(result);
@@ -345,8 +449,16 @@ export function createMockExamController(options = {}) {
       return result;
     } catch (err) {
       submitting = false;
-      notify(err.message || 'Could not submit mock exam.', 'error');
-      renderActiveExam(err.message || 'Could not submit mock exam.');
+      const errMsg = err.message || 'Could not submit mock exam.';
+      notify(errMsg, 'error');
+      if (!autoSubmitted && remainingSeconds > 0) {
+        startCountdown();
+      }
+      if (reviewMode) {
+        renderReviewScreen(errMsg);
+      } else {
+        renderActiveExam(errMsg);
+      }
       return null;
     }
   }
@@ -426,20 +538,83 @@ export function createMockExamController(options = {}) {
   }
 
   /**
-   * Switches to a specific question index safely, stopping audio and handwriting animations first.
-   * @param {number} index
+   * Builds the shared header bar for active question and pre-submission review views.
+   * @param {{ answeredCount: number, total: number, primaryLabel: string, onPrimaryClick: Function }} cfg
+   * @returns {HTMLElement}
    */
-  function goToQuestion(index) {
+  function buildExamHeader({ answeredCount, total, primaryLabel, onPrimaryClick }) {
+    timerDisplayEl = el('span', {
+      className: 'pill mock-exam-timer',
+      'aria-live': 'off',
+      'aria-label': 'Remaining exam time',
+    }, [formatClock(remainingSeconds)]);
+    updateTimerDisplay();
+
+    const primaryBtn = el('button', {
+      type: 'button',
+      className: 'btn primary small',
+      disabled: submitting,
+      onClick: onPrimaryClick,
+    }, [primaryLabel]);
+
+    return el('div', { className: 'card mock-exam-header' }, [
+      el('div', { className: 'mock-exam-header-meta' }, [
+        el('span', { className: 'pill' }, [formatHskLevel(activeSession.hskLevel)]),
+        el('span', { className: 'pill' }, [`Answered ${answeredCount} / ${total}`]),
+        timerDisplayEl,
+      ]),
+      el('div', { className: 'mock-exam-header-actions' }, [
+        primaryBtn,
+        el('button', {
+          type: 'button',
+          className: 'btn secondary small',
+          onClick: () => {
+            activeSession = null;
+            resetSessionUiState();
+            renderSetup();
+          },
+        }, ['Exit']),
+      ]),
+    ]);
+  }
+
+  /**
+   * Switches to a specific question index safely, capturing active writing drafts and stopping
+   * audio and handwriting animations first.
+   * @param {number} index
+   * @param {{ fromReview?: boolean }} [navOptions]
+   */
+  function goToQuestion(index, navOptions = {}) {
     if (!activeSession) return;
     const total = (activeSession.questions || []).length;
     if (index < 0 || index >= total) return;
+    captureActiveWritingDraft();
     disposeActiveWriter();
     if (audio && typeof audio.stop === 'function') {
       audio.stop();
     }
     currentQuestionIndex = index;
-    confirmPending = false;
+    reviewMode = false;
+    returnedFromReview = Boolean(navOptions.fromReview);
     renderActiveExam();
+  }
+
+  /**
+   * Opens the pre-submission question review screen so learners can inspect answered, unanswered,
+   * and flagged questions before locking and grading the exam.
+   */
+  function enterReview() {
+    if (!activeSession) return;
+    captureActiveWritingDraft();
+    disposeActiveWriter();
+    if (audio && typeof audio.stop === 'function') {
+      audio.stop();
+    }
+    reviewMode = true;
+    hasVisitedReview = true;
+    returnedFromReview = false;
+    reviewFilter = 'all';
+    renderReviewScreen();
   }
 
   /**
@@ -456,76 +631,15 @@ export function createMockExamController(options = {}) {
     const question = questions[currentQuestionIndex];
     if (!question) return;
 
-    let answeredCount = 0;
-    for (let i = 0; i < total; i++) {
-      if (isQuestionAnswered(i)) {
-        answeredCount += 1;
-      }
-    }
+    const answeredCount = countAnswered();
+    const isLastQuestion = currentQuestionIndex + 1 >= total;
 
-    timerDisplayEl = el('span', {
-      className: 'pill mock-exam-timer',
-      'aria-live': 'off',
-      'aria-label': 'Remaining exam time',
-    }, [formatClock(remainingSeconds)]);
-    updateTimerDisplay();
-
-    const submitTriggerBtn = el('button', {
-      type: 'button',
-      className: 'btn primary small',
-      disabled: submitting,
-      onClick: () => {
-        if (answeredCount < total && !confirmPending) {
-          confirmPending = true;
-          renderActiveExam();
-          return;
-        }
-        submitExam(false);
-      },
-    }, [confirmPending ? 'Confirm Submit' : 'Submit Exam']);
-
-    const headerBar = el('div', { className: 'card mock-exam-header' }, [
-      el('div', { className: 'mock-exam-header-meta' }, [
-        el('span', { className: 'pill' }, [formatHskLevel(activeSession.hskLevel)]),
-        el('span', { className: 'pill' }, [`Answered ${answeredCount} / ${total}`]),
-        timerDisplayEl,
-      ]),
-      el('div', { className: 'mock-exam-header-actions' }, [
-        submitTriggerBtn,
-        el('button', {
-          type: 'button',
-          className: 'btn secondary small',
-          onClick: () => {
-            activeSession = null;
-            renderSetup();
-          },
-        }, ['Exit']),
-      ]),
-    ]);
-
-    const confirmBanner = confirmPending
-      ? el('div', { className: 'feedback-banner mock-exam-confirm-banner', role: 'alert' }, [
-        el('span', {}, [
-          `${total - answeredCount} question${total - answeredCount === 1 ? '' : 's'} unanswered `
-            + '(unanswered items count as missed). Submit now?',
-        ]),
-        el('div', { className: 'mock-exam-confirm-actions' }, [
-          el('button', {
-            type: 'button',
-            className: 'btn primary small',
-            onClick: () => submitExam(false),
-          }, ['Yes, Submit Exam']),
-          el('button', {
-            type: 'button',
-            className: 'btn secondary small',
-            onClick: () => {
-              confirmPending = false;
-              renderActiveExam();
-            },
-          }, ['Keep Working']),
-        ]),
-      ])
-      : null;
+    const headerBar = buildExamHeader({
+      answeredCount,
+      total,
+      primaryLabel: hasVisitedReview ? 'Return to Review' : 'Review & Submit',
+      onPrimaryClick: () => enterReview(),
+    });
 
     // Section jump tabs
     const sectionTabs = el('div', { className: 'mock-exam-section-tabs', role: 'tablist' });
@@ -547,20 +661,55 @@ export function createMockExamController(options = {}) {
     }
 
     // Question index pills
+    const navPillByIndex = new Map();
+    const buildPillAriaLabel = (idx) => {
+      const answered = isQuestionAnswered(idx);
+      const flagged = flaggedIndices.has(idx);
+      return `Question ${idx + 1}${answered ? ' (answered)' : ' (unanswered)'}${flagged ? ' (flagged)' : ''}`;
+    };
+
     const navPills = el('div', { className: 'mock-exam-nav-pills', 'aria-label': 'Question navigator' });
     for (let i = 0; i < total; i++) {
       const answered = isQuestionAnswered(i);
+      const flagged = flaggedIndices.has(i);
       const cls = ['mock-exam-nav-pill'];
       if (i === currentQuestionIndex) cls.push('is-current');
       if (answered) cls.push('is-answered');
-      navPills.appendChild(el('button', {
+      if (flagged) cls.push('is-flagged');
+      const pillBtn = el('button', {
         type: 'button',
         className: cls.join(' '),
-        'aria-label': `Question ${i + 1}${answered ? ' (answered)' : ' (unanswered)'}`,
+        'aria-label': buildPillAriaLabel(i),
         'aria-current': i === currentQuestionIndex ? 'step' : null,
         onClick: () => goToQuestion(i),
-      }, [String(i + 1)]));
+      }, [String(i + 1)]);
+      navPillByIndex.set(i, pillBtn);
+      navPills.appendChild(pillBtn);
     }
+
+    // Flag toggle (updates button and nav pill in place so handwriting canvas is preserved)
+    const isFlagged = flaggedIndices.has(currentQuestionIndex);
+    const flagBtn = el('button', {
+      type: 'button',
+      className: `btn secondary small mock-exam-flag-btn${isFlagged ? ' is-flagged' : ''}`,
+      'aria-pressed': isFlagged ? 'true' : 'false',
+      onClick: () => {
+        const nowFlagged = !flaggedIndices.has(currentQuestionIndex);
+        if (nowFlagged) {
+          flaggedIndices.add(currentQuestionIndex);
+        } else {
+          flaggedIndices.delete(currentQuestionIndex);
+        }
+        flagBtn.classList.toggle('is-flagged', nowFlagged);
+        flagBtn.setAttribute('aria-pressed', nowFlagged ? 'true' : 'false');
+        flagBtn.textContent = nowFlagged ? '⚑ Flagged for Review' : '⚑ Flag for Review';
+        const pillEl = navPillByIndex.get(currentQuestionIndex);
+        if (pillEl) {
+          pillEl.classList.toggle('is-flagged', nowFlagged);
+          pillEl.setAttribute('aria-label', buildPillAriaLabel(currentQuestionIndex));
+        }
+      },
+    }, [isFlagged ? '⚑ Flagged for Review' : '⚑ Flag for Review']);
 
     // Active question body
     const saved = answersByIndex.get(currentQuestionIndex);
@@ -569,7 +718,7 @@ export function createMockExamController(options = {}) {
         el('span', { className: 'pill' }, [
           `Question ${currentQuestionIndex + 1} of ${total} · ${question.sectionLabel || question.section}`,
         ]),
-        el('span', { className: 'muted' }, ['Deferred grading']),
+        flagBtn,
       ]),
       el('div', {
         className: 'mock-exam-prompt',
@@ -605,14 +754,24 @@ export function createMockExamController(options = {}) {
         ? question.targetCharacters
         : (question.targetChar ? [question.targetChar] : []);
       const charCount = Number(question.targetCharacterCount || chars.length || 1);
+      const savedStrokes = saved && saved.questionType === 'handwriting' ? saved.characterStrokes : null;
+
+      let submitLabel;
+      if (isLastQuestion) {
+        submitLabel = 'Save & Review Exam →';
+      } else if (returnedFromReview) {
+        submitLabel = 'Save & Return to Review';
+      } else {
+        submitLabel = charCount === 1 ? 'Save Character & Next →' : 'Save Word & Next →';
+      }
 
       const savedBanner = el('div', {
         className: `feedback-banner${isQuestionAnswered(currentQuestionIndex) ? ' ok' : ''}`,
         'aria-live': 'polite',
       }, [
         isQuestionAnswered(currentQuestionIndex)
-          ? 'Writing saved locally for final grading. You may redraw and save again to replace it.'
-          : 'Draw each character in strict stroke order, then tap Submit to save your writing for final grading.',
+          ? 'Writing saved locally — your previous strokes are shown below. Edit and save again to replace them.'
+          : 'Draw each character in strict stroke order, then save to continue.',
       ]);
 
       activeWriter = makeWriter(el, {
@@ -621,16 +780,30 @@ export function createMockExamController(options = {}) {
         characterCount: charCount,
         maskCharacters: true,
         compact: false,
+        initialStrokes: savedStrokes,
+        submitLabel,
         onSubmit: (characterStrokes) => {
-          answersByIndex.set(currentQuestionIndex, {
-            questionType: 'handwriting',
-            characterStrokes,
-          });
-          notify('Writing saved for final grading.', 'success');
-          if (currentQuestionIndex + 1 < total) {
-            goToQuestion(currentQuestionIndex + 1);
+          const drawn = hasAnyStrokes(characterStrokes);
+          if (drawn) {
+            answersByIndex.set(currentQuestionIndex, {
+              questionType: 'handwriting',
+              characterStrokes,
+            });
           } else {
-            renderActiveExam();
+            answersByIndex.delete(currentQuestionIndex);
+          }
+          if (isLastQuestion || returnedFromReview) {
+            notify(
+              drawn ? 'Writing saved. Review your exam before submitting.' : 'No strokes drawn — marked as unanswered.',
+              drawn ? 'success' : 'info',
+            );
+            enterReview();
+          } else {
+            notify(
+              drawn ? 'Writing saved for final grading.' : 'No strokes drawn — marked as unanswered.',
+              drawn ? 'success' : 'info',
+            );
+            goToQuestion(currentQuestionIndex + 1);
           }
         },
       });
@@ -667,7 +840,7 @@ export function createMockExamController(options = {}) {
         disabled: currentQuestionIndex <= 0,
         onClick: () => goToQuestion(currentQuestionIndex - 1),
       }, ['← Previous']),
-      currentQuestionIndex + 1 < total
+      !isLastQuestion
         ? el('button', {
           type: 'button',
           className: 'btn primary',
@@ -676,15 +849,8 @@ export function createMockExamController(options = {}) {
         : el('button', {
           type: 'button',
           className: 'btn primary',
-          onClick: () => {
-            if (answeredCount < total && !confirmPending) {
-              confirmPending = true;
-              renderActiveExam();
-              return;
-            }
-            submitExam(false);
-          },
-        }, ['Finish & Submit Exam']),
+          onClick: () => enterReview(),
+        }, ['Review & Submit →']),
     ]);
 
     const questionCard = el('section', { className: 'card mock-exam-question-card' }, [
@@ -695,10 +861,196 @@ export function createMockExamController(options = {}) {
     containerEl.appendChild(el('div', { className: 'mock-exam-shell' }, [
       headerBar,
       errorMessage ? el('div', { className: 'feedback-banner bad', role: 'alert' }, [errorMessage]) : null,
-      confirmBanner,
       sectionTabs,
       navPills,
       questionCard,
+    ]));
+  }
+
+  /**
+   * Renders the pre-submission question review screen summarizing answered, unanswered, and
+   * flagged questions grouped by section prior to final grading.
+   * @param {string} [errorMessage]
+   */
+  function renderReviewScreen(errorMessage = '') {
+    if (!containerEl || !activeSession) return;
+    disposeActiveWriter();
+    clearNode(containerEl);
+
+    const questions = activeSession.questions || [];
+    const total = questions.length;
+    const answeredCount = countAnswered();
+    const unansweredCount = total - answeredCount;
+    const flaggedCount = flaggedIndices.size;
+
+    const headerBar = buildExamHeader({
+      answeredCount,
+      total,
+      primaryLabel: 'Submit Final Exam',
+      onPrimaryClick: () => submitExam(false),
+    });
+
+    const statsRow = el('div', { className: 'pill-row mock-exam-presubmit-stats' }, [
+      el('span', { className: 'pill' }, [`Answered: ${answeredCount} / ${total}`]),
+      el('span', {
+        className: `pill ${unansweredCount > 0 ? 'exam-badge-fail' : 'exam-badge-pass'}`,
+      }, [`Unanswered: ${unansweredCount}`]),
+      el('span', {
+        className: `pill${flaggedCount > 0 ? ' mock-exam-badge-warn' : ''}`,
+      }, [`Flagged: ${flaggedCount}`]),
+    ]);
+
+    let statusBanner;
+    if (unansweredCount > 0) {
+      statusBanner = el('div', {
+        className: 'feedback-banner mock-exam-confirm-banner',
+        role: 'status',
+      }, [
+        `${unansweredCount} question${unansweredCount === 1 ? '' : 's'} unanswered `
+          + '(unanswered items count as missed). Tap any question below to answer or submit now.',
+      ]);
+    } else if (flaggedCount > 0) {
+      statusBanner = el('div', {
+        className: 'feedback-banner mock-exam-confirm-banner',
+        role: 'status',
+      }, [
+        `All questions answered, with ${flaggedCount} flagged for review. `
+          + 'Double-check your flagged items or submit your final exam.',
+      ]);
+    } else {
+      statusBanner = el('div', {
+        className: 'feedback-banner ok',
+        role: 'status',
+      }, ['All questions answered. Review your responses below or submit your final exam.']);
+    }
+
+    const filterOptions = [
+      { key: 'all', label: `All (${total})` },
+      { key: 'unanswered', label: `Unanswered (${unansweredCount})` },
+      { key: 'flagged', label: `Flagged (${flaggedCount})` },
+    ];
+    const filterBar = el('div', { className: 'mock-exam-presubmit-filters', role: 'tablist' }, filterOptions.map((opt) => el('button', {
+      type: 'button',
+      role: 'tab',
+      'aria-selected': reviewFilter === opt.key ? 'true' : 'false',
+      className: `btn secondary small mock-exam-section-tab${reviewFilter === opt.key ? ' active' : ''}`,
+      onClick: () => {
+        reviewFilter = opt.key;
+        renderReviewScreen();
+      },
+    }, [opt.label])));
+
+    const matchesFilter = (q) => {
+      if (reviewFilter === 'unanswered') {
+        return !isQuestionAnswered(q.questionIndex);
+      }
+      if (reviewFilter === 'flagged') {
+        return flaggedIndices.has(q.questionIndex);
+      }
+      return true;
+    };
+
+    const rawSections = Array.isArray(activeSession.sections) && activeSession.sections.length > 0
+      ? activeSession.sections
+      : [{ section: '__all__', label: 'Questions', questionCount: total }];
+
+    const sectionsContainer = el('div', { className: 'mock-exam-presubmit-sections' });
+    let renderedCount = 0;
+
+    for (const sec of rawSections) {
+      const secQuestions = sec.section === '__all__'
+        ? questions
+        : questions.filter((q) => q.section === sec.section);
+      const visibleQuestions = secQuestions.filter(matchesFilter);
+      if (visibleQuestions.length === 0) {
+        continue;
+      }
+      renderedCount += visibleQuestions.length;
+
+      const secAnswered = secQuestions.filter((q) => isQuestionAnswered(q.questionIndex)).length;
+      const listEl = el('div', { className: 'mock-exam-presubmit-list' }, visibleQuestions.map((q) => {
+        const summary = summarizeSavedAnswer(q);
+        const flagged = flaggedIndices.has(q.questionIndex);
+        const itemClasses = ['mock-exam-presubmit-item'];
+        itemClasses.push(summary.answered ? 'is-answered' : 'is-unanswered');
+        if (flagged) {
+          itemClasses.push('is-flagged');
+        }
+        return el('button', {
+          type: 'button',
+          className: itemClasses.join(' '),
+          onClick: () => goToQuestion(q.questionIndex, { fromReview: true }),
+        }, [
+          el('div', { className: 'mock-exam-presubmit-item-main' }, [
+            el('div', { className: 'mock-exam-presubmit-qnum' }, [`Q${q.questionIndex + 1}`]),
+            el('div', {
+              className: 'mock-exam-presubmit-prompt',
+              lang: containsHanzi(q.promptText) ? 'zh-Hans' : null,
+            }, [q.promptText]),
+            el('div', { className: 'mock-exam-presubmit-answer muted' }, [
+              summary.answered ? 'Your answer: ' : '',
+              el('span', { lang: summary.isHanzi ? 'zh-Hans' : null }, [summary.text]),
+            ]),
+          ]),
+          el('div', { className: 'mock-exam-presubmit-item-meta' }, [
+            flagged ? el('span', { className: 'pill mock-exam-badge-warn' }, ['⚑ Flagged']) : null,
+            el('span', {
+              className: `pill ${summary.answered ? 'exam-badge-pass' : 'exam-badge-fail'}`,
+            }, [summary.answered ? 'Answered' : 'Unanswered']),
+            el('span', { className: 'mock-exam-presubmit-action muted' }, ['Review →']),
+          ]),
+        ]);
+      }));
+
+      sectionsContainer.appendChild(el('div', { className: 'mock-exam-presubmit-section' }, [
+        el('div', { className: 'mock-exam-presubmit-section-head' }, [
+          el('h3', { className: 'lesson-section-heading' }, [sec.label || sec.section]),
+          el('span', { className: 'pill' }, [`${secAnswered} / ${secQuestions.length} answered`]),
+        ]),
+        listEl,
+      ]));
+    }
+
+    if (renderedCount === 0) {
+      const emptyMessage = reviewFilter === 'unanswered'
+        ? 'No unanswered questions remaining.'
+        : reviewFilter === 'flagged'
+          ? 'No questions flagged for review.'
+          : 'No questions found.';
+      sectionsContainer.appendChild(el('p', { className: 'muted mock-exam-presubmit-empty' }, [emptyMessage]));
+    }
+
+    const footerNav = el('div', { className: 'mock-exam-footer-nav' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn secondary',
+        onClick: () => goToQuestion(currentQuestionIndex),
+      }, ['← Back to Questions']),
+      el('button', {
+        type: 'button',
+        className: 'btn primary',
+        disabled: submitting,
+        onClick: () => submitExam(false),
+      }, ['Submit Final Exam']),
+    ]);
+
+    const reviewCard = el('section', { className: 'card mock-exam-presubmit-card' }, [
+      el('h2', { className: 'lesson-section-heading' }, ['Review Before Submitting']),
+      el('p', { className: 'muted' }, [
+        'Official HSK exams let you review and revise your answers before final submission. '
+          + 'Tap any question below to inspect or update your answer before grading.',
+      ]),
+      statsRow,
+      statusBanner,
+      filterBar,
+      sectionsContainer,
+      footerNav,
+    ]);
+
+    containerEl.appendChild(el('div', { className: 'mock-exam-shell' }, [
+      headerBar,
+      errorMessage ? el('div', { className: 'feedback-banner bad', role: 'alert' }, [errorMessage]) : null,
+      reviewCard,
     ]));
   }
 
@@ -885,14 +1237,22 @@ export function createMockExamController(options = {}) {
         const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000));
         remainingSeconds = Math.max(0, limitSeconds - elapsedSeconds);
         if (remainingSeconds <= 0) {
-          renderActiveExam();
+          if (reviewMode) {
+            renderReviewScreen();
+          } else {
+            renderActiveExam();
+          }
           notify('Time is up! Submitting your mock exam…', 'info');
           submitExam(true);
           return;
         }
         startCountdown();
       }
-      renderActiveExam();
+      if (reviewMode) {
+        renderReviewScreen();
+      } else {
+        renderActiveExam();
+      }
     } else if (lastResult) {
       renderResults(lastResult);
     } else {

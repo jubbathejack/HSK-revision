@@ -97,11 +97,20 @@ export function createAutoAdvanceToggle(el) {
  *   characterCount?: number,
  *   maskCharacters?: boolean,
  *   compact?: boolean,
+ *   initialStrokes?: Array<Array<Array<{x: number, y: number}>>> | null,
+ *   submitLabel?: string,
  *   onProgressChange?: (summary: { passedCount: number, totalCount: number, allPassed: boolean, averageScore: number, attempts: number, anyFailed: boolean }) => void,
  *   onAllPassedAutoAdvance?: () => void,
  *   onSubmit?: (characterStrokes: Array<Array<Array<{x: number, y: number}>>>) => void
  * }} options
- * @returns {{ element: HTMLElement, revealAll?: () => void, dispose: () => void, getSummary?: () => object }}
+ * @returns {{
+ *   element: HTMLElement,
+ *   revealAll?: () => void,
+ *   dispose: () => void,
+ *   getSummary?: () => object,
+ *   getCharacterStrokes?: () => Array<Array<Array<{x: number, y: number}>>>,
+ *   isDirty?: () => boolean
+ * }}
  */
 export function createMultiCharWriter(el, options) {
   const mode = options.mode || 'verify';
@@ -496,8 +505,17 @@ function createCaptureWriter(el, options) {
   const maskCharacters = Boolean(options.maskCharacters);
   const compact = Boolean(options.compact);
 
-  const savedStrokes = Array.from({ length: totalCount }, () => []);
+  const savedStrokes = Array.from({ length: totalCount }, (_, i) => {
+    const slot = Array.isArray(options.initialStrokes) ? options.initialStrokes[i] : null;
+    if (!Array.isArray(slot)) {
+      return [];
+    }
+    return slot
+      .filter((stroke) => Array.isArray(stroke) && stroke.length >= 2)
+      .map((stroke) => stroke.map((pt) => ({ x: pt.x, y: pt.y })));
+  });
   let activeIndex = 0;
+  let dirty = false;
   let disposed = false;
 
   const root = el('div', { className: 'multi-char-writer' });
@@ -542,7 +560,7 @@ function createCaptureWriter(el, options) {
         options.onSubmit(savedStrokes.map((s) => s.slice()));
       }
     },
-  }, [totalCount === 1 ? 'Submit Character' : 'Submit Word']);
+  }, [options.submitLabel || (totalCount === 1 ? 'Submit Character' : 'Submit Word')]);
 
   const refreshChrome = () => {
     savedStrokes[activeIndex] = canvas.getCanonicalStrokes();
@@ -600,9 +618,15 @@ function createCaptureWriter(el, options) {
   };
 
   const canvas = new HanziCanvas(canvasEl, {
-    onStrokeComplete: () => refreshChrome(),
+    onStrokeComplete: () => {
+      dirty = true;
+      refreshChrome();
+    },
   });
   canvas.setShowGuide(false);
+  if (savedStrokes[0] && savedStrokes[0].length > 0) {
+    canvas.setStrokes(savedStrokes[0], 'neutral');
+  }
 
   const switchSlot = (newIndex) => {
     if (disposed || newIndex < 0 || newIndex >= totalCount) return;
@@ -623,6 +647,9 @@ function createCaptureWriter(el, options) {
       type: 'button',
       className: 'btn secondary',
       onClick: () => {
+        if (canvas.getStrokeCount() > 0) {
+          dirty = true;
+        }
         canvas.undo();
         refreshChrome();
       },
@@ -631,6 +658,9 @@ function createCaptureWriter(el, options) {
       type: 'button',
       className: 'btn secondary',
       onClick: () => {
+        if (canvas.getStrokeCount() > 0) {
+          dirty = true;
+        }
         canvas.clear();
         refreshChrome();
       },
@@ -652,6 +682,11 @@ function createCaptureWriter(el, options) {
 
   return {
     element: root,
+    getCharacterStrokes: () => {
+      savedStrokes[activeIndex] = canvas.getCanonicalStrokes();
+      return savedStrokes.map((s) => s.slice());
+    },
+    isDirty: () => dirty,
     dispose: () => {
       disposed = true;
       canvas.stopAnimation();
