@@ -16,6 +16,19 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 - **Offline GB-Standard Chinese Typography:** Self-hosted subsetted **LXGW WenKai GB** (`src/main/resources/static/fonts/LXGWWenKaiGB-Regular.woff2`, SIL OFL 1.1) with `lang="zh-Hans"` tagging so Simplified Chinese characters render cleanly in Mainland textbook style across iPad, iPhone, and desktop browsers (regenerated via `data-prep/build_font.py`).
 - **Security & Javadoc:** Strict CSP (`default-src 'self'`), CSRF cookie protection, parameterized SQLite queries, NGINX reverse-proxy compatibility (`Authorization` header ignored in passwordless mode), and 100% `public` + `private` Javadoc enforced via Checkstyle and `maven-javadoc-plugin`.
 
+## Documentation
+
+Full user, feature, and self-hosting guides live in [`docs/`](docs/README.md):
+
+- [Documentation Hub & Quick Start](docs/README.md) — overview, navigation map, daily routine, and device tips
+- [Learning & Spaced Repetition](docs/learning-and-srs.md) — guided 5-step lessons, 6 flashcard modes, SM-2 vs. FSRS-5, caps, leeches, and shortcuts
+- [Handwriting & Component Explorer](docs/handwriting-and-components.md) — canvas controls, strict stroke-order grading, radicals, IDS components, and confusables
+- [Audio, Speech & Tones](docs/audio-speech-and-tones.md) — offline audio, Mandarin ASR/tone scoring, Tone Calibration, and 4×4 Tone-Pair & Sandhi Trainer
+- [Dictionary, Reader & Organization](docs/dictionary-reader-and-organization.md) — FTS5 search, example phrases, Paste & Read reader, notes, and custom word lists
+- [Practice Quizzes & Mock Exams](docs/practice-and-mock-exams.md) — 11 quiz modes, timed mock HSK exams, flagging, and Pre-Submission Question Review
+- [Progress, Profiles & Backups](docs/progress-profiles-and-backups.md) — dashboards, heatmaps, multi-user profiles, JSON backups, themes, and offline PWA
+- [Deployment & Configuration](docs/deployment-and-configuration.md) — Docker Compose, NGINX HTTPS, `HSK_*` env vars, data prep scripts, and build verification
+
 ## Building & Running
 
 ### Local Build & Verification

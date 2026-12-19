@@ -1,0 +1,137 @@
+# Deployment & Configuration
+
+This guide covers self-hosting **HSK 3.0 Practice** on a local network with Docker Compose and NGINX HTTPS, configuring environment variables, regenerating offline assets, and running verification checks.
+
+---
+
+## Docker Compose Deployment
+
+### Production Stack (`compose.yaml`)
+The production container runs with a **read-only root filesystem**, `no-new-privileges:true`, a `128m` `/tmp` tmpfs, a persistent named volume for SQLite (`/data`), and a read-only mount for offline audio clips (`/app/audio`):
+
+```bash
+docker compose up -d --build
+```
+
+- Container name: `hsk-revision`
+- Internal port: `8080` (exposed on Docker bridge network `hsk_proxy_net`)
+- Database volume: `hsk_data` mounted at `/data` (`HSK_DB_PATH=/data/hsk.db`)
+- Audio mount: `${HSK_AUDIO_VOLUME:-./data/audio}` mounted read-only at `/app/audio`
+- Health check: `GET /api/health`
+
+### Local Self-Signed HTTPS Test Stack (`compose.test-nginx.yaml`)
+To test HTTPS features (such as microphone access for Speaking and Tone Calibration) locally on `https://localhost:8443`:
+
+```bash
+docker compose -f compose.test-nginx.yaml up -d --build
+```
+
+To also test HTTP Basic Auth in NGINX (defaults to `hsk` / `hsktest`):
+
+```bash
+ENABLE_BASIC_AUTH=true docker compose -f compose.test-nginx.yaml up -d --force-recreate nginx-proxy
+```
+
+---
+
+## NGINX HTTPS Reverse Proxy
+
+Use `nginx.conf.example` as a starting point when placing the container behind your own LAN NGINX proxy:
+
+- **HTTPS required for microphone features:** Speaking evaluation, Tone Calibration, and PWA installation require a secure HTTPS origin (or `localhost`).
+- **Upload size limit:** Set `client_max_body_size 2m;` so 16 kHz mono WAV speech evaluation uploads (up to `1.5 MiB`) are accepted.
+- **Passwordless upstream compatibility:** Strip `Authorization` headers (`proxy_set_header Authorization "";`) when using NGINX Basic Auth so Spring Security never triggers an unexpected upstream `401`.
+- **Optional automatic profile binding:** Forward `X-Forwarded-User` (or `Remote-User`) from your proxy if you want each authenticated proxy user mapped automatically to their own learner profile.
+- **Forwarded headers:** Keep `Host`, `X-Real-IP`, `X-Forwarded-For`, `X-Forwarded-Proto`, and `X-Forwarded-Host` intact (Spring Boot is configured with `forward-headers-strategy: framework`).
+
+---
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `HSK_DB_PATH` | `/tmp/hsk-dev.db` (`/data/hsk.db` in Docker) | Path to the SQLite database file |
+| `HSK_AUDIO_ENABLED` | `true` | Enables indexing and streaming offline MP3 audio clips |
+| `HSK_AUDIO_DIR` | `data/audio` (`/app/audio` in Docker) | Directory containing `audio-manifest.json` and MP3 clips |
+| `HSK_AUDIO_VOLUME` | `./data/audio` | Host directory mounted read-only into `/app/audio` by `compose.yaml` |
+| `HSK_SPEECH_ENABLED` | `true` | Enables offline `sherpa-onnx` speech recognition & tone evaluation |
+| `HSK_SPEECH_MODEL_DIR` | `data/models/asr` (`/app/models/asr` in Docker) | Directory holding the SenseVoice int8 ASR model |
+| `HSK_SPEECH_NATIVE_DIR` | `data/native` (`/app/native` in Docker) | Directory holding `sherpa-onnx` native `.so` libraries |
+| `HSK_SPEECH_THREADS` | `2` | Worker threads used by `sherpa-onnx` inference |
+| `HSK_SPEECH_MAX_CONCURRENT` | `2` | Maximum concurrent speech evaluations allowed |
+| `HSK_SPEECH_MAX_BYTES` | `1572864` | Maximum WAV upload size in bytes (`1.5 MiB`) |
+| `HSK_SPEECH_MAX_DURATION_SECONDS` | `15` | Maximum accepted speech recording length in seconds |
+| `HSK_SPEECH_PASS_THRESHOLD` | `0.75` | Combined score threshold (`0.0–1.0`) to pass speaking evaluation |
+
+> [!NOTE]
+> Spring Boot also enforces `spring.servlet.multipart.max-file-size: 2MB` and `max-request-size: 2MB`, keeping uploaded audio bounded in memory.
+
+---
+
+## Data Preparation & Offline Assets
+
+Because `data/` is untracked in git, the following helper scripts under `data-prep/` rebuild or expand offline packs when needed:
+
+### Offline Pronunciation Audio Pack
+Regenerate or expand offline MP3 clips (`1.0×` and native `0.75×` `*_slow.mp3`) using the isolated `data-prep/Dockerfile.audio` container (`sherpa-onnx` `matcha-icefall-zh-baker` + `ffmpeg` SoXR 48 kHz resampling):
+
+```bash
+./data-prep/build_audio.sh
+# Optional: add higher levels (4, 5, 6, 7–9)
+./data-prep/build_audio.sh --levels 4,5,6,7
+```
+
+To replace specific synthesized clips with human recordings, place override files at:
+- `data-prep/audio-overrides/<clip_key>.mp3`
+- `data-prep/audio-overrides/<clip_key>_slow.mp3`
+
+### Offline Mandarin ASR Model
+Download the quantized `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09` model into `data/models/asr/` (copied into `/app/models/asr` by `Dockerfile`):
+
+```bash
+./data-prep/fetch_asr_model.sh
+```
+
+### Lesson Curriculum JSON
+Regenerate `src/main/resources/data/lessons-1-9.json` (386 lessons covering all 11,000 HSK 1–9 entries):
+
+```bash
+python3 data-prep/build_lessons.py
+```
+
+### Bundled GB-Standard Chinese Font
+Regenerate the subsetted **LXGW WenKai GB** WOFF2 font (`src/main/resources/static/fonts/LXGWWenKaiGB-Regular.woff2`):
+
+```bash
+uv run --with fonttools --with brotli python3 data-prep/build_font.py
+```
+
+---
+
+## Startup Seeding & Database
+
+- Uses SQLite in **WAL mode** with `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`, and a single-writer Hikari pool (`maximum-pool-size: 1`).
+- Flyway manages schema migrations (`V1` through `V10`) automatically on startup.
+- Startup seeders are idempotent and strictly ordered:
+  1. `OfflineDataSeeder` (`@Order(1)`) — HSK 1–9 vocabulary, character stroke geometry, example phrases, and CC-CEDICT.
+  2. `LessonSeeder` (`@Order(2)`) — 386 thematic lessons and link tables.
+  3. `AudioSeeder` (`@Order(3)`) — indexes `audio-manifest.json` from `HSK_AUDIO_DIR` when present.
+
+---
+
+## Security & Local Build Verification
+
+### Security Highlights
+- **Zero runtime online dependencies:** No external CDN scripts, stylesheets, fonts, or cloud APIs.
+- **Strict Content Security Policy:** `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; worker-src 'self';` with `Permissions-Policy: microphone=(self)`.
+- **CSRF protection:** Cookie-based `XSRF-TOKEN` / `X-XSRF-TOKEN` on mutating requests.
+- **SQL safety:** Parameterized `JdbcTemplate` queries everywhere and safe FTS5 query tokenization.
+
+### Full Verification Command
+Requires Java 25 and Maven:
+
+```bash
+mvn -B clean verify
+```
+
+This runs compilation, Checkstyle (`scope=private` Javadoc rules), strict `maven-javadoc-plugin` (`doclint=all`), unit tests, and Spring MockMvc integration tests.
