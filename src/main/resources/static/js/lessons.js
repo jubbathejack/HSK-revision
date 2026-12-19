@@ -1,5 +1,6 @@
 import { apiRequest } from './api.js';
 import { HanziCanvas } from './canvas.js';
+import { renderIdsDecomposition } from './components.js';
 import {
   createAutoAdvanceToggle,
   createMultiCharWriter,
@@ -914,7 +915,9 @@ export function createLessonsController(deps) {
         state.hwActiveCharData = data;
         heroChar.textContent = data.character;
         pinyinEl.textContent = (data.pinyin || []).join(', ');
-        metaEl.textContent = `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · Decomposition: ${data.decomposition || '—'}`;
+        clearNode(metaEl);
+        metaEl.appendChild(document.createTextNode(`Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · `));
+        metaEl.appendChild(renderIdsDecomposition(data.decomposition, { prefix: 'Decomposition: ' }));
         canvas.setShowGuide(state.hwMode === 'guided');
         canvas.setCharacter(data);
         setFeedback(

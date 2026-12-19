@@ -1,5 +1,156 @@
 import { apiRequest } from './api.js';
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/**
+ * Geometric SVG primitives describing all 12 Unicode Ideographic Description Characters
+ * (U+2FF0..U+2FFB) so IDS structures render cleanly without relying on font glyph coverage.
+ */
+const IDS_OPERATORS = {
+  '\u2FF0': {
+    label: 'Left-to-right',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '13', height: '13' } },
+      { tag: 'line', attrs: { x1: '8', y1: '1.5', x2: '8', y2: '14.5' } },
+    ],
+  },
+  '\u2FF1': {
+    label: 'Top-to-bottom',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '13', height: '13' } },
+      { tag: 'line', attrs: { x1: '1.5', y1: '8', x2: '14.5', y2: '8' } },
+    ],
+  },
+  '\u2FF2': {
+    label: 'Left-to-middle-and-right',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '13', height: '13' } },
+      { tag: 'line', attrs: { x1: '5.8', y1: '1.5', x2: '5.8', y2: '14.5' } },
+      { tag: 'line', attrs: { x1: '10.2', y1: '1.5', x2: '10.2', y2: '14.5' } },
+    ],
+  },
+  '\u2FF3': {
+    label: 'Above-to-middle-and-below',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '13', height: '13' } },
+      { tag: 'line', attrs: { x1: '1.5', y1: '5.8', x2: '14.5', y2: '5.8' } },
+      { tag: 'line', attrs: { x1: '1.5', y1: '10.2', x2: '14.5', y2: '10.2' } },
+    ],
+  },
+  '\u2FF4': {
+    label: 'Full surround',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '13', height: '13' } },
+      { tag: 'rect', attrs: { x: '5', y: '5', width: '6', height: '6' } },
+    ],
+  },
+  '\u2FF5': {
+    label: 'Surround from above',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M1.5 14.5 V1.5 H14.5 V14.5' } },
+      { tag: 'rect', attrs: { x: '5', y: '6.5', width: '6', height: '7.5' } },
+    ],
+  },
+  '\u2FF6': {
+    label: 'Surround from below',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M1.5 1.5 V14.5 H14.5 V1.5' } },
+      { tag: 'rect', attrs: { x: '5', y: '2', width: '6', height: '7.5' } },
+    ],
+  },
+  '\u2FF7': {
+    label: 'Surround from left',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M14.5 1.5 H1.5 V14.5 H14.5' } },
+      { tag: 'rect', attrs: { x: '6.5', y: '5', width: '7.5', height: '6' } },
+    ],
+  },
+  '\u2FF8': {
+    label: 'Surround from upper left',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M1.5 14.5 V1.5 H14.5' } },
+      { tag: 'rect', attrs: { x: '6', y: '6', width: '8', height: '8' } },
+    ],
+  },
+  '\u2FF9': {
+    label: 'Surround from upper right',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M1.5 1.5 H14.5 V14.5' } },
+      { tag: 'rect', attrs: { x: '2', y: '6', width: '8', height: '8' } },
+    ],
+  },
+  '\u2FFA': {
+    label: 'Surround from lower left',
+    shapes: [
+      { tag: 'path', attrs: { d: 'M1.5 1.5 V14.5 H14.5' } },
+      { tag: 'rect', attrs: { x: '6', y: '2', width: '8', height: '8' } },
+    ],
+  },
+  '\u2FFB': {
+    label: 'Overlaid',
+    shapes: [
+      { tag: 'rect', attrs: { x: '1.5', y: '1.5', width: '9', height: '9' } },
+      { tag: 'rect', attrs: { x: '5.5', y: '5.5', width: '9', height: '9' } },
+    ],
+  },
+};
+
+/**
+ * Renders a Make Me a Hanzi IDS decomposition string using crisp inline SVG icons for
+ * Ideographic Description Characters (U+2FF0..U+2FFB) instead of relying on font glyphs.
+ * @param {string} decomposition
+ * @param {{prefix?: string, className?: string}} [options]
+ * @returns {HTMLSpanElement}
+ */
+export function renderIdsDecomposition(decomposition, { prefix = '', className = '' } = {}) {
+  const wrapper = document.createElement('span');
+  wrapper.className = className ? `ids-decomposition ${className}` : 'ids-decomposition';
+  wrapper.setAttribute('lang', 'zh-Hans');
+
+  if (prefix) {
+    wrapper.appendChild(document.createTextNode(prefix));
+  }
+
+  if (!decomposition) {
+    wrapper.appendChild(document.createTextNode('—'));
+    return wrapper;
+  }
+
+  for (const ch of decomposition) {
+    const op = IDS_OPERATORS[ch];
+    if (op) {
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'ids-op-wrap';
+      iconWrap.setAttribute('title', `${op.label} (${ch})`);
+
+      const svg = document.createElementNS(SVG_NS, 'svg');
+      svg.setAttribute('class', 'ids-op-icon');
+      svg.setAttribute('viewBox', '0 0 16 16');
+      svg.setAttribute('role', 'img');
+      svg.setAttribute('aria-label', op.label);
+      for (const shape of op.shapes) {
+        const node = document.createElementNS(SVG_NS, shape.tag);
+        for (const [k, v] of Object.entries(shape.attrs)) {
+          node.setAttribute(k, v);
+        }
+        svg.appendChild(node);
+      }
+      iconWrap.appendChild(svg);
+      wrapper.appendChild(iconWrap);
+    } else if (ch === '？' || ch === '?') {
+      const unk = document.createElement('span');
+      unk.className = 'ids-unknown';
+      unk.setAttribute('title', 'Unencoded component');
+      unk.textContent = '?';
+      wrapper.appendChild(unk);
+    } else {
+      wrapper.appendChild(document.createTextNode(ch));
+    }
+  }
+
+  return wrapper;
+}
+
 /**
  * Extracts distinct component characters from a Make Me a Hanzi IDS decomposition string,
  * skipping Ideographic Description Characters (U+2FF0..U+2FFF) and unknown placeholders.
@@ -156,7 +307,9 @@ export function createComponentExplorerController({
               el('span', { className: 'muted' }, [`${item.strokeCount} str`]),
             ]),
             el('div', { className: 'pinyin-text' }, [item.primaryPinyin || '—']),
-            el('div', { className: 'muted component-def-line' }, [item.primaryDefinition || item.decomposition || '']),
+            el('div', { className: 'muted component-def-line' }, item.primaryDefinition
+              ? [item.primaryDefinition]
+              : (item.decomposition ? [renderIdsDecomposition(item.decomposition)] : [''])),
             actionRow,
           ]));
         }

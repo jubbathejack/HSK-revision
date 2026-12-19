@@ -2,7 +2,7 @@ import { createAnalyticsController } from './analytics.js';
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
-import { createComponentExplorerController } from './components.js';
+import { createComponentExplorerController, renderIdsDecomposition } from './components.js';
 import { createLessonsController } from './lessons.js';
 import { createMockExamController } from './mock-exam.js';
 import {
@@ -379,7 +379,9 @@ async function showWordLookupModal(word) {
               openCharacterInHandwriting(ch.character);
             },
           }, [`Write ${ch.character} (${ch.strokeCount} str)`]),
-          el('span', { className: 'muted' }, [ch.decomposition || '']),
+          ch.decomposition
+            ? renderIdsDecomposition(ch.decomposition, { className: 'muted' })
+            : el('span', { className: 'muted' }, ['']),
         ]),
         componentExplorer.renderComponentPills(ch),
       ])));
@@ -517,9 +519,9 @@ async function openEntryDetailModal(entryId) {
                 openCharacterInHandwriting(ch.character);
               },
             }, [`Write ${ch.character} · ${ch.strokeCount} strokes`]),
-            el('span', { className: 'muted' }, [
-              ch.decomposition ? `IDS: ${ch.decomposition}` : '',
-            ]),
+            ch.decomposition
+              ? renderIdsDecomposition(ch.decomposition, { prefix: 'IDS: ', className: 'muted' })
+              : el('span', { className: 'muted' }, ['']),
           ]),
           componentExplorer.renderComponentPills(ch),
         ]))),
@@ -768,8 +770,17 @@ async function selectHandwritingChar(ch) {
     hwState.activeCharData = data;
     document.getElementById('hw-active-char').textContent = data.character;
     document.getElementById('hw-active-pinyin').textContent = (data.pinyin || []).join(', ');
-    document.getElementById('hw-active-meta').textContent =
-      `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · IDS: ${data.decomposition || '—'} · HSK ${data.firstHskLevel ? formatHskLevel(data.firstHskLevel) : 'Ext'}`;
+    const hwMetaEl = document.getElementById('hw-active-meta');
+    if (hwMetaEl) {
+      clearNode(hwMetaEl);
+      hwMetaEl.appendChild(document.createTextNode(
+        `Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · `,
+      ));
+      hwMetaEl.appendChild(renderIdsDecomposition(data.decomposition, { prefix: 'IDS: ' }));
+      hwMetaEl.appendChild(document.createTextNode(
+        ` · HSK ${data.firstHskLevel ? formatHskLevel(data.firstHskLevel) : 'Ext'}`,
+      ));
+    }
     const hwAudioSlot = document.getElementById('hw-active-audio');
     if (hwAudioSlot) {
       clearNode(hwAudioSlot);
@@ -1547,12 +1558,23 @@ document.getElementById('phrase-level').addEventListener('change', () => searchP
 
 const quizState = {
   session: null,
+  sessionSource: null,
   currentIndex: 0,
   answers: [],
   activeWriter: null,
   subView: 'standard',
   bannerText: '',
 };
+
+function resetQuizStagePrompt(stage) {
+  if (!stage) return;
+  clearNode(stage);
+  stage.appendChild(el('p', { className: 'muted' }, [
+    'Configure your level and question style above, then tap ',
+    el('strong', {}, ['Start Quiz']),
+    '.',
+  ]));
+}
 
 function setPracticeSubView(subView, options = {}) {
   const nextView = subView === 'tone_pairs' || subView === 'mock_exam' ? subView : 'standard';
@@ -1574,6 +1596,19 @@ function setPracticeSubView(subView, options = {}) {
   const isTp = nextView === 'tone_pairs';
   const isMock = nextView === 'mock_exam';
 
+  if (isStd && quizState.sessionSource === 'tone_pairs') {
+    if (quizState.activeWriter) {
+      quizState.activeWriter.dispose();
+      quizState.activeWriter = null;
+    }
+    quizState.session = null;
+    quizState.sessionSource = null;
+    quizState.currentIndex = 0;
+    quizState.answers = [];
+    quizState.bannerText = '';
+    resetQuizStagePrompt(quizStage);
+  }
+
   stdBtn.className = isStd ? 'btn primary small' : 'btn secondary small';
   tpBtn.className = isTp ? 'btn primary small' : 'btn secondary small';
   if (mockBtn) {
@@ -1586,7 +1621,8 @@ function setPracticeSubView(subView, options = {}) {
     mockRoot.classList.toggle('hidden', !isMock);
   }
   if (quizStage) {
-    quizStage.classList.toggle('hidden', isMock);
+    const showStage = isStd || (isTp && quizState.sessionSource === 'tone_pairs');
+    quizStage.classList.toggle('hidden', !showStage);
   }
 
   if (isTp) {
@@ -1602,11 +1638,13 @@ function startCustomQuizSession(session, bannerText = '') {
     quizState.activeWriter = null;
   }
   quizState.session = session;
+  quizState.sessionSource = 'tone_pairs';
   quizState.currentIndex = 0;
   quizState.answers = [];
   quizState.bannerText = bannerText;
-  renderQuizQuestion();
   const stage = document.getElementById('quiz-stage');
+  stage?.classList.remove('hidden');
+  renderQuizQuestion();
   stage?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -1632,9 +1670,11 @@ async function startQuiz() {
     });
 
     quizState.session = session;
+    quizState.sessionSource = 'standard';
     quizState.currentIndex = 0;
     quizState.answers = [];
     quizState.bannerText = '';
+    document.getElementById('quiz-stage')?.classList.remove('hidden');
     renderQuizQuestion();
   } catch (err) {
     const stage = document.getElementById('quiz-stage');
@@ -2425,15 +2465,14 @@ async function handleProfileChanged() {
     quizState.activeWriter = null;
   }
   quizState.session = null;
+  quizState.sessionSource = null;
   quizState.currentIndex = 0;
   quizState.answers = [];
   quizState.bannerText = '';
   const quizStage = document.getElementById('quiz-stage');
   if (quizStage) {
-    clearNode(quizStage);
-    quizStage.appendChild(el('p', { className: 'muted' }, [
-      'Configure your level and question style above, then tap Start Quiz.',
-    ]));
+    resetQuizStagePrompt(quizStage);
+    quizStage.classList.toggle('hidden', quizState.subView !== 'standard');
   }
 
   hwState.loadedOnce = false;

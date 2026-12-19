@@ -4,7 +4,7 @@
   font-weight: 100 900;
   font-style: normal;
   font-display: swap;
-  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+2FF0-2FFF, U+3000-303F, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
+  unicode-range: U+2E80-2EFF, U+2F00-2FDF, U+3000-303F, U+31C0-31EF, U+3400-4DBF, U+4E00-9FFF, U+F900-FAFF, U+FE30-FE4F, U+FF00-FFEF;
 }
 
 :root {
@@ -259,6 +259,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .btn-theme-toggle {
@@ -288,6 +289,7 @@ html, body {
   display: flex;
   align-items: center;
   gap: 12px;
+  flex-shrink: 0;
 }
 
 .seal {
@@ -308,18 +310,20 @@ html, body {
   margin: 0;
   font-size: 18px;
   line-height: 1.2;
+  white-space: nowrap;
 }
 
 .subtitle {
   margin: 0;
   font-size: 12px;
   color: var(--muted);
+  white-space: nowrap;
 }
 
 .desktop-nav {
   display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
+  gap: 4px;
+  flex-wrap: nowrap;
 }
 
 .mobile-nav {
@@ -328,14 +332,15 @@ html, body {
 
 .nav-btn {
   min-height: 40px;
-  padding: 8px 14px;
+  padding: 8px 11px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: transparent;
   color: var(--muted);
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .nav-btn.active {
@@ -890,6 +895,76 @@ select, input[type="text"], input[type="search"], input[type="number"] {
   flex-wrap: wrap;
   gap: 8px;
   margin: 10px 0;
+}
+
+.ids-decomposition {
+  display: inline;
+}
+
+.ids-op-wrap {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: -0.15em;
+  margin: 0 1px;
+}
+
+.ids-op-icon {
+  width: 0.95em;
+  height: 0.95em;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ids-unknown {
+  opacity: 0.72;
+  padding: 0 1px;
+}
+
+@media (max-width: 1180px) {
+  .top-bar {
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .brand h1 {
+    font-size: 16px;
+  }
+
+  .brand .subtitle {
+    display: none;
+  }
+
+  .desktop-nav {
+    gap: 2px;
+  }
+
+  .desktop-nav .nav-btn {
+    padding: 8px 8px;
+    font-size: 13px;
+  }
+
+  .btn-profile-pill {
+    max-width: 130px;
+    padding: 6px 10px;
+  }
+
+  .btn-theme-toggle {
+    padding: 8px 10px;
+  }
+}
+
+@media (max-width: 1000px) and (min-width: 821px) {
+  .desktop-nav {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .desktop-nav::-webkit-scrollbar {
+    display: none;
+  }
 }
 
 @media (max-width: 820px) {
