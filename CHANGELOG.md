@@ -1,0 +1,40 @@
+# Changelog
+
+All notable changes to **HSK 3.0 Offline Practice** are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with a **Git Flow** branching workflow:
+
+- Changes land under `[Unreleased]` while developed on feature branches (`feat/*`, `fix/*`) and integrated into `develop`.
+- When cutting a release, create a `release/x.y.z` branch, move `[Unreleased]` entries under `## [x.y.z] - YYYY-MM-DD`, bump the version in `pom.xml`, merge to `main` (tagged `vx.y.z`) and back into `develop`.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-20
+
+### Added
+- **Native iPhone App Layout (`<= 640px`)** across all views (`index.html`, `styles.css`, `app.js`, `lessons.js`, `reader.js`, `theme.js`): compact iOS top bar with dynamic section titles and circular theme toggle, `env(safe-area-inset-*)` support, 5-tab icon bottom bar (`Learn`, `Cards`, `Write`, `Dict`, `More`) with a `More` bottom sheet (`Practice`, `Phrases`, `Reader`, `Progress`, plus `Word Lists`, `All Notes`, and `Tone Calibration`), universal iOS bottom-sheet modals with background scroll locking, focused Lesson push view (`‹ Lessons` \| title \| `ⓘ` info sheet, single-row 5-step strip, sticky bottom `← Prev / Continue →` bar), canvas-first Writing Drill and standalone Handwriting studio (horizontal character filmstrips with auto-centering, `Grid` picker sheet, viewport-fitted canvases, structured action grids), and streamlined mobile filters across all tabs.
+- **Shared "Continue Learning" Hero Card** on the Lessons directory across desktop, iPad, and iPhone, plus a native `<progress>` bar on Lesson Checkpoint Quizzes.
+- **Full HSK 3.0 Levels 1–9 Curriculum**: 11,000 vocabulary entries across 386 thematic 5-step guided lessons, strict stroke-order geometry for 100% of all 3,088 characters, and self-hosted GB-standard **LXGW WenKai GB** WOFF2 font (`SIL OFL 1.1`).
+- **Offline Audio & Speech Stack**: 48 kHz / 128 kbps MP3 pronunciation clips with native `0.75×` slow clips and HTTP `206` Range streaming, in-process `sherpa-onnx` SenseVoice int8 Mandarin ASR, YIN F0 pitch-contour tone evaluation, tone sandhi normalization, slash-separated multi-option expansion, and native speaker **Tone Reference Calibration**.
+- **Study & Practice Tools**: **Offline Paste & Read** Chinese reader, **Component, Radical & Confusable Explorer** (with inline SVG IDS glyphs), **4×4 Tone-Pair & Sandhi Trainer**, multi-character handwriting & dictation (`听写`), and **Timed Mock HSK Exams** with flagging and pre-submission review.
+- **SRS Ergonomics, Profiles & Analytics**: **FSRS-5** scheduler option alongside SM-2, daily review/new caps, leeches/bury/suspend controls, keyboard shortcuts, **Passwordless Multi-User Profiles**, **Personal Study Notes**, **Custom Word Lists**, **Progress Analytics** (90/365-day heatmap & 7-day forecast), Light/Dark/Auto theme toggle, offline **PWA** service worker, comprehensive `docs/` guides with screenshots, and **Prometheus** metrics exporter (`/metrics` & `/actuator/prometheus`).
+- **Public Release Documentation**: Added `THIRD_PARTY_LICENSES.md` and `CHANGELOG.md` (Keep a Changelog + SemVer + Git Flow).
+
+### Changed
+- Upgraded the iPad portrait (`641px–820px`) 8-tab `.mobile-nav` bar with crisp inline SVG icons.
+- Wrapped Lesson Step 2 **Opt-In Flashcard Enrollment** in a collapsible `<details>` disclosure (collapsed by default on iPhone, expanded on iPad/desktop) and stacked Chinese sentence tokens above audio/speak/HSK controls on iPhone.
+- Set form control font sizes to `16px` on iPhone (`<= 640px`) to prevent iOS Safari focus auto-zoom.
+- Bumped offline PWA Service Worker `CACHE_VERSION` to `hsk-pwa-v6` (`sw.js`).
+- Defaulted `PdfVocabularyExtractor` input directory to `.` instead of `/project`, updated `README.md` container-local links to relative paths, and documented fresh-clone data-prep steps.
+
+### Fixed
+- **CSS Cascade & Mobile Overflow (`styles.css`)**: Moved the misplaced `@media (max-width: 820px)` block below all desktop rules so responsive `.lesson-stepper`, `.lesson-hw-layout`, and `.lesson-char-grid` styles apply properly, contained horizontal character filmstrips and Lessons directory filter toolbars on iPhone, and hid the phone-only `More` button on iPad portrait so all 8 tablet tabs stay on one row.
+- Resolved static-asset content ETag revalidation, always-visible PWA update banner defects, mock exam pre-submission review navigation, IDS operator glyph rendering, and 1280px desktop nav wrapping.
+
+### Removed
+- Purged third-party `HSK*-Vocabulary-3.0.pdf` source files from the repository and git history (not redistributed; see `THIRD_PARTY_LICENSES.md`).
+- Removed tracked `data-prep/__pycache__/*.pyc` bytecode files and ignored `__pycache__/` and `*.pyc`.
+
+## [0.1.0-alpha] - 2026-12-13
+
+Initial alpha baseline tagged at `v0.1.0-alpha` with offline HSK 3.0 vocabulary, dictionary, strict stroke-order handwriting practice, spaced-repetition flashcards, example phrases, 386 thematic lessons, offline audio streaming, speech evaluation, and NGINX HTTPS reverse-proxy deployment support.

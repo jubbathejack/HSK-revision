@@ -72,7 +72,7 @@ Use `nginx.conf.example` as a starting point when placing the container behind y
 
 ## Data Preparation & Offline Assets
 
-Because `data/` is untracked in git, the following helper scripts under `data-prep/` rebuild or expand offline packs when needed:
+Because `data/` is untracked in git—and source HSK vocabulary PDFs (`HSK*-Vocabulary-3.0.pdf`) are not redistributed in this repository—prepare local datasets from your own source files and use the helper scripts under `data-prep/` to rebuild or expand offline packs when needed. Note that `./data-prep/fetch_asr_model.sh` is required before `docker compose up -d --build` because `Dockerfile` copies `data/models/asr` into the runtime image.
 
 ### Offline Pronunciation Audio Pack
 Regenerate or expand offline MP3 clips (`1.0×` and native `0.75×` `*_slow.mp3`) using the isolated `data-prep/Dockerfile.audio` container (`sherpa-onnx` `matcha-icefall-zh-baker` + `ffmpeg` SoXR 48 kHz resampling):

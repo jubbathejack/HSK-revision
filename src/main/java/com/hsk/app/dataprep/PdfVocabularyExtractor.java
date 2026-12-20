@@ -70,7 +70,7 @@ public final class PdfVocabularyExtractor {
      * @throws IOException if reading PDFs or writing output fails
      */
     public static void main(String[] args) throws IOException {
-        Path inputDir = args.length > 0 ? Path.of(args[0]) : Path.of("/project");
+        Path inputDir = args.length > 0 ? Path.of(args[0]) : Path.of(".");
         Path outputPath = args.length > 1
                 ? Path.of(args[1])
                 : inputDir.resolve("src/main/resources/data/hsk-vocab-1-9.json");
