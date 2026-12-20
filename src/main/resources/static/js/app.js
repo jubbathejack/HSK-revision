@@ -179,11 +179,45 @@ function showToast(message, variant = 'info') {
 // TAB NAVIGATION & MODAL
 // =========================================================================
 
+const TAB_TITLES = {
+  lessons: 'Lessons',
+  flashcards: 'Flashcards',
+  handwriting: 'Handwriting',
+  dictionary: 'Dictionary',
+  phrases: 'Phrases',
+  reader: 'Reader',
+  practice: 'Practice',
+  progress: 'Progress',
+};
+const MOBILE_SECONDARY_TABS = new Set(['phrases', 'reader', 'practice', 'progress']);
+
 let activeTab = 'lessons';
 const modal = document.getElementById('detail-modal');
 const modalTitle = document.getElementById('modal-title');
 const modalBody = document.getElementById('modal-body');
+const moreSheet = document.getElementById('mobile-more-sheet');
+const mobileMoreBtn = document.getElementById('mobile-more-btn');
+const mobileSectionTitle = document.getElementById('mobile-section-title');
 const activeModalWidgets = new Set();
+
+function openMoreSheet() {
+  if (!moreSheet) return;
+  moreSheet.classList.remove('hidden');
+  if (mobileMoreBtn) {
+    mobileMoreBtn.setAttribute('aria-expanded', 'true');
+  }
+  moreSheet.querySelectorAll('[data-more-tab]').forEach((tile) => {
+    tile.classList.toggle('active', tile.dataset.moreTab === activeTab);
+  });
+}
+
+function closeMoreSheet() {
+  if (!moreSheet) return;
+  moreSheet.classList.add('hidden');
+  if (mobileMoreBtn) {
+    mobileMoreBtn.setAttribute('aria-expanded', 'false');
+  }
+}
 
 function registerModalWidget(widget) {
   if (widget && typeof widget.dispose === 'function') {
@@ -221,8 +255,39 @@ function closeModal() {
 
 document.getElementById('modal-close-btn').addEventListener('click', closeModal);
 document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+mobileMoreBtn?.addEventListener('click', openMoreSheet);
+document.getElementById('mobile-more-close-btn')?.addEventListener('click', closeMoreSheet);
+document.getElementById('mobile-more-backdrop')?.addEventListener('click', closeMoreSheet);
+moreSheet?.querySelectorAll('[data-more-tab]').forEach((tile) => {
+  tile.addEventListener('click', () => {
+    closeMoreSheet();
+    switchTab(tile.dataset.moreTab);
+  });
+});
+document.getElementById('more-wordlists-btn')?.addEventListener('click', () => {
+  closeMoreSheet();
+  wordListsController.openModal();
+});
+document.getElementById('more-notes-btn')?.addEventListener('click', () => {
+  closeMoreSheet();
+  openAllNotesModal({
+    apiRequest,
+    showToast,
+    openEntryDetail: (entryId) => openEntryDetailModal(entryId),
+  });
+});
+document.getElementById('more-calibration-btn')?.addEventListener('click', () => {
+  closeMoreSheet();
+  toneCalibration.openCalibrationModal();
+});
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && modal && !modal.classList.contains('hidden')) {
+  if (ev.key !== 'Escape') return;
+  if (moreSheet && !moreSheet.classList.contains('hidden')) {
+    ev.preventDefault();
+    closeMoreSheet();
+    return;
+  }
+  if (modal && !modal.classList.contains('hidden')) {
     ev.preventDefault();
     closeModal();
   }
@@ -230,6 +295,7 @@ document.addEventListener('keydown', (ev) => {
 
 function switchTab(tabName) {
   activeTab = tabName;
+  closeMoreSheet();
   audioPlayer.stop();
   disposeSpeechWidgets('main');
   lessonsController.stopAnimations();
@@ -250,12 +316,20 @@ function switchTab(tabName) {
     quizState.activeWriter.dispose();
     quizState.activeWriter = null;
   }
-  document.querySelectorAll('.nav-btn').forEach((btn) => {
+  document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.tab === tabName);
   });
+  if (mobileMoreBtn) {
+    mobileMoreBtn.classList.toggle('active', MOBILE_SECONDARY_TABS.has(tabName));
+  }
+  if (mobileSectionTitle) {
+    mobileSectionTitle.textContent = TAB_TITLES[tabName] || 'HSK 3.0 Practice';
+  }
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `tab-${tabName}`);
   });
+  lessonsController.syncMobileChrome();
+  window.scrollTo({ top: 0, behavior: 'instant' });
 
   if (tabName === 'lessons') {
     lessonsController.onTabActivated();
@@ -289,7 +363,7 @@ function switchTab(tabName) {
   }
 }
 
-document.querySelectorAll('.nav-btn').forEach((btn) => {
+document.querySelectorAll('.nav-btn[data-tab]').forEach((btn) => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
 });
 
@@ -563,7 +637,7 @@ function renderPhraseElement(phrase, opts = {}) {
   }, { scope: opts.scope || 'main', compact: true, label: 'Speak' });
 
   return el('div', { className: 'card' }, [
-    el('div', { className: 'entry-top' }, [
+    el('div', { className: 'entry-top phrase-card-top' }, [
       tokenButtons,
       el('div', { className: 'phrase-meta-actions' }, [
         createAudioControls(el, phrase.audioClipKey, {
@@ -708,8 +782,11 @@ async function loadHandwritingCharacters(offset = hwState.offset) {
   }
 
   for (const item of chars) {
+    const isActive = hwState.activeCharData?.character === item.character;
     const tile = el('button', {
-      className: `char-tile ${item.passCount > 0 ? 'passed' : ''}`,
+      type: 'button',
+      className: `char-tile${item.passCount > 0 ? ' passed' : ''}${isActive ? ' active' : ''}`,
+      'data-char': item.character,
       onClick: () => selectHandwritingChar(item.character),
     }, [
       el('span', { className: 'glyph', lang: 'zh-Hans' }, [item.character]),
@@ -801,6 +878,13 @@ async function selectHandwritingChar(ch) {
       data.character,
     );
     document.getElementById('hw-char-input').value = data.character;
+    document.querySelectorAll('#hw-char-grid .char-tile[data-char]').forEach((tile) => {
+      const isActive = tile.dataset.char === data.character;
+      tile.classList.toggle('active', isActive);
+      if (isActive && window.innerWidth <= 640) {
+        tile.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    });
 
     hwState.canvas.setShowGuide(hwState.mode === 'guided');
     hwState.canvas.setCharacter(data);
@@ -1026,6 +1110,30 @@ async function loadFlashcardSession() {
   }
   if (session.buriedCount > 0) {
     counts.appendChild(el('span', { className: 'pill buried-pill' }, [`Buried: ${session.buriedCount}`]));
+  }
+
+  const mobileSummary = document.getElementById('srs-mobile-summary');
+  if (mobileSummary) {
+    const levelLabel = level === '0' ? 'All L1–9' : `HSK ${formatHskLevel(level)}`;
+    const typeSelect = document.getElementById('srs-type');
+    const shortType = typeSelect?.value === 'all'
+      ? 'All'
+      : (typeSelect?.selectedOptions?.[0]?.textContent?.split('(')[0]?.trim() || cardType);
+    mobileSummary.textContent = `${levelLabel} · ${shortType}`;
+  }
+  const mobileDue = document.getElementById('srs-mobile-due');
+  if (mobileDue) {
+    mobileDue.textContent = `Due: ${session.dueNowCount ?? 0}`;
+  }
+  if (window.innerWidth <= 640) {
+    const srsToolbar = document.getElementById('srs-toolbar');
+    const srsFilterBtn = document.getElementById('srs-mobile-filter-btn');
+    if (srsToolbar) {
+      srsToolbar.classList.remove('is-open');
+    }
+    if (srsFilterBtn) {
+      srsFilterBtn.setAttribute('aria-expanded', 'false');
+    }
   }
 
   srsState.queue = session.cards || [];
@@ -1378,6 +1486,13 @@ async function submitCardReview(cardId, rating) {
 }
 
 document.getElementById('srs-refresh-btn').addEventListener('click', loadFlashcardSession);
+document.getElementById('srs-mobile-refresh-btn')?.addEventListener('click', loadFlashcardSession);
+document.getElementById('srs-mobile-filter-btn')?.addEventListener('click', (ev) => {
+  const srsToolbar = document.getElementById('srs-toolbar');
+  if (!srsToolbar) return;
+  const open = srsToolbar.classList.toggle('is-open');
+  ev.currentTarget.setAttribute('aria-expanded', open ? 'true' : 'false');
+});
 document.getElementById('srs-list-filter')?.addEventListener('change', loadFlashcardSession);
 document.getElementById('srs-leeches-only')?.addEventListener('change', loadFlashcardSession);
 document.getElementById('srs-settings-btn')?.addEventListener('click', () => {
@@ -1494,8 +1609,32 @@ document.getElementById('dict-search-btn').addEventListener('click', () => searc
 document.getElementById('dict-query').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') searchDictionary(0);
 });
-document.getElementById('dict-level').addEventListener('change', () => searchDictionary(0));
-document.getElementById('dict-type').addEventListener('change', () => searchDictionary(0));
+document.getElementById('dict-level').addEventListener('change', () => {
+  syncDictFilterBadge();
+  searchDictionary(0);
+});
+document.getElementById('dict-type').addEventListener('change', () => {
+  syncDictFilterBadge();
+  searchDictionary(0);
+});
+document.getElementById('dict-cedict').addEventListener('change', () => {
+  syncDictFilterBadge();
+});
+function syncDictFilterBadge() {
+  const btn = document.getElementById('dict-filters-toggle-btn');
+  if (!btn) return;
+  let activeCount = 0;
+  if (document.getElementById('dict-level')?.value !== '0') activeCount += 1;
+  if (document.getElementById('dict-type')?.value !== 'all') activeCount += 1;
+  if (!document.getElementById('dict-cedict')?.checked) activeCount += 1;
+  btn.textContent = activeCount > 0 ? `Filters (${activeCount})` : 'Filters';
+}
+document.getElementById('dict-filters-toggle-btn')?.addEventListener('click', (ev) => {
+  const panel = document.getElementById('dict-filters-panel');
+  if (!panel) return;
+  const open = panel.classList.toggle('is-open');
+  ev.currentTarget.setAttribute('aria-expanded', open ? 'true' : 'false');
+});
 document.getElementById('open-all-notes-btn')?.addEventListener('click', () => {
   openAllNotesModal({
     apiRequest,
@@ -1566,7 +1705,19 @@ const quizState = {
   bannerText: '',
 };
 
+function syncPracticeQuizFocus(inProgress) {
+  const tab = document.getElementById('tab-practice');
+  const bar = document.getElementById('practice-mobile-quiz-bar');
+  if (tab) {
+    tab.classList.toggle('quiz-in-progress', Boolean(inProgress));
+  }
+  if (bar) {
+    bar.classList.toggle('hidden', !inProgress);
+  }
+}
+
 function resetQuizStagePrompt(stage) {
+  syncPracticeQuizFocus(false);
   if (!stage) return;
   clearNode(stage);
   stage.appendChild(el('p', { className: 'muted' }, [
@@ -1626,9 +1777,13 @@ function setPracticeSubView(subView, options = {}) {
   }
 
   if (isTp) {
+    syncPracticeQuizFocus(quizState.sessionSource === 'tone_pairs');
     tonePairController.loadAndRenderMatrix(tpPanel, { compact: false }).catch(() => {});
   } else if (isMock && mockRoot && mockExamController) {
+    syncPracticeQuizFocus(false);
     mockExamController.mount(mockRoot, { initialLevel: options.initialLevel });
+  } else if (isStd) {
+    syncPracticeQuizFocus(quizState.sessionSource === 'standard' && Boolean(quizState.session));
   }
 }
 
@@ -1644,6 +1799,7 @@ function startCustomQuizSession(session, bannerText = '') {
   quizState.bannerText = bannerText;
   const stage = document.getElementById('quiz-stage');
   stage?.classList.remove('hidden');
+  syncPracticeQuizFocus(true);
   renderQuizQuestion();
   stage?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1675,6 +1831,7 @@ async function startQuiz() {
     quizState.answers = [];
     quizState.bannerText = '';
     document.getElementById('quiz-stage')?.classList.remove('hidden');
+    syncPracticeQuizFocus(true);
     renderQuizQuestion();
   } catch (err) {
     const stage = document.getElementById('quiz-stage');
@@ -1897,6 +2054,7 @@ async function submitQuizAnswers() {
     ]));
   }
   stage.appendChild(list);
+  syncPracticeQuizFocus(false);
   if (quizState.subView === 'tone_pairs') {
     tonePairController.loadAndRenderMatrix(
       document.getElementById('tone-pair-trainer-panel'),
@@ -1906,6 +2064,9 @@ async function submitQuizAnswers() {
 }
 
 document.getElementById('quiz-start-btn').addEventListener('click', startQuiz);
+document.getElementById('practice-new-quiz-btn')?.addEventListener('click', () => {
+  syncPracticeQuizFocus(false);
+});
 document.getElementById('practice-view-standard-btn')?.addEventListener('click', () => setPracticeSubView('standard'));
 document.getElementById('practice-view-tonepair-btn')?.addEventListener('click', () => setPracticeSubView('tone_pairs'));
 document.getElementById('practice-mode-mock-exam')?.addEventListener('click', () => setPracticeSubView('mock_exam'));
@@ -2279,6 +2440,7 @@ const lessonsController = createLessonsController({
   openEntryDetailModal,
   showWordLookupModal,
   openModal,
+  closeModal,
   enrollEntry,
   audioPlayer,
   createAudioControls,
@@ -2428,6 +2590,7 @@ let mockExamController = buildMockExamController();
 
 async function handleProfileChanged() {
   // Close any open modals & stop active media/animations/timers
+  closeMoreSheet();
   closeModal();
   wordListsController.closeModal();
   srsControlsController.closeModal();
@@ -2487,6 +2650,7 @@ async function handleProfileChanged() {
   // Reload currently visible tab
   if (activeTab === 'lessons') {
     await lessonsController.reset();
+    lessonsController.syncMobileChrome();
   } else if (activeTab === 'flashcards') {
     await loadFlashcardSession().catch(() => {});
   } else if (activeTab === 'handwriting') {

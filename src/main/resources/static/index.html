@@ -18,10 +18,11 @@
     <header class="top-bar">
       <div class="brand">
         <span class="seal" lang="zh-Hans">汉</span>
-        <div>
+        <div class="brand-text">
           <h1>HSK 3.0 Practice</h1>
           <p class="subtitle">Offline Levels 1–9 · Strict Stroke Order</p>
         </div>
+        <span id="mobile-section-title" class="mobile-section-title">Lessons</span>
       </div>
       <div class="top-bar-right">
         <nav class="desktop-nav" aria-label="Main navigation">
@@ -59,7 +60,17 @@
 
       <!-- FLASHCARDS TAB -->
       <section id="tab-flashcards" class="tab-panel">
-        <div class="toolbar card">
+        <div id="srs-mobile-bar" class="card mobile-deck-bar">
+          <div class="mobile-deck-summary">
+            <span id="srs-mobile-summary" class="mobile-deck-summary-text">HSK 1 · All Enrolled</span>
+            <span id="srs-mobile-due" class="pill">Due: —</span>
+          </div>
+          <div class="mobile-deck-actions">
+            <button id="srs-mobile-refresh-btn" type="button" class="btn secondary small mobile-icon-btn" aria-label="Refresh flashcards">↻</button>
+            <button id="srs-mobile-filter-btn" type="button" class="btn secondary small" aria-expanded="false" aria-controls="srs-toolbar">Deck &amp; Filters</button>
+          </div>
+        </div>
+        <div id="srs-toolbar" class="toolbar card mobile-collapsible-toolbar">
           <div class="toolbar-group">
             <label for="srs-level">Level</label>
             <select id="srs-level">
@@ -123,7 +134,7 @@
       <section id="tab-handwriting" class="tab-panel">
         <div class="handwriting-layout">
           <div class="hw-sidebar card">
-            <div class="hw-controls-top">
+            <div class="hw-controls-top hw-controls-inline">
               <select id="hw-level-filter" aria-label="Filter character level">
                 <option value="1">HSK 1</option>
                 <option value="2">HSK 2</option>
@@ -134,8 +145,10 @@
                 <option value="7">HSK 7–9</option>
                 <option value="0">All L1–9</option>
               </select>
-              <input id="hw-char-input" type="text" maxlength="4" lang="zh-Hans" placeholder="Char (e.g. 好)">
-              <button id="hw-load-char-btn" class="btn secondary">Load</button>
+              <div class="hw-char-jump-row">
+                <input id="hw-char-input" type="text" maxlength="4" lang="zh-Hans" placeholder="Char (e.g. 好)">
+                <button id="hw-load-char-btn" type="button" class="btn secondary">Load</button>
+              </div>
             </div>
             <div class="hw-filter-controls">
               <button id="hw-filter-toggle-btn" type="button" class="btn secondary small" aria-expanded="false">Radicals &amp; Strokes</button>
@@ -181,12 +194,12 @@
             </div>
 
             <div class="hw-actions">
-              <button id="hw-animate-btn" class="btn secondary">Animate Order</button>
-              <button id="hw-undo-btn" class="btn secondary">Undo</button>
-              <button id="hw-clear-btn" class="btn secondary">Clear</button>
-              <button id="hw-grid-btn" class="btn secondary" lang="zh-Hans">Grid: 米</button>
-              <button id="hw-auto-advance-btn" type="button" class="btn secondary auto-advance-toggle">Auto-advance: Off</button>
-              <button id="hw-submit-btn" class="btn primary">Check Strict Order</button>
+              <button id="hw-animate-btn" type="button" class="btn secondary hw-action-util"><span class="label-full">Animate Order</span><span class="label-short">Animate</span></button>
+              <button id="hw-undo-btn" type="button" class="btn secondary hw-action-util">Undo</button>
+              <button id="hw-clear-btn" type="button" class="btn secondary hw-action-util">Clear</button>
+              <button id="hw-grid-btn" type="button" class="btn secondary hw-action-util" lang="zh-Hans">Grid: 米</button>
+              <button id="hw-auto-advance-btn" type="button" class="btn secondary auto-advance-toggle hw-action-auto">Auto-advance: Off</button>
+              <button id="hw-submit-btn" type="button" class="btn primary hw-action-primary"><span class="label-full">Check Strict Order</span><span class="label-short">Check Order</span></button>
             </div>
             <div id="hw-feedback" class="feedback-banner" aria-live="polite"></div>
             <div id="hw-confusables-panel" class="hw-confusables-panel"></div>
@@ -197,30 +210,35 @@
       <!-- DICTIONARY TAB -->
       <section id="tab-dictionary" class="tab-panel">
         <div class="toolbar card">
-          <input id="dict-query" class="search-input" type="search" placeholder="Search Hanzi, pinyin (nihao / ni3), or English...">
-          <select id="dict-level" aria-label="HSK level filter">
-            <option value="0">All HSK 1–9</option>
-            <option value="1">Level 1 (300)</option>
-            <option value="2">Level 2 (200)</option>
-            <option value="3">Level 3 (500)</option>
-            <option value="4">Level 4 (1,000)</option>
-            <option value="5">Level 5 (1,600)</option>
-            <option value="6">Level 6 (1,800)</option>
-            <option value="7">Level 7–9 (5,600)</option>
-          </select>
-          <select id="dict-type" aria-label="Entry type filter">
-            <option value="all">All Types</option>
-            <option value="character">Characters</option>
-            <option value="word">Words</option>
-          </select>
-          <label class="checkbox-label">
-            <input id="dict-cedict" type="checkbox" checked>
-            Include CC-CEDICT
-          </label>
-          <button id="dict-search-btn" type="button" class="btn primary">Search</button>
-          <div class="toolbar-actions dict-extra-actions">
-            <button id="open-all-notes-btn" type="button" class="btn secondary">All Notes</button>
-            <button id="open-wordlists-btn" type="button" class="btn secondary">Word Lists</button>
+          <div class="dict-search-row">
+            <input id="dict-query" class="search-input" type="search" placeholder="Search Hanzi, pinyin (nihao / ni3), or English...">
+            <button id="dict-search-btn" type="button" class="btn primary">Search</button>
+            <button id="dict-filters-toggle-btn" type="button" class="btn secondary mobile-only-inline" aria-expanded="false" aria-controls="dict-filters-panel">Filters</button>
+          </div>
+          <div id="dict-filters-panel" class="dict-filters-panel">
+            <select id="dict-level" aria-label="HSK level filter">
+              <option value="0">All HSK 1–9</option>
+              <option value="1">Level 1 (300)</option>
+              <option value="2">Level 2 (200)</option>
+              <option value="3">Level 3 (500)</option>
+              <option value="4">Level 4 (1,000)</option>
+              <option value="5">Level 5 (1,600)</option>
+              <option value="6">Level 6 (1,800)</option>
+              <option value="7">Level 7–9 (5,600)</option>
+            </select>
+            <select id="dict-type" aria-label="Entry type filter">
+              <option value="all">All Types</option>
+              <option value="character">Characters</option>
+              <option value="word">Words</option>
+            </select>
+            <label class="checkbox-label">
+              <input id="dict-cedict" type="checkbox" checked>
+              Include CC-CEDICT
+            </label>
+            <div class="toolbar-actions dict-extra-actions">
+              <button id="open-all-notes-btn" type="button" class="btn secondary">All Notes</button>
+              <button id="open-wordlists-btn" type="button" class="btn secondary">Word Lists</button>
+            </div>
           </div>
         </div>
 
@@ -259,9 +277,12 @@
       <!-- PRACTICE TAB -->
       <section id="tab-practice" class="tab-panel">
         <div class="practice-subnav card">
-          <button id="practice-view-standard-btn" type="button" class="btn primary small">Standard Quizzes</button>
-          <button id="practice-view-tonepair-btn" type="button" class="btn secondary small">4×4 Tone-Pair &amp; Sandhi Trainer</button>
-          <button id="practice-mode-mock-exam" type="button" class="btn secondary small">Timed Mock HSK Exam</button>
+          <button id="practice-view-standard-btn" type="button" class="btn primary small"><span class="label-full">Standard Quizzes</span><span class="label-short">Quizzes</span></button>
+          <button id="practice-view-tonepair-btn" type="button" class="btn secondary small"><span class="label-full">4×4 Tone-Pair &amp; Sandhi Trainer</span><span class="label-short">Tone Pairs</span></button>
+          <button id="practice-mode-mock-exam" type="button" class="btn secondary small"><span class="label-full">Timed Mock HSK Exam</span><span class="label-short">Mock Exam</span></button>
+        </div>
+        <div id="practice-mobile-quiz-bar" class="practice-mobile-quiz-bar hidden">
+          <button id="practice-new-quiz-btn" type="button" class="btn secondary small">‹ Quiz Setup</button>
         </div>
         <div id="practice-standard-toolbar" class="toolbar card">
           <select id="quiz-level" aria-label="Quiz level">
@@ -316,16 +337,75 @@
       </section>
     </main>
 
-    <!-- MOBILE BOTTOM TAB BAR (iPhone / iPad portrait) -->
+    <!-- MOBILE BOTTOM TAB BAR (iPhone 5-tab + More sheet / iPad portrait 8-tab) -->
     <nav class="mobile-nav" aria-label="Mobile navigation">
-      <button class="nav-btn active" data-tab="lessons">Learn</button>
-      <button class="nav-btn" data-tab="flashcards">Cards</button>
-      <button class="nav-btn" data-tab="handwriting">Write</button>
-      <button class="nav-btn" data-tab="dictionary">Dict</button>
-      <button class="nav-btn" data-tab="phrases">Phrase</button>
-      <button class="nav-btn" data-tab="reader">Read</button>
-      <button class="nav-btn" data-tab="practice">Quiz</button>
-      <button class="nav-btn" data-tab="progress">Stats</button>
+      <button type="button" class="nav-btn active" data-tab="lessons">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path>
+          <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path>
+        </svg>
+        <span class="mobile-nav-label">Learn</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="flashcards">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="6" width="13" height="14" rx="2"></rect>
+          <path d="M8 6V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2"></path>
+        </svg>
+        <span class="mobile-nav-label">Cards</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="handwriting">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M12 20h9"></path>
+          <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"></path>
+        </svg>
+        <span class="mobile-nav-label">Write</span>
+      </button>
+      <button type="button" class="nav-btn" data-tab="dictionary">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <span class="mobile-nav-label">Dict</span>
+      </button>
+      <button type="button" class="nav-btn mobile-secondary-tab" data-tab="phrases">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+        </svg>
+        <span class="mobile-nav-label">Phrase</span>
+      </button>
+      <button type="button" class="nav-btn mobile-secondary-tab" data-tab="reader">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+          <path d="M14 2v6h6"></path>
+          <path d="M8 13h8"></path>
+          <path d="M8 17h6"></path>
+        </svg>
+        <span class="mobile-nav-label">Read</span>
+      </button>
+      <button type="button" class="nav-btn mobile-secondary-tab" data-tab="practice">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="12" r="9"></circle>
+          <path d="m9 12 2 2 4-4"></path>
+        </svg>
+        <span class="mobile-nav-label">Quiz</span>
+      </button>
+      <button type="button" class="nav-btn mobile-secondary-tab" data-tab="progress">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M18 20V10"></path>
+          <path d="M12 20V4"></path>
+          <path d="M6 20v-6"></path>
+        </svg>
+        <span class="mobile-nav-label">Stats</span>
+      </button>
+      <button id="mobile-more-btn" type="button" class="nav-btn mobile-more-btn" aria-haspopup="dialog" aria-expanded="false" aria-controls="mobile-more-sheet">
+        <svg class="mobile-nav-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="4" y="4" width="6" height="6" rx="1.5"></rect>
+          <rect x="14" y="4" width="6" height="6" rx="1.5"></rect>
+          <rect x="4" y="14" width="6" height="6" rx="1.5"></rect>
+          <rect x="14" y="14" width="6" height="6" rx="1.5"></rect>
+        </svg>
+        <span class="mobile-nav-label">More</span>
+      </button>
     </nav>
   </div>
 
@@ -338,6 +418,62 @@
         <button id="modal-close-btn" class="btn secondary small" aria-label="Close">Close</button>
       </div>
       <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- MOBILE MORE NAVIGATION SHEET -->
+  <div id="mobile-more-sheet" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="mobile-more-title">
+    <div class="modal-backdrop" id="mobile-more-backdrop"></div>
+    <div class="modal-card more-sheet-card">
+      <div class="modal-header">
+        <h2 id="mobile-more-title">More</h2>
+        <button id="mobile-more-close-btn" type="button" class="btn secondary small" aria-label="Close">Done</button>
+      </div>
+      <div class="modal-body">
+        <div class="more-sheet-grid">
+          <button type="button" class="more-sheet-tile" data-more-tab="practice">
+            <svg class="more-sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"></circle>
+              <path d="m9 12 2 2 4-4"></path>
+            </svg>
+            <span class="more-sheet-tile-title">Practice</span>
+            <span class="more-sheet-tile-sub">Quizzes, tone pairs &amp; mock exams</span>
+          </button>
+          <button type="button" class="more-sheet-tile" data-more-tab="phrases">
+            <svg class="more-sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span class="more-sheet-tile-title">Phrases</span>
+            <span class="more-sheet-tile-sub">Example sentences &amp; audio</span>
+          </button>
+          <button type="button" class="more-sheet-tile" data-more-tab="reader">
+            <svg class="more-sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <path d="M14 2v6h6"></path>
+              <path d="M8 13h8"></path>
+              <path d="M8 17h6"></path>
+            </svg>
+            <span class="more-sheet-tile-title">Reader</span>
+            <span class="more-sheet-tile-sub">Offline paste &amp; tap-to-define</span>
+          </button>
+          <button type="button" class="more-sheet-tile" data-more-tab="progress">
+            <svg class="more-sheet-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M18 20V10"></path>
+              <path d="M12 20V4"></path>
+              <path d="M6 20v-6"></path>
+            </svg>
+            <span class="more-sheet-tile-title">Progress</span>
+            <span class="more-sheet-tile-sub">Streaks, mastery &amp; backups</span>
+          </button>
+        </div>
+        <hr class="flashcard-divider">
+        <div class="more-sheet-section-label muted">Quick Tools</div>
+        <div class="more-sheet-tools">
+          <button id="more-wordlists-btn" type="button" class="btn secondary">Word Lists</button>
+          <button id="more-notes-btn" type="button" class="btn secondary">All Notes</button>
+          <button id="more-calibration-btn" type="button" class="btn secondary">Tone Calibration</button>
+        </div>
+      </div>
     </div>
   </div>
 

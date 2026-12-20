@@ -31,6 +31,8 @@ export function createReaderController({
   let statusEl = null;
   let textareaEl = null;
   let charCounterEl = null;
+  let inputCardEl = null;
+  let inputCollapsed = false;
 
   function init() {
     rootEl = document.getElementById('reader-root');
@@ -69,6 +71,10 @@ export function createReaderController({
       lastAnalysis = data;
       statusEl.className = 'feedback-banner hidden';
       statusEl.textContent = '';
+      if (window.innerWidth <= 640 && inputCardEl) {
+        inputCollapsed = true;
+        inputCardEl.classList.add('is-mobile-collapsed');
+      }
       renderAnalysis();
     } catch (err) {
       statusEl.className = 'feedback-banner bad';
@@ -137,6 +143,7 @@ export function createReaderController({
       statusEl,
     ]);
 
+    inputCardEl = inputCard;
     summaryHost = el('div', { className: 'reader-summary-host' });
     passageHost = el('div', { className: 'reader-passage-host' });
 
@@ -177,8 +184,24 @@ export function createReaderController({
       renderTokensOnly();
     });
 
+    const editPassageBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary small reader-edit-toggle-btn',
+      onClick: () => {
+        inputCollapsed = !inputCollapsed;
+        if (inputCardEl) {
+          inputCardEl.classList.toggle('is-mobile-collapsed', inputCollapsed);
+        }
+        editPassageBtn.textContent = inputCollapsed ? 'Edit Passage' : 'Hide Editor';
+        if (!inputCollapsed && textareaEl) {
+          textareaEl.focus();
+        }
+      },
+    }, [inputCollapsed ? 'Edit Passage' : 'Hide Editor']);
+
     const controlsCard = el('div', { className: 'card reader-controls-card' }, [
       el('div', { className: 'reader-controls-row' }, [
+        editPassageBtn,
         el('label', { className: 'checkbox-label' }, [
           highlightCheckbox,
           'Highlight HSK Levels',

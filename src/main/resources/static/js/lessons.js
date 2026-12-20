@@ -7,12 +7,23 @@ import {
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
 
-const STEP_LABELS = [
-  '1. Overview',
-  '2. Vocabulary',
-  '3. Grammar & Phrases',
-  '4. Writing Drill',
-  '5. Checkpoint Quiz',
+const STEP_DEFS = [
+  { num: '1', full: '1. Overview', short: 'Intro' },
+  { num: '2', full: '2. Vocabulary', short: 'Vocab' },
+  { num: '3', full: '3. Grammar & Phrases', short: 'Grammar' },
+  { num: '4', full: '4. Writing Drill', short: 'Write' },
+  { num: '5', full: '5. Checkpoint Quiz', short: 'Quiz' },
+];
+
+const LEVEL_PILL_OPTIONS = [
+  { value: '0', label: 'All' },
+  { value: '1', label: 'HSK 1' },
+  { value: '2', label: 'HSK 2' },
+  { value: '3', label: 'HSK 3' },
+  { value: '4', label: 'HSK 4' },
+  { value: '5', label: 'HSK 5' },
+  { value: '6', label: 'HSK 6' },
+  { value: '7', label: 'HSK 7–9' },
 ];
 
 /**
@@ -26,6 +37,7 @@ const STEP_LABELS = [
  *   openEntryDetailModal: Function,
  *   showWordLookupModal: Function,
  *   openModal: Function,
+ *   closeModal?: Function,
  *   enrollEntry: Function,
  *   audioPlayer: { stop: Function },
  *   createAudioControls: Function,
@@ -44,6 +56,7 @@ export function createLessonsController(deps) {
     openEntryDetailModal,
     showWordLookupModal,
     openModal,
+    closeModal,
     enrollEntry,
     audioPlayer,
     createAudioControls,
@@ -84,6 +97,19 @@ export function createLessonsController(deps) {
 
   function getRoot() {
     return document.getElementById('lessons-root');
+  }
+
+  function isLessonsTabActive() {
+    const panel = document.getElementById('tab-lessons');
+    return Boolean(panel && panel.classList.contains('active'));
+  }
+
+  function syncMobileLessonChrome() {
+    document.body.classList.toggle('mobile-lesson-active', Boolean(state.activeLesson) && isLessonsTabActive());
+  }
+
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: 'instant' });
   }
 
   function clearHwAutoAdvance() {
@@ -155,6 +181,8 @@ export function createLessonsController(deps) {
     state.hwActiveCharData = null;
 
     renderPlayer();
+    syncMobileLessonChrome();
+    scrollToTop();
   }
 
   async function backToDirectory() {
@@ -162,8 +190,10 @@ export function createLessonsController(deps) {
     state.activeLesson = null;
     state.hwCanvas = null;
     state.quizCanvas = null;
+    syncMobileLessonChrome();
     await loadDirectory();
     renderDirectory();
+    scrollToTop();
   }
 
   async function persistProgress(payload) {
@@ -189,6 +219,7 @@ export function createLessonsController(deps) {
     state.activeStep = stepIndex;
     await persistProgress({ currentStep: stepIndex, ...extraPayload });
     renderPlayer();
+    scrollToTop();
   }
 
   function renderDirectory() {
@@ -247,35 +278,82 @@ export function createLessonsController(deps) {
       renderDirectory();
     });
 
-    const toolbarActions = el('div', { className: 'toolbar-actions' });
-    if (data.nextRecommendedLessonId) {
-      const recLesson = (data.lessons || []).find((l) => l.id === data.nextRecommendedLessonId);
-      const recLabel = recLesson && recLesson.progress?.status === 'in_progress'
-        ? `Continue Lesson ${formatHskLevel(recLesson.hskLevel)}.${recLesson.lessonNumber}`
-        : 'Start Recommended Lesson';
-      toolbarActions.appendChild(el('button', {
-        className: 'btn primary',
-        onClick: () => openLesson(data.nextRecommendedLessonId),
-      }, [recLabel]));
-    }
-
-    const toolbar = el('div', { className: 'card toolbar' }, [
-      el('div', { className: 'toolbar-group' }, [
-        el('label', {}, ['Level']),
-        levelSelect,
+    const toolbar = el('div', { className: 'card toolbar lesson-filter-toolbar' }, [
+      el('div', { className: 'lesson-filter-row' }, [
+        el('div', { className: 'toolbar-group lesson-level-select-group' }, [
+          el('label', {}, ['Level']),
+          levelSelect,
+        ]),
+        searchInput,
+        el('div', { className: 'toolbar-group lesson-status-select-group' }, [
+          el('label', { className: 'lesson-status-label' }, ['Status']),
+          statusSelect,
+        ]),
       ]),
-      el('div', { className: 'toolbar-group' }, [
-        el('label', {}, ['Status']),
-        statusSelect,
-      ]),
-      searchInput,
-      toolbarActions,
-      el('div', { className: 'pill-row' }, [
+      el('div', { className: 'lesson-level-pills', role: 'group', 'aria-label': 'Filter lessons by HSK level' }, (
+        LEVEL_PILL_OPTIONS.map((opt) => el('button', {
+          type: 'button',
+          className: `lesson-level-pill${state.levelFilter === opt.value ? ' active' : ''}`,
+          'aria-pressed': String(state.levelFilter === opt.value),
+          onClick: async () => {
+            if (state.levelFilter === opt.value) return;
+            state.levelFilter = opt.value;
+            state.page = 0;
+            await loadDirectory();
+          },
+        }, [opt.label]))
+      )),
+      el('div', { className: 'pill-row lesson-toolbar-meta' }, [
         el('span', { className: 'pill status-completed' }, [
           `Completed: ${data.completedLessons} / ${data.totalLessons}`,
         ]),
       ]),
     ]);
+
+    if (data.nextRecommendedLessonId) {
+      const recLesson = (data.lessons || []).find((l) => l.id === data.nextRecommendedLessonId);
+      if (recLesson) {
+        const recProg = recLesson.progress || { status: 'not_started', currentStep: 0 };
+        const isResuming = recProg.status === 'in_progress';
+        const heroDots = el('div', { className: 'lesson-step-dots lesson-hero-dots' });
+        for (let i = 0; i < 5; i++) {
+          let dotCls = 'step-dot';
+          if (recProg.status === 'completed' || i < recProg.currentStep) {
+            dotCls += ' done';
+          } else if (isResuming && i === recProg.currentStep) {
+            dotCls += ' current';
+          }
+          heroDots.appendChild(el('span', { className: dotCls }));
+        }
+        const recStepName = STEP_DEFS[Math.max(0, Math.min(4, recProg.currentStep || 0))].short;
+        const heroCard = el('section', { className: 'card lesson-continue-hero' }, [
+          el('div', { className: 'lesson-hero-main' }, [
+            el('div', { className: 'lesson-card-badges' }, [
+              el('span', { className: 'lesson-hero-eyebrow' }, [isResuming ? 'Continue Learning' : 'Up Next']),
+              hskBadge(recLesson.hskLevel),
+              el('span', { className: 'pill' }, [`Unit ${recLesson.lessonNumber}`]),
+              el('span', { className: 'pill status-completed' }, [`${data.completedLessons} / ${data.totalLessons} done`]),
+            ]),
+            el('h2', { className: 'lesson-hero-title' }, [recLesson.title]),
+            el('div', { className: 'lesson-hero-meta muted' }, [
+              isResuming
+                ? `Step ${Math.min(5, (recProg.currentStep || 0) + 1)} of 5 (${recStepName}) · ~${recLesson.estimatedMinutes} min`
+                : `${recLesson.wordCount} words · ${recLesson.newCharCount} new chars · ~${recLesson.estimatedMinutes} min`,
+            ]),
+            heroDots,
+          ]),
+          el('div', { className: 'lesson-hero-cta' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn primary',
+              onClick: () => openLesson(recLesson.id),
+            }, [isResuming ? 'Continue Lesson →' : 'Start Lesson →']),
+          ]),
+        ]);
+        stack.appendChild(heroCard);
+      }
+    }
+
     stack.appendChild(toolbar);
 
     const queryLower = state.searchQuery.trim().toLowerCase();
@@ -399,10 +477,11 @@ export function createLessonsController(deps) {
       attemptsCount: 0,
     };
 
-    const player = el('div', { className: 'lesson-player' });
+    const isTakingQuiz = state.activeStep === 4 && Boolean(state.quizSession);
+    const player = el('div', { className: `lesson-player${isTakingQuiz ? ' is-taking-quiz' : ''}` });
 
-    const stepper = el('div', { className: 'lesson-stepper', role: 'tablist' });
-    STEP_LABELS.forEach((label, idx) => {
+    const stepper = el('div', { className: 'lesson-stepper', role: 'tablist', 'aria-label': 'Lesson steps' });
+    STEP_DEFS.forEach((stepDef, idx) => {
       const isDone = (idx === 0 && prog.status !== 'not_started')
         || (idx === 1 && prog.vocabReviewed)
         || (idx === 2 && prog.grammarReviewed)
@@ -415,16 +494,65 @@ export function createLessonsController(deps) {
         btnCls += ' done';
       }
       stepper.appendChild(el('button', {
+        type: 'button',
+        role: 'tab',
+        'aria-selected': String(state.activeStep === idx),
         className: btnCls,
         onClick: () => goToStep(idx),
-      }, [label]));
+      }, [
+        el('span', { className: 'step-label-full' }, [stepDef.full]),
+        el('span', { className: 'step-mobile-inner' }, [
+          el('span', { className: 'step-num-badge' }, [isDone ? '✓' : stepDef.num]),
+          el('span', { className: 'step-label-short' }, [stepDef.short]),
+        ]),
+      ]));
     });
 
-    const headerCard = el('div', { className: 'card' }, [
+    const openLessonInfoSheet = () => {
+      const content = el('div', { className: 'progress-stack' }, [
+        el('div', { className: 'lesson-card-badges' }, [
+          hskBadge(lesson.hskLevel),
+          el('span', { className: 'pill' }, [`Lesson ${lesson.lessonNumber}`]),
+          el('span', { className: `pill ${statusClass(prog.status)}` }, [statusLabel(prog.status)]),
+          el('span', { className: 'pill' }, [`~${lesson.estimatedMinutes} min`]),
+        ]),
+        el('p', { className: 'lesson-card-summary' }, [lesson.summary]),
+        (lesson.objectives || []).length > 0 ? el('div', { className: 'card' }, [
+          el('h3', { className: 'lesson-section-heading' }, ['Lesson Objectives']),
+          el('ul', { className: 'objectives-list' }, (lesson.objectives || []).map((obj) => el('li', {}, [obj]))),
+        ]) : null,
+      ]);
+      openModal(lesson.title, content);
+    };
+
+    const mobileBar = el('div', { className: 'lesson-mobile-bar' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn-ghost-back',
+        onClick: backToDirectory,
+        'aria-label': 'Back to all lessons',
+      }, ['‹ Lessons']),
+      el('div', { className: 'lesson-mobile-title-block' }, [
+        el('div', { className: 'lesson-mobile-title' }, [lesson.title]),
+        el('div', { className: 'lesson-mobile-sub' }, [
+          `HSK ${formatHskLevel(lesson.hskLevel)} · Lesson ${lesson.lessonNumber} · ~${lesson.estimatedMinutes} min`,
+        ]),
+      ]),
+      el('button', {
+        type: 'button',
+        className: 'btn-icon-circle',
+        onClick: openLessonInfoSheet,
+        'aria-label': 'Lesson info and objectives',
+      }, ['ⓘ']),
+    ]);
+
+    const headerCard = el('div', { className: 'card lesson-player-header' }, [
+      mobileBar,
       el('div', { className: 'lesson-player-top' }, [
         el('div', {}, [
           el('div', { className: 'lesson-card-badges' }, [
             el('button', {
+              type: 'button',
               className: 'btn secondary small',
               onClick: backToDirectory,
             }, ['← All Lessons']),
@@ -454,6 +582,7 @@ export function createLessonsController(deps) {
     }
 
     root.appendChild(player);
+    syncMobileLessonChrome();
   }
 
   function areAllNewCharsPassed(lesson) {
@@ -588,65 +717,75 @@ export function createLessonsController(deps) {
         : 'feedback-banner',
     }, state.enrollFeedbackText ? [state.enrollFeedbackText] : []);
 
-    const enrollBox = el('div', { className: 'card lesson-enroll-box' }, [
-      el('h3', { className: 'lesson-section-heading' }, ['Opt-In Flashcard Enrollment']),
-      el('p', { className: 'muted' }, [
-        `Add all ${entries.length} vocabulary items from this lesson to your SM-2 flashcard queue.`,
+    const enrollBox = el('details', { className: 'card lesson-enroll-box' }, [
+      el('summary', { className: 'lesson-enroll-summary' }, [
+        el('span', {}, [`Opt-In Flashcard Enrollment (${entries.length} words)`]),
       ]),
-      el('div', { className: 'enroll-checkbox-row' }, [
-        el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
-        el('label', { className: 'checkbox-label' }, [recallCb, 'Recall (Meaning → Hanzi)']),
-        el('label', { className: 'checkbox-label' }, [hwCb, 'Writing (Strict Stroke)']),
-        el('label', { className: 'checkbox-label' }, [dictationCb, 'Dictation (听写: Audio → Write)']),
-        el('label', { className: 'checkbox-label' }, [listenCb, 'Listening (Audio → Meaning)']),
-        el('label', { className: 'checkbox-label' }, [speakCb, 'Speaking (Say Word & Tones)']),
+      el('div', { className: 'lesson-enroll-body' }, [
+        el('p', { className: 'muted' }, [
+          `Add all ${entries.length} vocabulary items from this lesson to your SM-2 flashcard queue.`,
+        ]),
+        el('div', { className: 'enroll-checkbox-row' }, [
+          el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
+          el('label', { className: 'checkbox-label' }, [recallCb, 'Recall (Meaning → Hanzi)']),
+          el('label', { className: 'checkbox-label' }, [hwCb, 'Writing (Strict Stroke)']),
+          el('label', { className: 'checkbox-label' }, [dictationCb, 'Dictation (听写: Audio → Write)']),
+          el('label', { className: 'checkbox-label' }, [listenCb, 'Listening (Audio → Meaning)']),
+          el('label', { className: 'checkbox-label' }, [speakCb, 'Speaking (Say Word & Tones)']),
+        ]),
+        el('div', { className: 'toolbar-actions' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn secondary',
+            onClick: async () => {
+              const cardTypes = [];
+              if (recCb.checked) cardTypes.push('recognition');
+              if (recallCb.checked) cardTypes.push('recall');
+              if (hwCb.checked) cardTypes.push('handwriting');
+              if (dictationCb.checked) cardTypes.push('dictation');
+              if (listenCb.checked) cardTypes.push('listening');
+              if (speakCb.checked) cardTypes.push('speaking');
+              if (cardTypes.length === 0) {
+                state.enrollFeedbackOk = false;
+                state.enrollFeedbackText = 'Select at least one flashcard mode.';
+                enrollFeedback.className = 'feedback-banner bad';
+                enrollFeedback.textContent = state.enrollFeedbackText;
+                return;
+              }
+              try {
+                const res = await apiRequest(`/api/lessons/${lesson.id}/enroll-srs`, {
+                  method: 'POST',
+                  body: JSON.stringify({ cardTypes }),
+                });
+                state.enrollFeedbackOk = true;
+                state.enrollFeedbackText = `Enrolled ${res.enrolledCount} new flashcard(s) across ${cardTypes.join(', ')}.`;
+                enrollFeedback.className = 'feedback-banner ok';
+                enrollFeedback.textContent = state.enrollFeedbackText;
+              } catch (err) {
+                state.enrollFeedbackOk = false;
+                state.enrollFeedbackText = err.message;
+                enrollFeedback.className = 'feedback-banner bad';
+                enrollFeedback.textContent = state.enrollFeedbackText;
+              }
+            },
+          }, [`Enroll All ${entries.length} Words in Flashcards`]),
+        ]),
+        enrollFeedback,
       ]),
-      el('div', { className: 'toolbar-actions' }, [
-        el('button', {
-          className: 'btn secondary',
-          onClick: async () => {
-            const cardTypes = [];
-            if (recCb.checked) cardTypes.push('recognition');
-            if (recallCb.checked) cardTypes.push('recall');
-            if (hwCb.checked) cardTypes.push('handwriting');
-            if (dictationCb.checked) cardTypes.push('dictation');
-            if (listenCb.checked) cardTypes.push('listening');
-            if (speakCb.checked) cardTypes.push('speaking');
-            if (cardTypes.length === 0) {
-              state.enrollFeedbackOk = false;
-              state.enrollFeedbackText = 'Select at least one flashcard mode.';
-              enrollFeedback.className = 'feedback-banner bad';
-              enrollFeedback.textContent = state.enrollFeedbackText;
-              return;
-            }
-            try {
-              const res = await apiRequest(`/api/lessons/${lesson.id}/enroll-srs`, {
-                method: 'POST',
-                body: JSON.stringify({ cardTypes }),
-              });
-              state.enrollFeedbackOk = true;
-              state.enrollFeedbackText = `Enrolled ${res.enrolledCount} new flashcard(s) across ${cardTypes.join(', ')}.`;
-              enrollFeedback.className = 'feedback-banner ok';
-              enrollFeedback.textContent = state.enrollFeedbackText;
-            } catch (err) {
-              state.enrollFeedbackOk = false;
-              state.enrollFeedbackText = err.message;
-              enrollFeedback.className = 'feedback-banner bad';
-              enrollFeedback.textContent = state.enrollFeedbackText;
-            }
-          },
-        }, [`Enroll All ${entries.length} Words in Flashcards`]),
-      ]),
-      enrollFeedback,
     ]);
+    enrollBox.open = window.innerWidth > 640 || Boolean(state.enrollFeedbackText);
     container.appendChild(enrollBox);
 
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
-      el('button', { className: 'btn secondary', onClick: () => goToStep(0) }, ['← Overview']),
+      el('button', { type: 'button', className: 'btn secondary', onClick: () => goToStep(0) }, ['← Overview']),
       el('button', {
+        type: 'button',
         className: 'btn primary',
         onClick: () => goToStep(2, { vocabReviewed: true }),
-      }, ['Mark Vocabulary Reviewed & Continue →']),
+      }, [
+        el('span', { className: 'label-full' }, ['Mark Vocabulary Reviewed & Continue →']),
+        el('span', { className: 'label-short' }, ['Done · Grammar →']),
+      ]),
     ]));
 
     return container;
@@ -672,8 +811,9 @@ export function createLessonsController(deps) {
         return el('div', {
           className: 'grammar-example-item',
         }, [
-          el('div', { className: 'entry-top' }, [
+          el('div', { className: 'entry-top grammar-example-top' }, [
             el('button', {
+              type: 'button',
               className: 'grammar-example-cn',
               lang: 'zh-Hans',
               onClick: () => showWordLookupModal(ex.chinese.slice(0, 32)),
@@ -701,11 +841,15 @@ export function createLessonsController(deps) {
     container.appendChild(phrasesCard);
 
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
-      el('button', { className: 'btn secondary', onClick: () => goToStep(1) }, ['← Vocabulary']),
+      el('button', { type: 'button', className: 'btn secondary', onClick: () => goToStep(1) }, ['← Vocabulary']),
       el('button', {
+        type: 'button',
         className: 'btn primary',
         onClick: () => goToStep(3, { grammarReviewed: true }),
-      }, ['Mark Grammar Reviewed & Continue →']),
+      }, [
+        el('span', { className: 'label-full' }, ['Mark Grammar Reviewed & Continue →']),
+        el('span', { className: 'label-short' }, ['Done · Writing →']),
+      ]),
     ]));
 
     return container;
@@ -788,8 +932,42 @@ export function createLessonsController(deps) {
       charGrid.appendChild(tile);
     }
 
+    const openCharPickerSheet = () => {
+      const sheetGrid = el('div', { className: 'lesson-char-sheet-grid' });
+      for (const item of visibleChars) {
+        let cls = 'char-tile';
+        if (item.isNewInLesson) cls += ' is-new';
+        if (item.passedInLesson) cls += ' passed';
+        if (item.character === state.hwActiveChar) cls += ' active';
+        sheetGrid.appendChild(el('button', {
+          type: 'button',
+          className: cls,
+          onClick: () => {
+            if (closeModal) {
+              closeModal();
+            }
+            selectLessonChar(item.character);
+          },
+        }, [
+          el('span', { className: 'glyph', lang: 'zh-Hans' }, [item.character]),
+          el('span', { className: 'strokes-meta' }, [`${item.strokeCount}s`]),
+          item.isNewInLesson ? el('span', { className: 'new-tag' }, ['new']) : null,
+        ]));
+      }
+      openModal(`Characters (${visibleChars.length})`, el('div', { className: 'progress-stack' }, [
+        el('p', { className: 'muted' }, ['Tap any character to jump straight to it.']),
+        sheetGrid,
+      ]));
+    };
+
+    const gridPickerBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary small lesson-hw-grid-btn',
+      onClick: openCharPickerSheet,
+    }, ['Grid']);
+
     const sidebar = el('div', { className: 'card lesson-hw-chars' }, [
-      el('div', { className: 'lesson-hw-filter-row' }, [newFilterBtn, allFilterBtn]),
+      el('div', { className: 'lesson-hw-filter-row' }, [newFilterBtn, allFilterBtn, gridPickerBtn]),
       statsPill,
       charGrid,
     ]);
@@ -908,7 +1086,11 @@ export function createLessonsController(deps) {
       clearHwAutoAdvance();
       state.hwActiveChar = ch;
       for (const [key, tile] of state.hwTileEls.entries()) {
-        tile.classList.toggle('active', key === ch);
+        const isActive = key === ch;
+        tile.classList.toggle('active', isActive);
+        if (isActive && window.innerWidth <= 640) {
+          tile.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
       }
       try {
         const data = await apiRequest(`/api/handwriting/character?char=${encodeURIComponent(ch)}`);
@@ -955,14 +1137,15 @@ export function createLessonsController(deps) {
       }
     });
 
-    const gridBtn = el('button', { className: 'btn secondary' }, ['Grid: 米']);
+    const gridBtn = el('button', { type: 'button', className: 'btn secondary hw-action-util' }, ['Grid: 米']);
     gridBtn.addEventListener('click', () => {
       const style = canvas.cycleGrid();
       gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
     });
 
     const nextUnpassedBtn = el('button', {
-      className: 'btn secondary',
+      type: 'button',
+      className: 'btn secondary hw-action-next',
       onClick: () => {
         clearHwAutoAdvance();
         const list = getFilteredLessonChars(lesson);
@@ -975,7 +1158,13 @@ export function createLessonsController(deps) {
           selectLessonChar(nextChar.character);
         }
       },
-    }, ['Next Unpassed →']);
+    }, [
+      el('span', { className: 'label-full' }, ['Next Unpassed →']),
+      el('span', { className: 'label-short' }, ['Next →']),
+    ]);
+
+    const autoAdvanceBtn = createAutoAdvanceToggle(el);
+    autoAdvanceBtn.classList.add('hw-action-auto');
 
     const workspace = el('div', { className: 'card lesson-hw-canvas-col' }, [
       el('div', { className: 'hw-header' }, [
@@ -991,21 +1180,27 @@ export function createLessonsController(deps) {
       canvasStage,
       el('div', { className: 'hw-actions' }, [
         el('button', {
-          className: 'btn secondary',
+          type: 'button',
+          className: 'btn secondary hw-action-util',
           onClick: () => {
             clearHwAutoAdvance();
             canvas.playStrokeOrderAnimation();
           },
-        }, ['Animate Order']),
+        }, [
+          el('span', { className: 'label-full' }, ['Animate Order']),
+          el('span', { className: 'label-short' }, ['Animate']),
+        ]),
         el('button', {
-          className: 'btn secondary',
+          type: 'button',
+          className: 'btn secondary hw-action-util',
           onClick: () => {
             clearHwAutoAdvance();
             canvas.undo();
           },
         }, ['Undo']),
         el('button', {
-          className: 'btn secondary',
+          type: 'button',
+          className: 'btn secondary hw-action-util',
           onClick: () => {
             clearHwAutoAdvance();
             canvas.clear();
@@ -1015,8 +1210,15 @@ export function createLessonsController(deps) {
           },
         }, ['Clear']),
         gridBtn,
-        createAutoAdvanceToggle(el),
-        el('button', { className: 'btn primary', onClick: evaluateLessonCanvas }, ['Check Strict Order']),
+        autoAdvanceBtn,
+        el('button', {
+          type: 'button',
+          className: 'btn primary hw-action-primary',
+          onClick: evaluateLessonCanvas,
+        }, [
+          el('span', { className: 'label-full' }, ['Check Strict Order']),
+          el('span', { className: 'label-short' }, ['Check Order']),
+        ]),
         nextUnpassedBtn,
       ]),
       feedbackEl,
@@ -1029,8 +1231,14 @@ export function createLessonsController(deps) {
 
     container.appendChild(el('div', { className: 'lesson-hw-layout' }, [sidebar, workspace]));
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
-      el('button', { className: 'btn secondary', onClick: () => goToStep(2) }, ['← Grammar & Phrases']),
-      el('button', { className: 'btn primary', onClick: () => goToStep(4) }, ['Continue to Checkpoint Quiz →']),
+      el('button', { type: 'button', className: 'btn secondary', onClick: () => goToStep(2) }, [
+        el('span', { className: 'label-full' }, ['← Grammar & Phrases']),
+        el('span', { className: 'label-short' }, ['← Grammar']),
+      ]),
+      el('button', { type: 'button', className: 'btn primary', onClick: () => goToStep(4) }, [
+        el('span', { className: 'label-full' }, ['Continue to Checkpoint Quiz →']),
+        el('span', { className: 'label-short' }, ['Checkpoint Quiz →']),
+      ]),
     ]));
 
     return container;
@@ -1173,6 +1381,12 @@ export function createLessonsController(deps) {
           el('span', { className: 'pill' }, [`Question ${state.quizIndex + 1} / ${questions.length}`]),
           el('span', { className: 'pill' }, [q.questionType.replaceAll('_', ' ')]),
         ]),
+        el('progress', {
+          className: 'curriculum-progress lesson-quiz-progress',
+          value: String(state.quizIndex + 1),
+          max: String(Math.max(1, questions.length)),
+          'aria-label': 'Checkpoint quiz progress',
+        }),
         el('h2', { className: 'lesson-quiz-prompt', lang: 'zh-Hans' }, [q.promptText]),
         (q.audioClipKey && createAudioControls) ? el('div', { className: 'audio-prompt-box' }, [
           createAudioControls(el, q.audioClipKey, { label: 'Play question audio' }),
@@ -1284,6 +1498,7 @@ export function createLessonsController(deps) {
       }
     }),
     onTabActivated: () => {
+      syncMobileLessonChrome();
       if (!state.loadedOnce) {
         loadDirectory();
       } else if (!state.activeLesson) {
@@ -1292,6 +1507,7 @@ export function createLessonsController(deps) {
     },
     openLesson,
     stopAnimations,
+    syncMobileChrome: syncMobileLessonChrome,
     reset: () => backToDirectory().catch((err) => {
       const root = getRoot();
       if (root) {
