@@ -2,6 +2,9 @@
 
 An offline-first, Dockerized **Java 25 / Spring Boot** web application for practicing **HSK 3.0 (Levels 1–9)** on a local network—designed for iPad (touch + Apple Pencil), iPhone, and desktop browsers behind an external NGINX HTTPS reverse proxy.
 
+> [!NOTE]
+> **Agentically Built in Google Antigravity:** This application has been developed agentically and written exclusively in **Google Antigravity**—spanning the Java 25 / Spring Boot backend, SQLite schema and migrations, vanilla ES-module frontend, offline dataset/audio pipelines, documentation, and CI/CD workflows—guided, reviewed, and tested by a human maintainer.
+
 ## Implemented Features
 
 - **Guided Lessons (`/lessons`):** 386 offline thematic lessons across HSK Levels 1–9 (15 Level 1, 10 Level 2, 25 Level 3, 40 Level 4, 64 Level 5, 72 Level 6, 160 Level 7–9) covering all 11,000 vocabulary entries, with search/pagination, a 5-step guided flow (Overview, Vocabulary, Grammar & Phrases, Strict Stroke-Order Drill, and Lesson Checkpoint Quiz), opt-in SRS flashcard enrollment, and lesson progress backup/restore.
@@ -33,7 +36,7 @@ Full user, feature, and self-hosting guides live in [`docs/`](docs/README.md):
 
 ### Quick Start with Pre-Built GHCR Image
 
-Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry by GitHub Actions on pushes to `main` (`:latest`, `:main`), `develop` (`:develop`), and version tags (`:0.2.0`, `:0.2`):
+Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry by GitHub Actions on pushes to `main` (`:latest`, `:main`), `develop` (`:develop`), and version tags (`:0.3.0`, `:0.3`):
 
 ```bash
 docker run -d --name hsk-revision \
