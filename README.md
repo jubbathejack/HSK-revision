@@ -31,11 +31,29 @@ Full user, feature, and self-hosting guides live in [`docs/`](docs/README.md):
 
 ## Building & Running
 
+### Quick Start with Pre-Built GHCR Image
+
+Multi-architecture images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry by GitHub Actions on pushes to `main` (`:latest`, `:main`), `develop` (`:develop`), and version tags (`:0.2.0`, `:0.2`):
+
+```bash
+docker run -d --name hsk-revision \
+  -p 8080:8080 \
+  -v hsk_data:/data \
+  ghcr.io/jubbathejack/hsk-revision:latest
+```
+
+The image bundles all 11,000 HSK 3.0 vocabulary entries, 386 lessons, stroke-order data, CC-CEDICT, Tatoeba phrases, the LXGW WenKai GB font, and the offline SenseVoice Mandarin ASR model. Offline MP3 pronunciation audio remains an optional read-only volume mount at `/app/audio` (`-v ./data/audio:/app/audio:ro`).
+
 ### Fresh-Clone Data Preparation
 
 Generated offline datasets (`src/main/resources/data/`), synthesized audio clips (`data/audio/`), and the ASR model (`data/models/asr/`) are excluded from git, and source HSK vocabulary PDFs are not redistributed in this repository. On a fresh clone, prepare them before running `mvn clean verify` or `docker compose up -d --build`:
 
-1. **Vocabulary & curriculum datasets (`src/main/resources/data/`):** Supply your own normalized `src/main/resources/data/hsk-vocab-1-9.json` (or extract it from local `HSK1-Vocabulary-3.0.pdf`–`HSK7-9-Vocabulary-3.0.pdf` files using `PdfVocabularyExtractor`), then run `python3 data-prep/build_offline_datasets.py` and `python3 data-prep/build_lessons.py`.
+1. **Vocabulary & curriculum datasets (`src/main/resources/data/`):** Fetch and build the openly licensed datasets (CC BY 4.0 HSK 3.0, CC-CEDICT, Make Me a Hanzi, Tatoeba):
+   ```bash
+   python3 data-prep/fetch_open_datasets.py
+   python3 data-prep/build_offline_datasets.py
+   python3 data-prep/build_lessons.py
+   ```
 2. **Offline Mandarin ASR model (required for Docker builds):** Run `./data-prep/fetch_asr_model.sh` so `data/models/asr/` exists before building the `Dockerfile` image.
 3. **Offline pronunciation audio (optional):** Run `./data-prep/build_audio.sh` (add `--levels 4,5,6,7` to expand beyond Levels 1–3).
 

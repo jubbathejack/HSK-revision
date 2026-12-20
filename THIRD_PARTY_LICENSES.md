@@ -21,8 +21,10 @@ The following datasets are not committed in git (excluded by `.gitignore`) and a
   - License: **Arphic Public License** (stroke graphics) / **LGPL** (dictionary metadata)
 - **Tatoeba Mandarin–English Corpus** (example sentences) — `https://tatoeba.org/`
   - License: **Creative Commons Attribution 2.0 France (CC BY 2.0 FR)**
-- **HSK 3.0 Vocabulary Lists** (Levels 1–9)
-  - Not redistributed in this repository. Users must supply their own lawfully obtained source PDFs or normalized `src/main/resources/data/hsk-vocab-1-9.json` file when building offline datasets.
+- **HSK 3.0 Vocabulary Dataset (2025 syllabus, 11,000 entries)** — `itsyujay/hsk3-vocabulary` (`https://github.com/itsyujay/hsk3-vocabulary`)
+  - License: **Creative Commons Attribution 4.0 International (CC BY 4.0)**
+  - Fetched locally and in CI by `data-prep/fetch_open_datasets.py` to generate `src/main/resources/data/hsk-vocab-1-9.json`.
+  - Optional: users with their own lawfully obtained HSK 3.0 source PDFs may still extract them locally via `PdfVocabularyExtractor`.
 
 ## Runtime Models (Fetched Locally)
 

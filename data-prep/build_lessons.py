@@ -764,7 +764,11 @@ def resolve_specs(entries: list[dict], specs: list[tuple], level: int) -> list[d
                 order = int(order_str)
                 match = by_order.get(order)
                 if not match or match["simplified"] != word:
-                    raise ValueError(f"Spec mismatch for L{level} {tok}: got {match}")
+                    # Fallback for alternate dataset orderings (e.g. open-licensed hsk3_words.json).
+                    candidates = [c for c in by_word.get(word, []) if c["sourceOrder"] not in assigned_orders]
+                    if not candidates:
+                        raise ValueError(f"Spec mismatch for L{level} {tok}: got {match}")
+                    match = candidates[0]
             else:
                 candidates = [c for c in by_word.get(tok, []) if c["sourceOrder"] not in assigned_orders]
                 if not candidates:

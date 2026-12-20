@@ -1,0 +1,198 @@
+name: Build and Publish Docker Image
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    tags:
+      - 'v*.*.*'
+  pull_request:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            arch: amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve lowercase image name
+        id: repo
+        run: |
+          echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache generated offline datasets
+        id: cache-datasets
+        uses: actions/cache@v4
+        with:
+          path: src/main/resources/data
+          key: offline-datasets-v1-${{ hashFiles('data-prep/fetch_open_datasets.py', 'data-prep/build_offline_datasets.py', 'data-prep/build_lessons.py') }}
+
+      - name: Fetch and build open-licensed offline datasets
+        if: steps.cache-datasets.outputs.cache-hit != 'true'
+        run: |
+          python3 data-prep/fetch_open_datasets.py
+          python3 data-prep/build_offline_datasets.py
+          python3 data-prep/build_lessons.py
+
+      - name: Cache SenseVoice int8 ASR model
+        id: cache-asr
+        uses: actions/cache@v4
+        with:
+          path: data/models/asr
+          key: asr-model-v1-${{ hashFiles('data-prep/fetch_asr_model.sh') }}
+
+      - name: Fetch offline Mandarin ASR model
+        if: steps.cache-asr.outputs.cache-hit != 'true'
+        run: |
+          ./data-prep/fetch_asr_model.sh
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata labels
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.repo.outputs.image }}
+          labels: |
+            org.opencontainers.image.title=HSK 3.0 Offline Practice
+            org.opencontainers.image.description=Offline-first HSK 3.0 (Levels 1-9) practice web app with strict stroke order, SRS, audio, and speech evaluation.
+            org.opencontainers.image.licenses=MIT
+
+      - name: Build Docker image (pull request verification)
+        if: github.event_name == 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          push: false
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=buildkit-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=buildkit-${{ matrix.arch }}
+
+      - name: Build and push image by digest
+        if: github.event_name != 'pull_request'
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ steps.repo.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=buildkit-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=buildkit-${{ matrix.arch }}
+
+      - name: Export image digest
+        if: github.event_name != 'pull_request'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+
+      - name: Upload image digest artifact
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Publish multi-arch manifest to GHCR
+    runs-on: ubuntu-latest
+    needs: build
+    if: github.event_name != 'pull_request'
+
+    steps:
+      - name: Download platform digests
+        uses: actions/download-artifact@v4
+        with:
+          pattern: digests-*
+          path: /tmp/digests
+          merge-multiple: true
+
+      - name: Resolve lowercase image name
+        id: repo
+        run: |
+          echo "image=${REGISTRY}/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute Docker image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.repo.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=sha-
+
+      - name: Create and push multi-arch manifest list
+        env:
+          IMAGE: ${{ steps.repo.outputs.image }}
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          SOURCES=()
+          for f in /tmp/digests/*; do
+            SOURCES+=("${IMAGE}@sha256:$(basename "$f")")
+          done
+          TAGS=()
+          while IFS= read -r tag; do
+            if [[ -n "$tag" ]]; then
+              TAGS+=(-t "$tag")
+            fi
+          done <<< "$META_TAGS"
+          docker buildx imagetools create "${TAGS[@]}" "${SOURCES[@]}"
+          FIRST_TAG="$(echo "$META_TAGS" | head -n 1)"
+          if [[ -n "$FIRST_TAG" ]]; then
+            docker buildx imagetools inspect "$FIRST_TAG"
+          fi
