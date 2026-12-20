@@ -13,7 +13,7 @@
 
     <groupId>com.hsk</groupId>
     <artifactId>hsk-revision</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>0.2.0</version>
     <name>HSK 3.0 Offline Practice Application</name>
     <description>Offline-first Dockerized Java application for HSK 3.0 practice and training.</description>
 
