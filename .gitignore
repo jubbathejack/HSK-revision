@@ -37,3 +37,10 @@ data/
 # Agent Sandbox
 .workshop/
 .workshop.lock
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Source vocabulary PDFs (not redistributed)
+HSK*-Vocabulary-3.0.pdf

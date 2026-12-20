@@ -6,7 +6,7 @@ An offline-first, Dockerized **Java 25 / Spring Boot** web application for pract
 
 - **Guided Lessons (`/lessons`):** 386 offline thematic lessons across HSK Levels 1–9 (15 Level 1, 10 Level 2, 25 Level 3, 40 Level 4, 64 Level 5, 72 Level 6, 160 Level 7–9) covering all 11,000 vocabulary entries, with search/pagination, a 5-step guided flow (Overview, Vocabulary, Grammar & Phrases, Strict Stroke-Order Drill, and Lesson Checkpoint Quiz), opt-in SRS flashcard enrollment, and lesson progress backup/restore.
 - **Strict Stroke-Order Handwriting Practice (`/handwriting`):** HTML5 Pointer-Events `<canvas>` (`touch-action: none`, Apple Pencil pressure, Mǐzìgé / Tiánzìgé grids, stroke-order animation) backed by `StrictStrokeMatcher` enforcing strict sequential stroke order (`0..N-1`), stroke count, direction, and path similarity using bundled Make Me a Hanzi data (100% coverage of all 3,088 HSK 1–9 characters).
-- **Offline Dictionary (`/dictionary`):** Indexes all **11,000 entries** from `HSK1-Vocabulary-3.0.pdf` (300), `HSK2-Vocabulary-3.0.pdf` (200), `HSK3-Vocabulary-3.0.pdf` (500), `HSK4-Vocabulary-3.0.pdf` (1,000), `HSK5-Vocabulary-3.0.pdf` (1,600), `HSK6-Vocabulary-3.0.pdf` (1,800), and `HSK7-9-Vocabulary-3.0.pdf` (5,600), including `also:` alternate pronunciations, homographs, and **125,576 CC-CEDICT** secondary entries via SQLite FTS5.
+- **Offline Dictionary (`/dictionary`):** Indexes all **11,000 HSK 3.0 entries** across Levels 1–9 (L1: 300, L2: 200, L3: 500, L4: 1,000, L5: 1,600, L6: 1,800, L7–9: 5,600), including `also:` alternate pronunciations, homographs, and **125,576 CC-CEDICT** secondary entries via SQLite FTS5.
 - **Spaced-Repetition Flashcards (`/flashcards`):** SM-2 scheduler supporting Recognition, Recall (with inline scratchpad), Strict Handwriting, Listening (Audio → Meaning), and Speaking (Pronunciation & Tone evaluation with SM-2 rating suggestions) cards.
 - **Example Phrases (`/phrases`):** 7,762 offline Tatoeba Mandarin–English sentences segmented into tap-to-define word tokens with spoken playback and pronunciation practice toggles.
 - **Practice Quizzes (`/practice`):** Mixed, Hanzi → Meaning, Meaning → Hanzi, Sentence Cloze, Tone Identification, Listening Comprehension, Strict Handwriting, and Speaking & Tones prompts graded server-side (`speechAttemptId` verification).
@@ -31,6 +31,14 @@ Full user, feature, and self-hosting guides live in [`docs/`](docs/README.md):
 
 ## Building & Running
 
+### Fresh-Clone Data Preparation
+
+Generated offline datasets (`src/main/resources/data/`), synthesized audio clips (`data/audio/`), and the ASR model (`data/models/asr/`) are excluded from git, and source HSK vocabulary PDFs are not redistributed in this repository. On a fresh clone, prepare them before running `mvn clean verify` or `docker compose up -d --build`:
+
+1. **Vocabulary & curriculum datasets (`src/main/resources/data/`):** Supply your own normalized `src/main/resources/data/hsk-vocab-1-9.json` (or extract it from local `HSK1-Vocabulary-3.0.pdf`–`HSK7-9-Vocabulary-3.0.pdf` files using `PdfVocabularyExtractor`), then run `python3 data-prep/build_offline_datasets.py` and `python3 data-prep/build_lessons.py`.
+2. **Offline Mandarin ASR model (required for Docker builds):** Run `./data-prep/fetch_asr_model.sh` so `data/models/asr/` exists before building the `Dockerfile` image.
+3. **Offline pronunciation audio (optional):** Run `./data-prep/build_audio.sh` (add `--levels 4,5,6,7` to expand beyond Levels 1–3).
+
 ### Local Build & Verification
 
 ```bash
@@ -43,7 +51,7 @@ mvn clean verify
 ./data-prep/build_audio.sh
 ```
 
-Uses an isolated helper container (`data-prep/Dockerfile.audio` with `sherpa-onnx` `matcha-icefall-zh-baker` + `ffmpeg` SoXR 48 kHz resampling) to generate `data/audio/` (normal `1.0×` and native `0.75×` `*_slow.mp3` clips), mounted read-only into `/app/audio` by [compose.yaml](file:///project/compose.yaml) (`HSK_AUDIO_VOLUME`, default `./data/audio`). Place optional human-recorded overrides at `data-prep/audio-overrides/<clip_key>.mp3` (and `<clip_key>_slow.mp3`) before running.
+Uses an isolated helper container (`data-prep/Dockerfile.audio` with `sherpa-onnx` `matcha-icefall-zh-baker` + `ffmpeg` SoXR 48 kHz resampling) to generate `data/audio/` (normal `1.0×` and native `0.75×` `*_slow.mp3` clips), mounted read-only into `/app/audio` by [compose.yaml](compose.yaml) (`HSK_AUDIO_VOLUME`, default `./data/audio`). Place optional human-recorded overrides at `data-prep/audio-overrides/<clip_key>.mp3` (and `<clip_key>_slow.mp3`) before running.
 
 ### Fetching the Offline Mandarin ASR Model
 
@@ -57,11 +65,11 @@ Downloads the quantized `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09
 docker compose up -d --build
 ```
 
-See [compose.yaml](file:///project/compose.yaml) and [nginx.conf.example](file:///project/nginx.conf.example) for wiring the container (`hsk-revision:8080`) behind your NGINX HTTPS proxy (with optional HTTP Basic Auth).
+See [compose.yaml](compose.yaml) and [nginx.conf.example](nginx.conf.example) for wiring the container (`hsk-revision:8080`) behind your NGINX HTTPS proxy (with optional HTTP Basic Auth).
 
 ### Testing With a Self-Signed NGINX HTTPS Proxy
 
-Use [compose.test-nginx.yaml](file:///project/compose.test-nginx.yaml) and [nginx.test.conf](file:///project/nginx.test.conf) to spin up both `hsk-app` and a local test NGINX proxy on `https://localhost:8443` (with automatic self-signed TLS cert generation):
+Use [compose.test-nginx.yaml](compose.test-nginx.yaml) and [nginx.test.conf](nginx.test.conf) to spin up both `hsk-app` and a local test NGINX proxy on `https://localhost:8443` (with automatic self-signed TLS cert generation):
 
 ```bash
 docker compose -f compose.test-nginx.yaml up -d --build
@@ -72,3 +80,9 @@ To also test HTTP Basic Auth in NGINX (defaults to `hsk` / `hsktest`):
 ```bash
 ENABLE_BASIC_AUTH=true docker compose -f compose.test-nginx.yaml up -d --force-recreate nginx-proxy
 ```
+
+## License & Attributions
+
+- Source code: [MIT License](LICENSE)
+- Third-party fonts, datasets, models, and libraries: [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md)
+- Release history: [CHANGELOG.md](CHANGELOG.md)

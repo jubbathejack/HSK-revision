@@ -1,6 +1,6 @@
 # AGENTS.md — HSK 3.0 Practice Application
 
-High-signal context for AI coding agents working in `/home/jack/git/HSK-revision` or inside workshop container at `~/project`.
+High-signal context for AI coding agents working in the repository root.
 
 ## 1. Project Overview & Hard Constraints
 - **Stack:** Java 25, Spring Boot `4.1.3`, Spring Security, Spring JDBC (`JdbcTemplate`) + SQLite (`sqlite-jdbc:3.55.0.0`), Flyway migrations, vanilla ES-module frontend (no Node/npm build step).
