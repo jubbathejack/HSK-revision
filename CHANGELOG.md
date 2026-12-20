@@ -9,13 +9,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
 ### Added
 - **GitHub Actions Multi-Arch Docker & GHCR Workflow** (`.github/workflows/docker-publish.yml`): Native `linux/amd64` (`ubuntu-latest`) and `linux/arm64` (`ubuntu-24.04-arm`) builds with cached datasets, ASR model, and BuildKit layers, publishing merged multi-arch manifests to `ghcr.io/jubbathejack/hsk-revision` (`:main`, `:develop`, `:latest`, `:x.y.z`, `:x.y`, `:sha-*`).
 - **Open-Licensed Dataset Bootstrapper** (`data-prep/fetch_open_datasets.py`): Stdlib-only Python script fetching `itsyujay/hsk3-vocabulary` (CC BY 4.0), CC-CEDICT, Make Me a Hanzi, and Tatoeba to build all offline datasets cleanly in CI and on fresh clones.
 
 ### Changed
 - Updated `data-prep/build_lessons.py` to fall back cleanly to matching unassigned homographs when alternate dataset orderings are used.
-- Updated `THIRD_PARTY_LICENSES.md`, `README.md`, and `docs/deployment-and-configuration.md` with GHCR pull instructions, open-dataset bootstrap commands, and CC BY 4.0 attribution.
+- Updated `THIRD_PARTY_LICENSES.md`, `README.md`, and `docs/deployment-and-configuration.md` with GHCR pull instructions, open-dataset bootstrap commands, CC BY 4.0 attribution, and a disclosure highlighting that the application is agentically built exclusively in Google Antigravity.
 
 ## [0.2.0] - 2026-12-20
 
