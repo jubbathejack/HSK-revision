@@ -4,17 +4,20 @@ const THEME_CYCLE = ['system', 'light', 'dark'];
 
 const THEME_META = {
   system: {
-    label: '◐ Auto',
+    icon: '◐',
+    shortLabel: 'Auto',
     aria: 'Theme: Auto (following device). Tap to switch to Light.',
     title: 'Theme: Auto (device setting)',
   },
   light: {
-    label: '☀ Light',
+    icon: '☀',
+    shortLabel: 'Light',
     aria: 'Theme: Light. Tap to switch to Dark.',
     title: 'Theme: Light',
   },
   dark: {
-    label: '☾ Dark',
+    icon: '☾',
+    shortLabel: 'Dark',
     aria: 'Theme: Dark. Tap to switch to Auto.',
     title: 'Theme: Dark',
   },
@@ -107,7 +110,18 @@ export function initThemeToggle(buttonEl) {
   const syncButton = (pref) => {
     if (!buttonEl) return;
     const meta = THEME_META[pref] || THEME_META.system;
-    buttonEl.textContent = meta.label;
+    while (buttonEl.firstChild) {
+      buttonEl.removeChild(buttonEl.firstChild);
+    }
+    const iconSpan = document.createElement('span');
+    iconSpan.className = 'theme-toggle-icon';
+    iconSpan.setAttribute('aria-hidden', 'true');
+    iconSpan.textContent = meta.icon;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'theme-toggle-label';
+    labelSpan.textContent = meta.shortLabel;
+    buttonEl.appendChild(iconSpan);
+    buttonEl.appendChild(labelSpan);
     buttonEl.setAttribute('aria-label', meta.aria);
     buttonEl.setAttribute('title', meta.title);
     buttonEl.dataset.themeMode = pref;
