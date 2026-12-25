@@ -9,6 +9,28 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-25
+
+### Security
+- Upgraded Spring Boot from `4.1.3` to `4.1.4` (`pom.xml`), updating embedded Apache Tomcat from `11.0.27` to `11.0.30` to resolve critical vulnerability **CVE-2026-118028** (`GHSA-hjgg-fgrg-v37h`), along with Spring Boot `4.1.4` security fixes (`CVE-2026-59463`, `CVE-2026-59464`, `CVE-2026-59465`), Spring Framework `7.0.12`, Spring Security `7.1.4`, and Jackson `3.1.9`.
+
+### Added
+- **Authoritative Quiz Session Integrity** (`V11__quiz_session_questions_schema.sql`, `PracticeRepository`, `PracticeService`, `PracticeController`, `LessonController`): Persists generated quiz prompts per session in `quiz_session_questions`, grades submissions 1-to-1 against stored session questions over the full question count, rejects duplicate submissions with HTTP `409 Conflict`, and enforces single-use and session-freshness validation for `speechAttemptId` (`quiz_answers.speech_attempt_id`).
+- **Expanded Progress Backups (`schemaVersion = 1`)** (`ProgressModels`, `ProgressRepository`, `ProgressService`, `ProgressController`): Added optional `reviewLogs` and `quizSessions` export/import using portable natural keys, `@Pattern` allowlists, finite-number and timestamp validation (HTTP `400 Bad Request` on invalid payloads), and handwriting attempt deduplication on import.
+- **Offline PWA Range Audio Slicing** (`sw.js`, `ToneReferenceController`): Added HTTP `206 Partial Content` byte-range slicing from `AUDIO_CACHE` for iOS/iPadOS offline audio playback and switched `ToneReferenceController` to `ByteArrayResource` for Spring Range support.
+- **Cloud Dev Environment Metadata** (`.agents/environment.json`): Added automated environment setup configuration for cloud agent workspaces.
+
+### Changed
+- **PWA Service Worker Cache Isolation (`hsk-pwa-v7`)** (`sw.js`, `profiles.js`): Split `RUNTIME_CACHE` (strictly profile-agnostic endpoints) from `PROFILE_CACHE` (profile-hydrated endpoints) with cache size caps and automatic `PROFILE_CACHE` purge on profile switch or deletion.
+- **Non-Blocking Offline Speech Evaluation** (`SpeechService`, `ToneReferenceService`, `SherpaOnnxSpeechRecognizer`): Moved blocking ASR/F0 execution outside `@Transactional` boundaries using `TransactionTemplate` for SQLite writes with post-commit cache invalidation, and guarded native `sherpa-onnx` recognizer lifecycle and library loading with `ReentrantReadWriteLock` and atomic synchronization.
+- Updated `AGENTS.md` to reference Spring Boot `4.1.4`.
+
+### Fixed
+- **FSRS Mastery & Disjoint Multi-Card Counts** (`ProgressRepository`, `PrometheusMetricsRepository`, `ReaderRepository`): Aggregated per-entry `MAX(status_rank)` and aligned mastery thresholds with FSRS stability/interval (`state = 'review'` with `interval_days >= 14`, FSRS stability `>= 14.0`, or legacy SM-2 `repetitions >= 3`).
+- **Defensive Date & Instant Parsing** (`ProgressRepository`, `PrometheusMetricsRepository`, `SrsRepository`): Hardened `LocalDate.parse` and `Instant.parse` against malformed timestamps.
+- **iPad, Touch & Microphone Ergonomics** (`lessons.js`, `canvas.js`, `speech.js`): Preserved `<input>` focus/keyboard during debounced Lessons directory search; added `pointercancel` palm rejection, cached palette/`Path2D` strokes, zero-rect guard, and `dispose()` to `HanziCanvas`; stopped caching failed speech capability probes and added abort-safe microphone cleanup across async awaits.
+- **Dictation Prompt Answer Leaks & Flaky Test** (`PracticeService`, `HskApplicationTests`): Added `redactDictationPrompt()` to strip/mask target Hanzi from dictation glosses (342 HSK entries including `面` and `结果`) and switched the dictation pinyin hint test assertion to word-boundary matching.
+
 ## [0.3.0] - 2026-12-20
 
 ### Added

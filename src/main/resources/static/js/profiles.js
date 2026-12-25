@@ -278,6 +278,37 @@ export function createProfilesController({
     }, [bannerText]);
   }
 
+  async function clearServiceWorkerProfileCache() {
+    if (window.caches && typeof window.caches.keys === 'function') {
+      try {
+        const names = await window.caches.keys();
+        await Promise.all(
+          names.filter((name) => name.endsWith('-profile')).map((name) => window.caches.delete(name)),
+        );
+      } catch (_err) {
+        // Ignore cache API failures in restricted browsing contexts.
+      }
+    }
+    const controller = navigator.serviceWorker && navigator.serviceWorker.controller;
+    if (!controller) {
+      return;
+    }
+    await new Promise((resolve) => {
+      const channel = new MessageChannel();
+      const timer = window.setTimeout(resolve, 300);
+      channel.port1.onmessage = () => {
+        window.clearTimeout(timer);
+        resolve();
+      };
+      try {
+        controller.postMessage({ type: 'CLEAR_PROFILE_CACHE' }, [channel.port2]);
+      } catch (_err) {
+        window.clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+
   async function selectProfile(profile) {
     if (!profile || Number(profile.id) === Number(activeProfileId)) {
       return;
@@ -286,6 +317,7 @@ export function createProfilesController({
       const selected = await apiRequest(`/api/profiles/${encodeURIComponent(profile.id)}/select`, {
         method: 'POST',
       });
+      await clearServiceWorkerProfileCache();
       activeProfileId = Number(selected.id);
       await loadProfiles().catch(() => {
         updateTriggerButton();
@@ -453,6 +485,7 @@ export function createProfilesController({
               await apiRequest(`/api/profiles/${encodeURIComponent(profile.id)}`, {
                 method: 'DELETE',
               });
+              await clearServiceWorkerProfileCache();
               pendingDeleteId = null;
               await loadProfiles();
               notify(`Deleted profile "${profile.name}".`, 'ok');

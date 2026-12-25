@@ -201,7 +201,7 @@ public class SpeechRepository {
         }
         List<SpeechAttemptSummary> rows = jdbcTemplate.query("""
                 SELECT id, entry_id, expected_text, recognized_text,
-                       overall_score, segmental_score, tone_score, passed
+                       overall_score, segmental_score, tone_score, passed, attempted_at
                 FROM speech_attempts
                 WHERE id = ? AND profile_id = ?
                 """, (rs, rowNum) -> {
@@ -215,7 +215,8 @@ public class SpeechRepository {
                     rs.getDouble("overall_score"),
                     rs.getDouble("segmental_score"),
                     rs.getDouble("tone_score"),
-                    rs.getInt("passed") != 0
+                    rs.getInt("passed") != 0,
+                    rs.getString("attempted_at")
             );
         }, attemptId, ProfileContext.currentProfileId());
         return rows.stream().findFirst();
@@ -232,6 +233,7 @@ public class SpeechRepository {
      * @param segmentalScore segmental pinyin accuracy score (0–1)
      * @param toneScore      tone accuracy score (0–1)
      * @param passed         whether evaluation passed threshold
+     * @param attemptedAt    optional ISO-8601 attempt timestamp
      */
     public record SpeechAttemptSummary(
             long id,
@@ -241,7 +243,32 @@ public class SpeechRepository {
             double overallScore,
             double segmentalScore,
             double toneScore,
-            boolean passed
+            boolean passed,
+            String attemptedAt
     ) {
+
+        /**
+         * Backward-compatible constructor omitting {@code attemptedAt}.
+         *
+         * @param id             row primary key
+         * @param entryId        optional linked {@code hsk_entries.id}
+         * @param expectedText   expected Chinese text evaluated
+         * @param recognizedText recognized ASR transcript
+         * @param overallScore   combined pronunciation score (0–1)
+         * @param segmentalScore segmental pinyin accuracy score (0–1)
+         * @param toneScore      tone accuracy score (0–1)
+         * @param passed         whether evaluation passed threshold
+         */
+        public SpeechAttemptSummary(
+                long id,
+                Long entryId,
+                String expectedText,
+                String recognizedText,
+                double overallScore,
+                double segmentalScore,
+                double toneScore,
+                boolean passed) {
+            this(id, entryId, expectedText, recognizedText, overallScore, segmentalScore, toneScore, passed, null);
+        }
     }
 }

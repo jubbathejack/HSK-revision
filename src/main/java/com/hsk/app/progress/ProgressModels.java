@@ -151,8 +151,8 @@ public final class ProgressModels {
     public record BackupSrsCard(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @NotBlank @Size(max = 20) String cardType,
-            @NotBlank @Size(max = 20) String state,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking") String cardType,
+            @NotBlank @Pattern(regexp = "new|learning|relearning|review") String state,
             double easeFactor,
             @Min(0) int intervalDays,
             @Min(0) int repetitions,
@@ -221,7 +221,7 @@ public final class ProgressModels {
      */
     public record BackupHandwritingAttempt(
             @NotBlank @Size(max = 4) String charUtf8,
-            @NotBlank @Size(max = 20) String mode,
+            @NotBlank @Pattern(regexp = "guided|freehand") String mode,
             @Min(1) int strokeCountExpected,
             @Min(0) int strokeCountActual,
             boolean orderMatched,
@@ -443,8 +443,83 @@ public final class ProgressModels {
     }
 
     /**
+     * Portable SRS review log record for JSON progress backups, matched on import by
+     * {@code (simplified, hskLevel, cardType, reviewedAt)}.
+     *
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK level ({@code 1..9})
+     * @param cardType SRS card mode
+     * @param rating learner rating ({@code 1..4})
+     * @param responseTimeMs response latency in milliseconds
+     * @param reviewedAt ISO-8601 review timestamp
+     */
+    public record BackupReviewLog(
+            @NotBlank @Size(max = 32) String simplified,
+            @Min(1) @Max(9) int hskLevel,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking") String cardType,
+            @Min(1) @Max(4) int rating,
+            @Min(0) long responseTimeMs,
+            @NotBlank @Size(max = 64) String reviewedAt) {
+    }
+
+    /**
+     * Portable quiz or mock exam answer record inside a {@link BackupQuizSession}, matched on
+     * import by {@code (simplified, hskLevel)}.
+     *
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK level ({@code 1..9})
+     * @param questionType question format identifier
+     * @param promptText question prompt text
+     * @param expectedAnswer canonical expected answer
+     * @param submittedAnswer learner's submitted answer
+     * @param correct whether the answer was graded correct
+     * @param answeredAt ISO-8601 answer timestamp
+     */
+    public record BackupQuizAnswer(
+            @NotBlank @Size(max = 32) String simplified,
+            @Min(1) @Max(9) int hskLevel,
+            @NotBlank @Size(max = 40) String questionType,
+            @NotBlank @Size(max = 300) String promptText,
+            @NotNull @Size(max = 300) String expectedAnswer,
+            @NotNull @Size(max = 300) String submittedAnswer,
+            boolean correct,
+            @NotBlank @Size(max = 64) String answeredAt) {
+    }
+
+    /**
+     * Portable quiz or timed mock HSK exam session record for JSON progress backups, deduplicated
+     * on import by {@code (quizMode, startedAt)}.
+     *
+     * @param hskLevelFilter HSK level filter ({@code 0} for mixed/all levels)
+     * @param quizMode quiz or mock exam mode string
+     * @param totalQuestions total question count
+     * @param correctCount number of correct answers
+     * @param startedAt ISO-8601 start timestamp
+     * @param completedAt optional ISO-8601 completion timestamp
+     * @param lessonSlug optional owning lesson slug for checkpoint quizzes
+     * @param timeLimitSeconds optional mock exam time limit in seconds
+     * @param elapsedSeconds optional mock exam elapsed duration in seconds
+     * @param sectionScoresJson optional serialized mock exam section score breakdown
+     * @param answers optional list of graded answers for this session
+     */
+    public record BackupQuizSession(
+            @Min(0) @Max(9) int hskLevelFilter,
+            @NotBlank @Size(max = 64) String quizMode,
+            @Min(0) int totalQuestions,
+            @Min(0) int correctCount,
+            @NotBlank @Size(max = 64) String startedAt,
+            @Size(max = 64) String completedAt,
+            @Size(max = 80) String lessonSlug,
+            Integer timeLimitSeconds,
+            Integer elapsedSeconds,
+            @Size(max = 16000) String sectionScoresJson,
+            @Size(max = 100) List<@Valid BackupQuizAnswer> answers) {
+    }
+
+    /**
      * Complete portable JSON backup of learner progress across SRS, handwriting, lessons, speaking,
-     * native speaker tone calibration references, study settings, notes, and custom word lists.
+     * native speaker tone calibration references, study settings, notes, custom word lists, review
+     * logs, and quiz/mock-exam sessions.
      *
      * @param schemaVersion backup format version ({@code 1})
      * @param exportedAt ISO-8601 export timestamp
@@ -456,6 +531,8 @@ public final class ProgressModels {
      * @param userSettings optional saved SRS preferences (nullable for v1 compatibility)
      * @param entryNotes optional saved personal study notes (nullable for v1 compatibility)
      * @param wordLists optional saved custom word lists and tagged items (nullable for v1 compatibility)
+     * @param reviewLogs optional saved SRS review log entries (nullable for v1 compatibility)
+     * @param quizSessions optional saved quiz and mock exam sessions (nullable for v1 compatibility)
      */
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
@@ -467,10 +544,53 @@ public final class ProgressModels {
             @Size(max = 500) List<@Valid BackupToneReference> toneReferences,
             @Valid BackupUserSettings userSettings,
             @Size(max = 20000) List<@Valid BackupEntryNote> entryNotes,
-            @Size(max = 500) List<@Valid BackupWordList> wordLists) {
+            @Size(max = 500) List<@Valid BackupWordList> wordLists,
+            @Size(max = 200000) List<@Valid BackupReviewLog> reviewLogs,
+            @Size(max = 10000) List<@Valid BackupQuizSession> quizSessions) {
 
         /**
-         * Backward-compatible constructor omitting optional user settings, study notes, and word lists.
+         * Backward-compatible constructor omitting optional review logs and quiz sessions.
+         *
+         * @param schemaVersion backup format version ({@code 1})
+         * @param exportedAt ISO-8601 export timestamp
+         * @param srsCards saved SRS card schedules
+         * @param handwritingAttempts saved handwriting attempts
+         * @param lessonProgress optional saved lesson progress records
+         * @param speechAttempts optional saved speech evaluation attempts
+         * @param toneReferences optional saved native speaker tone references
+         * @param userSettings optional saved SRS preferences
+         * @param entryNotes optional saved personal study notes
+         * @param wordLists optional saved custom word lists and tagged items
+         */
+        public ProgressBackupPayload(
+                int schemaVersion,
+                String exportedAt,
+                List<BackupSrsCard> srsCards,
+                List<BackupHandwritingAttempt> handwritingAttempts,
+                List<BackupLessonProgress> lessonProgress,
+                List<BackupSpeechAttempt> speechAttempts,
+                List<BackupToneReference> toneReferences,
+                BackupUserSettings userSettings,
+                List<BackupEntryNote> entryNotes,
+                List<BackupWordList> wordLists) {
+            this(
+                    schemaVersion,
+                    exportedAt,
+                    srsCards,
+                    handwritingAttempts,
+                    lessonProgress,
+                    speechAttempts,
+                    toneReferences,
+                    userSettings,
+                    entryNotes,
+                    wordLists,
+                    null,
+                    null);
+        }
+
+        /**
+         * Backward-compatible constructor omitting optional user settings, study notes, word lists,
+         * review logs, and quiz sessions.
          *
          * @param schemaVersion backup format version ({@code 1})
          * @param exportedAt ISO-8601 export timestamp
@@ -498,6 +618,8 @@ public final class ProgressModels {
                     toneReferences,
                     null,
                     null,
+                    null,
+                    null,
                     null);
         }
     }
@@ -513,6 +635,8 @@ public final class ProgressModels {
      * @param importedNotes number of personal study notes restored
      * @param importedWordLists number of custom word lists restored
      * @param restoredSettings {@code true} if user SRS settings were restored from the backup
+     * @param importedReviewLogs number of SRS review log entries restored
+     * @param importedQuizSessions number of quiz and mock exam sessions restored
      */
     public record ProgressImportResult(
             int importedCards,
@@ -522,10 +646,47 @@ public final class ProgressModels {
             int importedToneReferences,
             int importedNotes,
             int importedWordLists,
-            boolean restoredSettings) {
+            boolean restoredSettings,
+            int importedReviewLogs,
+            int importedQuizSessions) {
 
         /**
-         * Backward-compatible constructor omitting study note, word list, and settings restoration counters.
+         * Backward-compatible constructor omitting review log and quiz session restoration counters.
+         *
+         * @param importedCards number of SRS cards restored
+         * @param importedHandwritingAttempts number of handwriting attempts restored
+         * @param importedLessons number of lesson progress records restored
+         * @param importedSpeechAttempts number of speech evaluation attempts restored
+         * @param importedToneReferences number of native speaker tone references restored
+         * @param importedNotes number of personal study notes restored
+         * @param importedWordLists number of custom word lists restored
+         * @param restoredSettings {@code true} if user SRS settings were restored from the backup
+         */
+        public ProgressImportResult(
+                int importedCards,
+                int importedHandwritingAttempts,
+                int importedLessons,
+                int importedSpeechAttempts,
+                int importedToneReferences,
+                int importedNotes,
+                int importedWordLists,
+                boolean restoredSettings) {
+            this(
+                    importedCards,
+                    importedHandwritingAttempts,
+                    importedLessons,
+                    importedSpeechAttempts,
+                    importedToneReferences,
+                    importedNotes,
+                    importedWordLists,
+                    restoredSettings,
+                    0,
+                    0);
+        }
+
+        /**
+         * Backward-compatible constructor omitting study note, word list, settings, review log,
+         * and quiz session restoration counters.
          *
          * @param importedCards number of SRS cards restored
          * @param importedHandwritingAttempts number of handwriting attempts restored
@@ -547,7 +708,9 @@ public final class ProgressModels {
                     importedToneReferences,
                     0,
                     0,
-                    false);
+                    false,
+                    0,
+                    0);
         }
     }
 }

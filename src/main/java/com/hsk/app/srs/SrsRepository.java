@@ -549,7 +549,7 @@ public class SrsRepository {
                         rs.getInt("interval_days"),
                         rs.getInt("repetitions"),
                         rs.getInt("lapses"),
-                        Instant.parse(rs.getString("due_at")),
+                        parseRequiredInstantOrDefault(rs.getString("due_at"), Instant.now()),
                         parseNullableInstant(rs.getString("last_reviewed_at")),
                         getNullableDouble(rs, "fsrs_stability"),
                         getNullableDouble(rs, "fsrs_difficulty")),
@@ -1143,7 +1143,24 @@ public class SrsRepository {
         if (raw == null || raw.isBlank()) {
             return null;
         }
-        return Instant.parse(raw);
+        try {
+            return Instant.parse(raw.trim());
+        } catch (java.time.format.DateTimeParseException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Parses a required ISO-8601 UTC timestamp string into an {@link Instant}, falling back to
+     * {@code fallback} if the stored value is blank or malformed.
+     *
+     * @param raw timestamp string
+     * @param fallback fallback {@link Instant} when parsing fails
+     * @return parsed {@link Instant} or {@code fallback}
+     */
+    private Instant parseRequiredInstantOrDefault(String raw, Instant fallback) {
+        Instant parsed = parseNullableInstant(raw);
+        return parsed != null ? parsed : fallback;
     }
 
     /**

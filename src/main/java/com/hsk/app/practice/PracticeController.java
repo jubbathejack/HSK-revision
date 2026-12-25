@@ -7,6 +7,7 @@ import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeService.PracticeWordListEmptyException;
 import com.hsk.app.practice.PracticeService.PracticeWordListNotFoundException;
+import com.hsk.app.practice.PracticeService.QuizSessionAlreadyCompletedException;
 import jakarta.validation.Valid;
 import java.util.Map;
 import org.springframework.http.HttpStatus;
@@ -93,5 +94,16 @@ public class PracticeController {
     @ExceptionHandler(PracticeWordListEmptyException.class)
     public ResponseEntity<Map<String, String>> handleWordListEmpty(PracticeWordListEmptyException ex) {
         return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
+    }
+
+    /**
+     * Maps duplicate quiz submission attempts to HTTP 409 Conflict.
+     *
+     * @param ex already-completed session exception
+     * @return HTTP 409 error payload
+     */
+    @ExceptionHandler(QuizSessionAlreadyCompletedException.class)
+    public ResponseEntity<Map<String, String>> handleSessionCompleted(QuizSessionAlreadyCompletedException ex) {
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(Map.of("error", ex.getMessage()));
     }
 }

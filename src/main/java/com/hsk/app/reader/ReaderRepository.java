@@ -170,7 +170,10 @@ public class ReaderRepository {
             params.addAll(chunk);
             jdbcTemplate.query(
                     "SELECT entry_id, "
-                            + "MAX(CASE WHEN state != 'new' AND (interval_days >= 14 OR repetitions >= 3) THEN 2 "
+                            + "MAX(CASE WHEN state = 'review' AND ("
+                            + "interval_days >= 14 "
+                            + "OR (fsrs_stability IS NULL AND repetitions >= 3) "
+                            + "OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)) THEN 2 "
                             + "WHEN state != 'new' THEN 1 ELSE 0 END) AS status_rank "
                             + "FROM srs_cards WHERE profile_id = ? AND entry_id IN (" + placeholders
                             + ") GROUP BY entry_id",

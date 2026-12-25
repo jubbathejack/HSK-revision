@@ -103,12 +103,14 @@ public class ToneReferenceController {
      * @return WAV bytes with {@code audio/wav} content type, or HTTP 404 if missing
      */
     @GetMapping("/{id}/audio")
-    public ResponseEntity<byte[]> getReferenceAudio(@PathVariable @Min(1) long id) {
+    public ResponseEntity<org.springframework.core.io.Resource> getReferenceAudio(@PathVariable @Min(1) long id) {
         return toneReferenceService.getAudioWav(id)
                 .map(bytes -> ResponseEntity.ok()
                         .contentType(WAV_MEDIA_TYPE)
+                        .contentLength(bytes.length)
+                        .header("Accept-Ranges", "bytes")
                         .cacheControl(CacheControl.noStore())
-                        .body(bytes))
+                        .body((org.springframework.core.io.Resource) new org.springframework.core.io.ByteArrayResource(bytes)))
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
 

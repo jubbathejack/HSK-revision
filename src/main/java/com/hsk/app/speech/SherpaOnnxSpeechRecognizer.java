@@ -17,7 +17,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,9 +42,9 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
     private static final Pattern CONTROL_TAG_PATTERN = Pattern.compile("<\\|[^|]+\\|>");
 
     /**
-     * Guards one-time loading of native ONNX Runtime and sherpa-onnx JNI libraries per JVM process.
+     * Tracks successful one-time loading of native ONNX Runtime and sherpa-onnx JNI libraries per JVM.
      */
-    private static final AtomicBoolean NATIVE_LOADED = new AtomicBoolean(false);
+    private static boolean nativeLoaded = false;
 
     /**
      * Maximum time in seconds a request waits for an inference permit.
@@ -62,14 +62,24 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
     private final Semaphore inferenceSemaphore;
 
     /**
+     * Read/write lock preventing native recognizer release while JNI inference calls are in flight.
+     */
+    private final ReentrantReadWriteLock lifecycleLock = new ReentrantReadWriteLock();
+
+    /**
+     * Flag set during shutdown so new inference calls abort cleanly before acquiring the read lock.
+     */
+    private volatile boolean shuttingDown = false;
+
+    /**
      * Initialized sherpa-onnx recognizer instance, or {@code null} when unavailable.
      */
-    private OfflineRecognizer recognizer;
+    private volatile OfflineRecognizer recognizer;
 
     /**
      * Resolved model label reported by capabilities endpoint.
      */
-    private String modelName = "sense-voice-int8 (unavailable)";
+    private volatile String modelName = "sense-voice-int8 (unavailable)";
 
     /**
      * Constructs the sherpa-onnx speech recognizer bean.
@@ -127,6 +137,7 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
                     .setDecodingMethod("greedy_search")
                     .build();
             this.recognizer = new OfflineRecognizer(config);
+            this.shuttingDown = false;
             this.modelName = "sherpa-onnx/sense-voice-zh-int8";
             LOG.info("Initialized offline SenseVoice Mandarin ASR ({}, threads={}).",
                     modelFile.getFileName(), properties.getThreads());
@@ -137,17 +148,25 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
     }
 
     /**
-     * Releases native ONNX Runtime recognizer resources on application shutdown.
+     * Releases native ONNX Runtime recognizer resources on application shutdown after waiting for
+     * any in-flight JNI inference calls to finish.
      */
     @PreDestroy
     public void destroy() {
-        if (recognizer != null) {
-            try {
-                recognizer.release();
-            } catch (Exception ex) {
-                LOG.warn("Error releasing OfflineRecognizer: {}", ex.getMessage());
-            }
+        shuttingDown = true;
+        lifecycleLock.writeLock().lock();
+        try {
+            OfflineRecognizer current = recognizer;
             recognizer = null;
+            if (current != null) {
+                try {
+                    current.release();
+                } catch (Exception ex) {
+                    LOG.warn("Error releasing OfflineRecognizer: {}", ex.getMessage());
+                }
+            }
+        } finally {
+            lifecycleLock.writeLock().unlock();
         }
     }
 
@@ -156,7 +175,7 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
      */
     @Override
     public boolean isAvailable() {
-        return properties.isEnabled() && recognizer != null;
+        return properties.isEnabled() && !shuttingDown && recognizer != null;
     }
 
     /**
@@ -181,14 +200,23 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
             if (!acquired) {
                 throw new IllegalStateException("Speech recognizer is busy; please retry shortly.");
             }
-            OfflineStream stream = recognizer.createStream();
+            lifecycleLock.readLock().lock();
             try {
-                stream.acceptWaveform(samples, sampleRateHz);
-                recognizer.decode(stream);
-                OfflineRecognizerResult raw = recognizer.getResult(stream);
-                return parseResult(raw, (float) samples.length / sampleRateHz);
+                OfflineRecognizer current = recognizer;
+                if (shuttingDown || current == null) {
+                    throw new IllegalStateException("Offline speech recognition model is shutting down.");
+                }
+                OfflineStream stream = current.createStream();
+                try {
+                    stream.acceptWaveform(samples, sampleRateHz);
+                    current.decode(stream);
+                    OfflineRecognizerResult raw = current.getResult(stream);
+                    return parseResult(raw, (float) samples.length / sampleRateHz);
+                } finally {
+                    stream.release();
+                }
             } finally {
-                stream.release();
+                lifecycleLock.readLock().unlock();
             }
         } catch (InterruptedException ex) {
             Thread.currentThread().interrupt();
@@ -207,12 +235,14 @@ public class SherpaOnnxSpeechRecognizer implements SpeechRecognizer {
      * @param onnxSo path to {@code libonnxruntime.so}
      * @param jniSo path to {@code libsherpa-onnx-jni.so}
      */
-    private static void loadNativeLibrariesOnce(Path onnxSo, Path jniSo) {
-        if (NATIVE_LOADED.compareAndSet(false, true)) {
-            LibraryLoader.setAutoLoadEnabled(false);
-            System.load(onnxSo.toString());
-            System.load(jniSo.toString());
+    private static synchronized void loadNativeLibrariesOnce(Path onnxSo, Path jniSo) {
+        if (nativeLoaded) {
+            return;
         }
+        LibraryLoader.setAutoLoadEnabled(false);
+        System.load(onnxSo.toString());
+        System.load(jniSo.toString());
+        nativeLoaded = true;
     }
 
     /**

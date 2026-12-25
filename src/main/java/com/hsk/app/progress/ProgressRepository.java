@@ -4,6 +4,9 @@ import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.progress.ProgressModels.BackupEntryNote;
 import com.hsk.app.progress.ProgressModels.BackupHandwritingAttempt;
 import com.hsk.app.progress.ProgressModels.BackupLessonProgress;
+import com.hsk.app.progress.ProgressModels.BackupQuizAnswer;
+import com.hsk.app.progress.ProgressModels.BackupQuizSession;
+import com.hsk.app.progress.ProgressModels.BackupReviewLog;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
 import com.hsk.app.progress.ProgressModels.BackupToneReference;
@@ -21,6 +24,7 @@ import java.sql.Types;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -70,15 +74,27 @@ public class ProgressRepository {
      */
     public List<LevelMasteryDto> loadLevelMastery() {
         return jdbcTemplate.query(
-                "SELECT e.hsk_level, "
-                        + "COUNT(DISTINCT e.id) AS total_entries, "
-                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL THEN e.id END) AS enrolled_entries, "
-                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL AND c.state != 'new' "
-                        + "  AND (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS mastered_entries, "
-                        + "COUNT(DISTINCT CASE WHEN c.id IS NOT NULL AND c.state != 'new' "
-                        + "  AND NOT (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS learning_entries "
+                "WITH entry_status AS ("
+                        + "  SELECT entry_id, "
+                        + "    MAX(CASE "
+                        + "      WHEN state = 'review' AND ("
+                        + "        interval_days >= 14 "
+                        + "        OR (fsrs_stability IS NULL AND repetitions >= 3) "
+                        + "        OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)"
+                        + "      ) THEN 2 "
+                        + "      WHEN state != 'new' THEN 1 "
+                        + "      ELSE 0 END) AS status_rank "
+                        + "  FROM srs_cards "
+                        + "  WHERE profile_id = ? "
+                        + "  GROUP BY entry_id"
+                        + ") "
+                        + "SELECT e.hsk_level, "
+                        + "COUNT(e.id) AS total_entries, "
+                        + "COUNT(es.status_rank) AS enrolled_entries, "
+                        + "SUM(CASE WHEN es.status_rank = 2 THEN 1 ELSE 0 END) AS mastered_entries, "
+                        + "SUM(CASE WHEN es.status_rank = 1 THEN 1 ELSE 0 END) AS learning_entries "
                         + "FROM hsk_entries e "
-                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
+                        + "LEFT JOIN entry_status es ON es.entry_id = e.id "
                         + "GROUP BY e.hsk_level ORDER BY e.hsk_level ASC",
                 (rs, rowNum) -> {
                     long total = rs.getLong("total_entries");
@@ -178,7 +194,11 @@ public class ProgressRepository {
                 rs -> {
                     String day = rs.getString("d");
                     if (day != null && day.length() == 10) {
-                        activeDates.add(LocalDate.parse(day));
+                        try {
+                            activeDates.add(LocalDate.parse(day));
+                        } catch (DateTimeParseException ignored) {
+                            // Ignore malformed historical date strings when computing streak.
+                        }
                     }
                 },
                 profileId,
@@ -387,7 +407,7 @@ public class ProgressRepository {
                 entryId,
                 card.cardType(),
                 card.state(),
-                Math.clamp(card.easeFactor(), 1.3, 3.0),
+                clampFinite(card.easeFactor(), 1.3, 3.0, 2.5),
                 card.intervalDays(),
                 card.repetitions(),
                 card.lapses(),
@@ -400,26 +420,37 @@ public class ProgressRepository {
     }
 
     /**
-     * Inserts a restored handwriting attempt if the target character exists in {@code hanzi_characters}.
+     * Idempotently inserts a restored handwriting attempt if the target character exists in
+     * {@code hanzi_characters} and no identical attempt already exists for the active profile.
      *
      * @param attempt backup handwriting attempt
-     * @return number of inserted rows
+     * @return number of inserted rows ({@code 0} if already present or character missing)
      */
     public int insertBackupHandwritingAttempt(BackupHandwritingAttempt attempt) {
+        long profileId = ProfileContext.currentProfileId();
         return jdbcTemplate.update(
                 "INSERT INTO handwriting_attempts "
                         + "(profile_id, char_utf8, mode, stroke_count_expected, stroke_count_actual, "
                         + "order_matched, score, passed, attempted_at) "
-                        + "SELECT ?, char_utf8, ?, ?, ?, ?, ?, ?, ? FROM hanzi_characters WHERE char_utf8 = ?",
-                ProfileContext.currentProfileId(),
+                        + "SELECT ?, char_utf8, ?, ?, ?, ?, ?, ?, ? FROM hanzi_characters "
+                        + "WHERE char_utf8 = ? "
+                        + "AND NOT EXISTS ("
+                        + "  SELECT 1 FROM handwriting_attempts "
+                        + "  WHERE profile_id = ? AND char_utf8 = ? AND mode = ? AND attempted_at = ?"
+                        + ")",
+                profileId,
                 attempt.mode(),
                 attempt.strokeCountExpected(),
                 attempt.strokeCountActual(),
                 attempt.orderMatched() ? 1 : 0,
-                attempt.score(),
+                clampFinite(attempt.score(), 0.0, 1.0, 0.0),
                 attempt.passed() ? 1 : 0,
                 attempt.attemptedAt(),
-                attempt.charUtf8());
+                attempt.charUtf8(),
+                profileId,
+                attempt.charUtf8(),
+                attempt.mode(),
+                attempt.attemptedAt());
     }
 
     /**
@@ -495,7 +526,7 @@ public class ProgressRepository {
         long lessonId = ids.get(0);
         String passedJson = objectMapper.writeValueAsString(
                 new ArrayList<>(new LinkedHashSet<>(item.handwritingPassedChars())));
-        double clampedScore = Math.clamp(item.bestQuizScore(), 0.0, 1.0);
+        double clampedScore = clampFinite(item.bestQuizScore(), 0.0, 1.0, 0.0);
         return jdbcTemplate.update(
                 "INSERT INTO lesson_progress "
                         + "(profile_id, lesson_id, status, current_step, vocab_reviewed, grammar_reviewed, "
@@ -762,7 +793,7 @@ public class ProgressRepository {
             ps.setInt(9, ref.syllableCount());
             ps.setDouble(10, ref.durationSeconds());
             ps.setDouble(11, ref.utteranceSpanSemitones());
-            ps.setDouble(12, Math.clamp(ref.baselineToneScore(), 0.0, 1.0));
+            ps.setDouble(12, clampFinite(ref.baselineToneScore(), 0.0, 1.0, 0.0));
             ps.setInt(13, ref.enabled() ? 1 : 0);
             ps.setString(14, ref.createdAt());
             return ps;
@@ -804,7 +835,7 @@ public class ProgressRepository {
                     } else {
                         ps.setInt(20, syl.baselineDetectedTone());
                     }
-                    ps.setDouble(21, Math.clamp(syl.baselineToneScore(), 0.0, 1.0));
+                    ps.setDouble(21, clampFinite(syl.baselineToneScore(), 0.0, 1.0, 0.0));
                     return ps;
                 });
             }
@@ -1042,6 +1073,234 @@ public class ProgressRepository {
     }
 
     /**
+     * Exports all SRS review logs for the active profile keyed by portable card identity
+     * {@code (simplified, hskLevel, cardType)}.
+     *
+     * @return list of portable review log backup records
+     */
+    public List<BackupReviewLog> exportReviewLogs() {
+        return jdbcTemplate.query(
+                "SELECT e.simplified, e.hsk_level, c.card_type, rl.rating, rl.response_time_ms, rl.reviewed_at "
+                        + "FROM review_logs rl "
+                        + "INNER JOIN srs_cards c ON c.id = rl.card_id "
+                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE rl.profile_id = ? "
+                        + "ORDER BY rl.id ASC",
+                (rs, rowNum) -> new BackupReviewLog(
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("card_type"),
+                        rs.getInt("rating"),
+                        rs.getLong("response_time_ms"),
+                        rs.getString("reviewed_at")),
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Idempotently inserts a restored SRS review log row matched by {@code (simplified, hskLevel, cardType)}
+     * and deduplicated on {@code (profile_id, card_id, reviewed_at)}.
+     *
+     * @param log backup review log record
+     * @return number of inserted rows ({@code 0} if card is missing or row already exists)
+     */
+    public int insertBackupReviewLog(BackupReviewLog log) {
+        long profileId = ProfileContext.currentProfileId();
+        List<Long> cardIds = jdbcTemplate.queryForList(
+                "SELECT c.id FROM srs_cards c "
+                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND e.simplified = ? AND e.hsk_level = ? AND c.card_type = ? "
+                        + "ORDER BY c.id ASC LIMIT 1",
+                Long.class,
+                profileId,
+                log.simplified(),
+                log.hskLevel(),
+                log.cardType());
+        if (cardIds.isEmpty()) {
+            return 0;
+        }
+        long cardId = cardIds.get(0);
+        return jdbcTemplate.update(
+                "INSERT INTO review_logs (profile_id, card_id, rating, response_time_ms, reviewed_at) "
+                        + "SELECT ?, ?, ?, ?, ? "
+                        + "WHERE NOT EXISTS ("
+                        + "  SELECT 1 FROM review_logs WHERE profile_id = ? AND card_id = ? AND reviewed_at = ?"
+                        + ")",
+                profileId,
+                cardId,
+                Math.clamp(log.rating(), 1, 4),
+                Math.max(0L, log.responseTimeMs()),
+                log.reviewedAt(),
+                profileId,
+                cardId,
+                log.reviewedAt());
+    }
+
+    /**
+     * Exports all quiz and timed mock HSK exam sessions (including graded answers) for the active
+     * profile using portable natural keys.
+     *
+     * @return list of portable quiz session backup records
+     */
+    public List<BackupQuizSession> exportQuizSessions() {
+        long profileId = ProfileContext.currentProfileId();
+        Map<Long, List<BackupQuizAnswer>> answersBySession = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT qa.session_id, e.simplified, e.hsk_level, qa.question_type, qa.prompt_text, "
+                        + "qa.expected_answer, qa.submitted_answer, qa.is_correct, qa.answered_at "
+                        + "FROM quiz_answers qa "
+                        + "INNER JOIN quiz_sessions qs ON qs.id = qa.session_id "
+                        + "INNER JOIN hsk_entries e ON e.id = qa.entry_id "
+                        + "WHERE qs.profile_id = ? "
+                        + "ORDER BY qa.session_id ASC, qa.id ASC",
+                rs -> {
+                    long sessionId = rs.getLong("session_id");
+                    answersBySession.computeIfAbsent(sessionId, ignored -> new ArrayList<>())
+                            .add(new BackupQuizAnswer(
+                                    rs.getString("simplified"),
+                                    rs.getInt("hsk_level"),
+                                    rs.getString("question_type"),
+                                    rs.getString("prompt_text"),
+                                    rs.getString("expected_answer"),
+                                    rs.getString("submitted_answer"),
+                                    rs.getInt("is_correct") != 0,
+                                    rs.getString("answered_at")));
+                },
+                profileId);
+
+        return jdbcTemplate.query(
+                "SELECT qs.id, qs.hsk_level_filter, qs.quiz_mode, qs.total_questions, qs.correct_count, "
+                        + "qs.started_at, qs.completed_at, l.slug AS lesson_slug, "
+                        + "qs.time_limit_seconds, qs.elapsed_seconds, qs.section_scores_json "
+                        + "FROM quiz_sessions qs "
+                        + "LEFT JOIN lessons l ON l.id = qs.lesson_id "
+                        + "WHERE qs.profile_id = ? "
+                        + "ORDER BY qs.id ASC",
+                (rs, rowNum) -> {
+                    long id = rs.getLong("id");
+                    int rawTimeLimit = rs.getInt("time_limit_seconds");
+                    Integer timeLimit = rs.wasNull() ? null : rawTimeLimit;
+                    int rawElapsed = rs.getInt("elapsed_seconds");
+                    Integer elapsed = rs.wasNull() ? null : rawElapsed;
+                    return new BackupQuizSession(
+                            rs.getInt("hsk_level_filter"),
+                            rs.getString("quiz_mode"),
+                            rs.getInt("total_questions"),
+                            rs.getInt("correct_count"),
+                            rs.getString("started_at"),
+                            rs.getString("completed_at"),
+                            rs.getString("lesson_slug"),
+                            timeLimit,
+                            elapsed,
+                            rs.getString("section_scores_json"),
+                            List.copyOf(answersBySession.getOrDefault(id, List.of())));
+                },
+                profileId);
+    }
+
+    /**
+     * Idempotently inserts a restored quiz or mock exam session (and its child answers) when no
+     * session with the same {@code (quiz_mode, started_at)} exists for the active profile.
+     *
+     * @param session backup quiz session record
+     * @return {@code 1} if inserted, or {@code 0} if already present
+     */
+    public int insertBackupQuizSession(BackupQuizSession session) {
+        long profileId = ProfileContext.currentProfileId();
+        Long existing = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM quiz_sessions WHERE profile_id = ? AND quiz_mode = ? AND started_at = ?",
+                Long.class,
+                profileId,
+                session.quizMode(),
+                session.startedAt());
+        if (existing != null && existing > 0) {
+            return 0;
+        }
+        Long lessonId = null;
+        if (session.lessonSlug() != null && !session.lessonSlug().isBlank()) {
+            List<Long> lessonIds = jdbcTemplate.queryForList(
+                    "SELECT id FROM lessons WHERE slug = ? LIMIT 1",
+                    Long.class,
+                    session.lessonSlug().trim());
+            if (!lessonIds.isEmpty()) {
+                lessonId = lessonIds.get(0);
+            }
+        }
+        Long finalLessonId = lessonId;
+        String completedAt = (session.completedAt() == null || session.completedAt().isBlank())
+                ? null
+                : session.completedAt().trim();
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        int inserted = jdbcTemplate.update(con -> {
+            PreparedStatement ps = con.prepareStatement(
+                    "INSERT INTO quiz_sessions "
+                            + "(profile_id, hsk_level_filter, quiz_mode, total_questions, correct_count, "
+                            + "started_at, completed_at, lesson_id, time_limit_seconds, elapsed_seconds, "
+                            + "section_scores_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    new String[]{"id"});
+            ps.setLong(1, profileId);
+            ps.setInt(2, session.hskLevelFilter());
+            ps.setString(3, session.quizMode());
+            ps.setInt(4, session.totalQuestions());
+            ps.setInt(5, Math.min(session.correctCount(), session.totalQuestions()));
+            ps.setString(6, session.startedAt());
+            if (completedAt == null) {
+                ps.setNull(7, Types.VARCHAR);
+            } else {
+                ps.setString(7, completedAt);
+            }
+            if (finalLessonId == null) {
+                ps.setNull(8, Types.INTEGER);
+            } else {
+                ps.setLong(8, finalLessonId);
+            }
+            if (session.timeLimitSeconds() == null) {
+                ps.setNull(9, Types.INTEGER);
+            } else {
+                ps.setInt(9, Math.max(0, session.timeLimitSeconds()));
+            }
+            if (session.elapsedSeconds() == null) {
+                ps.setNull(10, Types.INTEGER);
+            } else {
+                ps.setInt(10, Math.max(0, session.elapsedSeconds()));
+            }
+            if (session.sectionScoresJson() == null) {
+                ps.setNull(11, Types.VARCHAR);
+            } else {
+                ps.setString(11, session.sectionScoresJson());
+            }
+            return ps;
+        }, keyHolder);
+
+        Number key = keyHolder.getKey();
+        if (key != null && session.answers() != null) {
+            long sessionId = key.longValue();
+            for (BackupQuizAnswer ans : session.answers()) {
+                List<Long> entryIds = jdbcTemplate.queryForList(
+                        "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                        Long.class,
+                        ans.simplified(),
+                        ans.hskLevel());
+                if (entryIds.isEmpty()) {
+                    continue;
+                }
+                jdbcTemplate.update(
+                        "INSERT INTO quiz_answers "
+                                + "(session_id, entry_id, question_type, prompt_text, expected_answer, "
+                                + "submitted_answer, is_correct, answered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        sessionId,
+                        entryIds.get(0),
+                        ans.questionType(),
+                        ans.promptText(),
+                        ans.expectedAnswer(),
+                        ans.submittedAnswer(),
+                        ans.correct() ? 1 : 0,
+                        ans.answeredAt());
+            }
+        }
+        return inserted;
+    }
+
+    /**
      * Reads a nullable {@code REAL} column as a boxed {@link Double}.
      *
      * @param rs JDBC result set
@@ -1062,6 +1321,20 @@ public class ProgressRepository {
      */
     private Double sanitizeFiniteDouble(Double value) {
         return (value == null || !Double.isFinite(value)) ? null : value;
+    }
+
+    /**
+     * Clamps a finite double to {@code [min, max]}, substituting {@code fallback} if {@code NaN} or
+     * infinite.
+     *
+     * @param value candidate double
+     * @param min inclusive lower bound
+     * @param max inclusive upper bound
+     * @param fallback default value when {@code value} is non-finite
+     * @return bounded finite double
+     */
+    private double clampFinite(double value, double min, double max, double fallback) {
+        return Double.isFinite(value) ? Math.clamp(value, min, max) : fallback;
     }
 
     /**

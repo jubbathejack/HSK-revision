@@ -222,14 +222,137 @@ export function createLessonsController(deps) {
     scrollToTop();
   }
 
+  let searchDebounceTimer = null;
+  let directoryResultsHost = null;
+
+  function clearSearchDebounce() {
+    if (searchDebounceTimer !== null) {
+      window.clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = null;
+    }
+  }
+
+  function renderDirectoryResults() {
+    const host = directoryResultsHost;
+    const data = state.directoryData;
+    if (!host || !data) {
+      return;
+    }
+    clearNode(host);
+
+    const queryLower = state.searchQuery.trim().toLowerCase();
+    const filtered = (data.lessons || []).filter((lesson) => {
+      if (state.statusFilter !== 'all' && lesson.progress?.status !== state.statusFilter) {
+        return false;
+      }
+      if (!queryLower) {
+        return true;
+      }
+      const haystack = `${lesson.title} ${lesson.summary} unit ${lesson.lessonNumber} hsk ${formatHskLevel(lesson.hskLevel)}`.toLowerCase();
+      return haystack.includes(queryLower);
+    });
+
+    if (filtered.length === 0) {
+      host.appendChild(el('div', { className: 'card' }, [
+        el('p', { className: 'muted' }, ['No lessons match the current filter.']),
+      ]));
+      return;
+    }
+
+    const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
+    if (state.page >= totalPages) {
+      state.page = totalPages - 1;
+    }
+    const startIdx = state.page * state.pageSize;
+    const pageItems = filtered.slice(startIdx, startIdx + state.pageSize);
+
+    const grid = el('div', { className: 'lesson-grid' });
+    for (const lesson of pageItems) {
+      const prog = lesson.progress || { status: 'not_started', currentStep: 0, attemptsCount: 0, bestQuizScore: 0 };
+      const dots = el('div', { className: 'lesson-step-dots' });
+      for (let i = 0; i < 5; i++) {
+        let dotCls = 'step-dot';
+        if (prog.status === 'completed' || i < prog.currentStep) {
+          dotCls += ' done';
+        } else if (prog.status === 'in_progress' && i === prog.currentStep) {
+          dotCls += ' current';
+        }
+        dots.appendChild(el('span', { className: dotCls }));
+      }
+
+      const metaRight = prog.attemptsCount > 0
+        ? `Best: ${Math.round(prog.bestQuizScore * 100)}%`
+        : `~${lesson.estimatedMinutes} min`;
+
+      const card = el('article', {
+        className: 'card lesson-card',
+        tabIndex: 0,
+        onClick: () => openLesson(lesson.id),
+      }, [
+        el('div', { className: 'lesson-card-header' }, [
+          el('div', { className: 'lesson-card-badges' }, [
+            hskBadge(lesson.hskLevel),
+            el('span', { className: 'pill' }, [`Unit ${lesson.lessonNumber}`]),
+          ]),
+          el('span', { className: `pill ${statusClass(prog.status)}` }, [statusLabel(prog.status)]),
+        ]),
+        el('h3', { className: 'lesson-card-title' }, [lesson.title]),
+        el('p', { className: 'lesson-card-summary' }, [lesson.summary]),
+        dots,
+        el('div', { className: 'lesson-card-meta' }, [
+          el('span', {}, [`${lesson.wordCount} words · ${lesson.newCharCount} new chars`]),
+          el('span', {}, [metaRight]),
+        ]),
+      ]);
+      card.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          openLesson(lesson.id);
+        }
+      });
+      grid.appendChild(card);
+    }
+
+    host.appendChild(grid);
+    if (totalPages > 1) {
+      const pagRow = el('div', { className: 'pagination-row lesson-pagination' });
+      if (state.page > 0) {
+        pagRow.appendChild(el('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onClick: () => {
+            state.page = Math.max(0, state.page - 1);
+            renderDirectoryResults();
+          },
+        }, ['Previous']));
+      }
+      pagRow.appendChild(el('span', { className: 'pagination-meta' }, [
+        `Page ${state.page + 1} of ${totalPages} (${filtered.length} lessons)`,
+      ]));
+      if (state.page + 1 < totalPages) {
+        pagRow.appendChild(el('button', {
+          type: 'button',
+          className: 'btn secondary',
+          onClick: () => {
+            state.page = Math.min(totalPages - 1, state.page + 1);
+            renderDirectoryResults();
+          },
+        }, ['Next']));
+      }
+      host.appendChild(pagRow);
+    }
+  }
+
   function renderDirectory() {
     const root = getRoot();
     if (!root) return;
+    clearSearchDebounce();
     clearNode(root);
 
     const stack = el('div', { className: 'lesson-directory-stack' });
     const data = state.directoryData;
     if (!data) {
+      directoryResultsHost = null;
       stack.appendChild(el('p', { className: 'muted' }, ['Loading HSK 3.0 lessons...']));
       root.appendChild(stack);
       return;
@@ -262,7 +385,7 @@ export function createLessonsController(deps) {
     statusSelect.addEventListener('change', () => {
       state.statusFilter = statusSelect.value;
       state.page = 0;
-      renderDirectory();
+      renderDirectoryResults();
     });
 
     const searchInput = el('input', {
@@ -275,7 +398,11 @@ export function createLessonsController(deps) {
     searchInput.addEventListener('input', () => {
       state.searchQuery = searchInput.value;
       state.page = 0;
-      renderDirectory();
+      clearSearchDebounce();
+      searchDebounceTimer = window.setTimeout(() => {
+        searchDebounceTimer = null;
+        renderDirectoryResults();
+      }, 120);
     });
 
     const toolbar = el('div', { className: 'card toolbar lesson-filter-toolbar' }, [
@@ -355,113 +482,15 @@ export function createLessonsController(deps) {
     }
 
     stack.appendChild(toolbar);
-
-    const queryLower = state.searchQuery.trim().toLowerCase();
-    const filtered = (data.lessons || []).filter((lesson) => {
-      if (state.statusFilter !== 'all' && lesson.progress?.status !== state.statusFilter) {
-        return false;
-      }
-      if (!queryLower) {
-        return true;
-      }
-      const haystack = `${lesson.title} ${lesson.summary} unit ${lesson.lessonNumber} hsk ${formatHskLevel(lesson.hskLevel)}`.toLowerCase();
-      return haystack.includes(queryLower);
-    });
-
-    if (filtered.length === 0) {
-      stack.appendChild(el('div', { className: 'card' }, [
-        el('p', { className: 'muted' }, ['No lessons match the current filter.']),
-      ]));
-      root.appendChild(stack);
-      return;
-    }
-
-    const totalPages = Math.max(1, Math.ceil(filtered.length / state.pageSize));
-    if (state.page >= totalPages) {
-      state.page = totalPages - 1;
-    }
-    const startIdx = state.page * state.pageSize;
-    const pageItems = filtered.slice(startIdx, startIdx + state.pageSize);
-
-    const grid = el('div', { className: 'lesson-grid' });
-    for (const lesson of pageItems) {
-      const prog = lesson.progress || { status: 'not_started', currentStep: 0, attemptsCount: 0, bestQuizScore: 0 };
-      const dots = el('div', { className: 'lesson-step-dots' });
-      for (let i = 0; i < 5; i++) {
-        let dotCls = 'step-dot';
-        if (prog.status === 'completed' || i < prog.currentStep) {
-          dotCls += ' done';
-        } else if (prog.status === 'in_progress' && i === prog.currentStep) {
-          dotCls += ' current';
-        }
-        dots.appendChild(el('span', { className: dotCls }));
-      }
-
-      const metaRight = prog.attemptsCount > 0
-        ? `Best: ${Math.round(prog.bestQuizScore * 100)}%`
-        : `~${lesson.estimatedMinutes} min`;
-
-      const card = el('article', {
-        className: 'card lesson-card',
-        tabIndex: 0,
-        onClick: () => openLesson(lesson.id),
-      }, [
-        el('div', { className: 'lesson-card-header' }, [
-          el('div', { className: 'lesson-card-badges' }, [
-            hskBadge(lesson.hskLevel),
-            el('span', { className: 'pill' }, [`Unit ${lesson.lessonNumber}`]),
-          ]),
-          el('span', { className: `pill ${statusClass(prog.status)}` }, [statusLabel(prog.status)]),
-        ]),
-        el('h3', { className: 'lesson-card-title' }, [lesson.title]),
-        el('p', { className: 'lesson-card-summary' }, [lesson.summary]),
-        dots,
-        el('div', { className: 'lesson-card-meta' }, [
-          el('span', {}, [`${lesson.wordCount} words · ${lesson.newCharCount} new chars`]),
-          el('span', {}, [metaRight]),
-        ]),
-      ]);
-      card.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Enter' || ev.key === ' ') {
-          ev.preventDefault();
-          openLesson(lesson.id);
-        }
-      });
-      grid.appendChild(card);
-    }
-
-    stack.appendChild(grid);
-    if (totalPages > 1) {
-      const pagRow = el('div', { className: 'pagination-row lesson-pagination' });
-      if (state.page > 0) {
-        pagRow.appendChild(el('button', {
-          type: 'button',
-          className: 'btn secondary',
-          onClick: () => {
-            state.page = Math.max(0, state.page - 1);
-            renderDirectory();
-          },
-        }, ['Previous']));
-      }
-      pagRow.appendChild(el('span', { className: 'pagination-meta' }, [
-        `Page ${state.page + 1} of ${totalPages} (${filtered.length} lessons)`,
-      ]));
-      if (state.page + 1 < totalPages) {
-        pagRow.appendChild(el('button', {
-          type: 'button',
-          className: 'btn secondary',
-          onClick: () => {
-            state.page = Math.min(totalPages - 1, state.page + 1);
-            renderDirectory();
-          },
-        }, ['Next']));
-      }
-      stack.appendChild(pagRow);
-    }
+    directoryResultsHost = el('div', { className: 'lesson-results-host' });
+    stack.appendChild(directoryResultsHost);
     root.appendChild(stack);
+    renderDirectoryResults();
   }
 
   function renderPlayer() {
+    clearSearchDebounce();
+    directoryResultsHost = null;
     const root = getRoot();
     if (!root || !state.activeLesson) return;
     clearNode(root);

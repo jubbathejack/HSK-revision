@@ -512,7 +512,7 @@ class OptionsIntegrationGlueTest {
                                         "promptText", q0.get("promptText").asString(),
                                         "submittedAnswer", q0.get("options").get(0).asString()))))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalQuestions").value(1));
+                .andExpect(jsonPath("$.totalQuestions").value(4));
 
         // 2. Valid list-scoped quiz with level omitted in JSON
         MvcResult omittedLevelRes = mockMvc.perform(post("/api/practice/start")
