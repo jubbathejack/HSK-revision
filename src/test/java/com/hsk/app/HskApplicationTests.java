@@ -21,6 +21,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -993,7 +994,10 @@ class HskApplicationTests {
         String primaryPinyin = entryDetailJson.get("readings").get(0).get("pinyinTone").asString();
         assertFalse(dq0.get("promptText").asString().contains(simplified));
         assertFalse(dq0.get("hintText").asString().contains(simplified));
-        assertFalse(dq0.get("hintText").asString().contains(primaryPinyin));
+        String hintText = dq0.get("hintText").asString();
+        assertTrue(hintText.startsWith("听写 Dictation — "));
+        assertFalse(Pattern.compile("(?<![\\p{L}])" + Pattern.quote(primaryPinyin) + "(?![\\p{L}])")
+                .matcher(hintText).find());
 
         List<JsonNode> dictPassStrokes = new ArrayList<>();
         for (JsonNode chObj : entryDetailJson.get("characters")) {
