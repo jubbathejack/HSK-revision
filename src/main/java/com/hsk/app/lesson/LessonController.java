@@ -130,4 +130,18 @@ public class LessonController {
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }
+
+    /**
+     * Maps duplicate lesson checkpoint quiz submissions to HTTP 409 Conflict.
+     *
+     * @param ex already-completed session exception
+     * @return HTTP 409 error payload
+     */
+    @org.springframework.web.bind.annotation.ExceptionHandler(
+            com.hsk.app.practice.PracticeService.QuizSessionAlreadyCompletedException.class)
+    public ResponseEntity<java.util.Map<String, String>> handleSessionCompleted(
+            com.hsk.app.practice.PracticeService.QuizSessionAlreadyCompletedException ex) {
+        return ResponseEntity.status(org.springframework.http.HttpStatus.CONFLICT)
+                .body(java.util.Map.of("error", ex.getMessage()));
+    }
 }

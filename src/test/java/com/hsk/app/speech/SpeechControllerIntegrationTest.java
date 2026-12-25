@@ -221,7 +221,7 @@ class SpeechControllerIntegrationTest {
                 .andExpect(jsonPath("$.totalQuestions").value(2))
                 .andExpect(jsonPath("$.results[0].correct").value(q1Passed))
                 .andExpect(jsonPath("$.results[1].correct").value(false))
-                .andExpect(jsonPath("$.results[1].submittedAnswer").value("(speech attempt mismatch)"));
+                .andExpect(jsonPath("$.results[1].submittedAnswer").value("(speech attempt already used)"));
 
         // 5. Verify Progress summary reflects speech attempts, streak, and weak item speechFails
         mockMvc.perform(get("/api/progress/summary"))

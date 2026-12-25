@@ -14,8 +14,9 @@ export async function getSpeechCapabilities(forceRefresh = false) {
   }
   try {
     cachedCapabilities = await apiRequest('/api/speech/capabilities');
+    return cachedCapabilities;
   } catch (_err) {
-    cachedCapabilities = {
+    return {
       enabled: false,
       modelLoaded: false,
       modelName: 'unavailable',
@@ -26,7 +27,12 @@ export async function getSpeechCapabilities(forceRefresh = false) {
       activeReferenceCount: 0,
     };
   }
-  return cachedCapabilities;
+}
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('online', () => {
+    cachedCapabilities = null;
+  });
 }
 
 /**
@@ -162,6 +168,7 @@ export class SpeechRecorder {
     this.muteGain = null;
     this.chunks = [];
     this.recording = false;
+    this.aborted = false;
     this.autoStopTimer = null;
   }
 
@@ -171,62 +178,85 @@ export class SpeechRecorder {
       throw new Error('Microphone capture requires HTTPS and a supported browser.');
     }
 
+    this.aborted = false;
     this.chunks = [];
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
+    try {
+      this.stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (this.aborted) {
+        this.cleanupNodes();
+        return;
+      }
 
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    this.audioCtx = new AudioCtx();
-    if (this.audioCtx.state === 'suspended') {
-      await this.audioCtx.resume();
-    }
-
-    this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
-    this.muteGain = this.audioCtx.createGain();
-    this.muteGain.gain.value = 0;
-    this.muteGain.connect(this.audioCtx.destination);
-
-    const handleChunk = (samples) => {
-      if (!this.recording) return;
-      this.chunks.push(samples);
-      if (this.onLevel) {
-        let sumSq = 0;
-        for (let i = 0; i < samples.length; i++) {
-          sumSq += samples[i] * samples[i];
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      this.audioCtx = new AudioCtx();
+      if (this.audioCtx.state === 'suspended') {
+        await this.audioCtx.resume();
+        if (this.aborted) {
+          this.cleanupNodes();
+          return;
         }
-        const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
-        this.onLevel(Math.min(1, rms * 5));
       }
-    };
 
-    if (this.audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
-      await this.audioCtx.audioWorklet.addModule('/js/pcm-worklet.js');
-      this.workletNode = new AudioWorkletNode(this.audioCtx, 'hsk-pcm-processor');
-      this.workletNode.port.onmessage = (ev) => handleChunk(ev.data);
-      this.sourceNode.connect(this.workletNode);
-      this.workletNode.connect(this.muteGain);
-    } else {
-      this.scriptNode = this.audioCtx.createScriptProcessor(2048, 1, 1);
-      this.scriptNode.onaudioprocess = (ev) => {
-        const input = ev.inputBuffer.getChannelData(0);
-        handleChunk(new Float32Array(input));
+      this.sourceNode = this.audioCtx.createMediaStreamSource(this.stream);
+      this.muteGain = this.audioCtx.createGain();
+      this.muteGain.gain.value = 0;
+      this.muteGain.connect(this.audioCtx.destination);
+
+      const handleChunk = (samples) => {
+        if (!this.recording) return;
+        this.chunks.push(samples);
+        if (this.onLevel) {
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i++) {
+            sumSq += samples[i] * samples[i];
+          }
+          const rms = Math.sqrt(sumSq / Math.max(1, samples.length));
+          this.onLevel(Math.min(1, rms * 5));
+        }
       };
-      this.sourceNode.connect(this.scriptNode);
-      this.scriptNode.connect(this.muteGain);
-    }
 
-    this.recording = true;
-    this.autoStopTimer = window.setTimeout(() => {
-      if (this.recording && this.onAutoStop) {
-        this.onAutoStop();
+      if (this.audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        await this.audioCtx.audioWorklet.addModule('/js/pcm-worklet.js');
+        if (this.aborted) {
+          this.cleanupNodes();
+          return;
+        }
+        this.workletNode = new AudioWorkletNode(this.audioCtx, 'hsk-pcm-processor');
+        this.workletNode.port.onmessage = (ev) => handleChunk(ev.data);
+        this.sourceNode.connect(this.workletNode);
+        this.workletNode.connect(this.muteGain);
+      } else {
+        this.scriptNode = this.audioCtx.createScriptProcessor(2048, 1, 1);
+        this.scriptNode.onaudioprocess = (ev) => {
+          const input = ev.inputBuffer.getChannelData(0);
+          handleChunk(new Float32Array(input));
+        };
+        this.sourceNode.connect(this.scriptNode);
+        this.scriptNode.connect(this.muteGain);
       }
-    }, this.maxDurationSeconds * 1000);
+
+      if (this.aborted) {
+        this.cleanupNodes();
+        return;
+      }
+
+      this.recording = true;
+      this.autoStopTimer = window.setTimeout(() => {
+        if (this.recording && this.onAutoStop) {
+          this.onAutoStop();
+        }
+      }, this.maxDurationSeconds * 1000);
+    } catch (err) {
+      this.cleanupNodes();
+      throw err;
+    }
   }
 
   async stop() {
@@ -241,6 +271,7 @@ export class SpeechRecorder {
   }
 
   abort() {
+    this.aborted = true;
     this.recording = false;
     this.chunks = [];
     this.cleanupNodes();

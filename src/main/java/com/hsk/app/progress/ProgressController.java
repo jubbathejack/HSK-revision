@@ -3,7 +3,11 @@ package com.hsk.app.progress;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
 import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
+import com.hsk.app.progress.ProgressService.InvalidBackupException;
 import jakarta.validation.Valid;
+import java.util.Map;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -60,5 +64,16 @@ public class ProgressController {
     @PostMapping("/import")
     public ProgressImportResult importBackup(@Valid @RequestBody ProgressBackupPayload payload) {
         return progressService.importBackup(payload);
+    }
+
+    /**
+     * Maps malformed backup timestamps or non-finite numeric fields to HTTP 400 Bad Request.
+     *
+     * @param ex invalid backup exception
+     * @return HTTP 400 JSON error body
+     */
+    @ExceptionHandler(InvalidBackupException.class)
+    public ResponseEntity<Map<String, String>> handleInvalidBackup(InvalidBackupException ex) {
+        return ResponseEntity.badRequest().body(Map.of("error", ex.getMessage()));
     }
 }

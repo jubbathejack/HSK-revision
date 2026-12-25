@@ -347,7 +347,7 @@ class HskApplicationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(submitBody))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalQuestions").value(1));
+                .andExpect(jsonPath("$.totalQuestions").value(3));
 
         mockMvc.perform(get("/api/progress/summary"))
                 .andExpect(status().isOk())
@@ -754,7 +754,7 @@ class HskApplicationTests {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(submitBody))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalQuestions").value(1));
+                .andExpect(jsonPath("$.totalQuestions").value(3));
     }
 
     @Test
@@ -886,11 +886,14 @@ class HskApplicationTests {
         JsonNode hwQuizJson = objectMapper.readTree(hwQuizStart.getResponse().getContentAsString());
         long hwSessionId = hwQuizJson.get("sessionId").asLong();
         JsonNode multiCharQuestion = null;
-        for (JsonNode q : hwQuizJson.get("questions")) {
+        int multiCharIdx = -1;
+        for (int i = 0; i < hwQuizJson.get("questions").size(); i++) {
+            JsonNode q = hwQuizJson.get("questions").get(i);
             assertEquals("handwriting", q.get("questionType").asString());
             assertEquals(q.get("targetCharacters").size(), q.get("targetCharacterCount").asInt());
             if (q.get("targetCharacterCount").asInt() >= 2 && multiCharQuestion == null) {
                 multiCharQuestion = q;
+                multiCharIdx = i;
             }
         }
         assertTrue(multiCharQuestion != null, "Expected at least one multi-character Level 7 handwriting question");
@@ -912,25 +915,52 @@ class HskApplicationTests {
         hwPassAns.put("targetCharacter", multiCharQuestion.get("targetCharacter").asString());
         hwPassAns.put("characterStrokes", passCharStrokes);
 
-        List<Object> failCharStrokes = new ArrayList<>(passCharStrokes);
-        failCharStrokes.set(0, List.of());
-        Map<String, Object> hwFailAns = new HashMap<>(hwPassAns);
+        mockMvc.perform(post("/api/practice/submit")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(objectMapper.writeValueAsString(Map.of(
+                                "sessionId", hwSessionId,
+                                "answers", List.of(hwPassAns)))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalQuestions").value(hwQuizJson.get("questions").size()))
+                .andExpect(jsonPath("$.correctCount").value(1))
+                .andExpect(jsonPath("$.results[" + multiCharIdx + "].correct").value(true))
+                .andExpect(jsonPath("$.results[" + multiCharIdx + "].characterResults.length()")
+                        .value(multiCharQuestion.get("targetCharacterCount").asInt()));
+
+        // Separate session verifies failing character stroke breakdown
+        MvcResult hwFailStart = mockMvc.perform(post("/api/practice/start")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":7,\"mode\":\"handwriting\",\"count\":1,\"focusWeak\":false}"))
+                .andExpect(status().isOk())
+                .andReturn();
+        JsonNode hwFailJson = objectMapper.readTree(hwFailStart.getResponse().getContentAsString());
+        long hwFailSessionId = hwFailJson.get("sessionId").asLong();
+        JsonNode hfq0 = hwFailJson.get("questions").get(0);
+        List<Object> failCharStrokes = new ArrayList<>();
+        for (int i = 0; i < hfq0.get("targetCharacterCount").asInt(); i++) {
+            failCharStrokes.add(List.of());
+        }
+        Map<String, Object> hwFailAns = new HashMap<>();
+        hwFailAns.put("entryId", hfq0.get("entryId").asLong());
+        hwFailAns.put("questionType", "handwriting");
+        hwFailAns.put("promptText", hfq0.get("promptText").asString());
+        hwFailAns.put("submittedAnswer", "handwriting");
+        hwFailAns.put("targetCharacter", hfq0.get("targetCharacter").asString());
         hwFailAns.put("characterStrokes", failCharStrokes);
 
         mockMvc.perform(post("/api/practice/submit")
                         .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(objectMapper.writeValueAsString(Map.of(
-                                "sessionId", hwSessionId,
-                                "answers", List.of(hwPassAns, hwFailAns)))))
+                                "sessionId", hwFailSessionId,
+                                "answers", List.of(hwFailAns)))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalQuestions").value(2))
-                .andExpect(jsonPath("$.correctCount").value(1))
-                .andExpect(jsonPath("$.results[0].correct").value(true))
-                .andExpect(jsonPath("$.results[0].characterResults.length()")
-                        .value(multiCharQuestion.get("targetCharacterCount").asInt()))
-                .andExpect(jsonPath("$.results[1].correct").value(false))
-                .andExpect(jsonPath("$.results[1].characterResults[0].passed").value(false));
+                .andExpect(jsonPath("$.totalQuestions").value(1))
+                .andExpect(jsonPath("$.correctCount").value(0))
+                .andExpect(jsonPath("$.results[0].correct").value(false))
+                .andExpect(jsonPath("$.results[0].characterResults[0].passed").value(false));
 
         // 3. Dictation (听写) quiz hides Hanzi/pinyin and grades all characters
         boolean hasAudioManifest = Files.isRegularFile(Path.of("data/audio/audio-manifest.json"));
@@ -981,9 +1011,16 @@ class HskApplicationTests {
         dictPassAns.put("submittedAnswer", "dictation");
         dictPassAns.put("characterStrokes", dictPassStrokes);
 
-        List<Object> dictFailStrokes = new ArrayList<>(dictPassStrokes);
-        dictFailStrokes.set(0, List.of());
-        Map<String, Object> dictFailAns = new HashMap<>(dictPassAns);
+        JsonNode dq1 = dictQuizJson.get("questions").get(1);
+        List<Object> dictFailStrokes = new ArrayList<>();
+        for (int i = 0; i < dq1.get("targetCharacterCount").asInt(); i++) {
+            dictFailStrokes.add(List.of());
+        }
+        Map<String, Object> dictFailAns = new HashMap<>();
+        dictFailAns.put("entryId", dq1.get("entryId").asLong());
+        dictFailAns.put("questionType", "dictation");
+        dictFailAns.put("promptText", dq1.get("promptText").asString());
+        dictFailAns.put("submittedAnswer", "dictation");
         dictFailAns.put("characterStrokes", dictFailStrokes);
 
         mockMvc.perform(post("/api/practice/submit")
@@ -993,7 +1030,7 @@ class HskApplicationTests {
                                 "sessionId", dictQuizSessionId,
                                 "answers", List.of(dictPassAns, dictFailAns)))))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.totalQuestions").value(2))
+                .andExpect(jsonPath("$.totalQuestions").value(3))
                 .andExpect(jsonPath("$.correctCount").value(1))
                 .andExpect(jsonPath("$.results[0].correct").value(true))
                 .andExpect(jsonPath("$.results[0].expectedAnswer").value(simplified))

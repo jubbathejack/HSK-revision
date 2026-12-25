@@ -18,12 +18,17 @@ import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeRepository.ClozePhrase;
 import com.hsk.app.practice.PracticeRepository.QuizCandidate;
+import com.hsk.app.practice.PracticeRepository.QuizSessionMeta;
+import com.hsk.app.practice.PracticeRepository.StoredQuizQuestion;
 import com.hsk.app.speech.SpeechRepository;
 import com.hsk.app.speech.SpeechRepository.SpeechAttemptSummary;
 import com.hsk.app.speech.ToneSandhiNormalizer;
 import com.hsk.app.speech.ToneSandhiNormalizer.SandhiSyllable;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -147,6 +152,7 @@ public class PracticeService {
         }
 
         long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
+        repository.saveSessionQuestions(sessionId, questions);
         return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
     }
 
@@ -217,6 +223,7 @@ public class PracticeService {
         }
 
         long sessionId = repository.createSession(hskLevel, "lesson_checkpoint", questions.size(), lessonId);
+        repository.saveSessionQuestions(sessionId, questions);
         return new QuizSessionDto(sessionId, hskLevel, "lesson_checkpoint", questions);
     }
 
@@ -276,6 +283,7 @@ public class PracticeService {
                 ? "tone_pair_" + request.firstTone() + "_" + request.secondTone()
                 : "tone_pair_" + sandhiRule;
         long sessionId = repository.createSession(request.level(), modeLabel, questions.size());
+        repository.saveSessionQuestions(sessionId, questions);
         return new QuizSessionDto(sessionId, request.level(), modeLabel, questions);
     }
 
@@ -375,32 +383,164 @@ public class PracticeService {
      */
     @Transactional
     public Optional<SubmitQuizResponse> submitQuiz(SubmitQuizRequest request) {
-        if (!repository.sessionExists(request.sessionId())) {
+        Optional<QuizSessionMeta> maybeMeta = repository.findSessionMeta(request.sessionId());
+        if (maybeMeta.isEmpty()) {
             return Optional.empty();
         }
-        List<QuizAnswerResult> results = new ArrayList<>(request.answers().size());
+        QuizSessionMeta meta = maybeMeta.get();
+        if (meta.completedAt() != null) {
+            throw new QuizSessionAlreadyCompletedException("Quiz session has already been submitted.");
+        }
+
+        List<StoredQuizQuestion> storedQuestions = repository.findSessionQuestions(request.sessionId());
+        List<QuizAnswerResult> results = new ArrayList<>();
+        Set<Long> usedSpeechAttemptIds = new HashSet<>();
         int correctCount = 0;
 
+        if (!storedQuestions.isEmpty()) {
+            boolean[] matched = new boolean[request.answers().size()];
+            for (StoredQuizQuestion sq : storedQuestions) {
+                int matchIdx = findMatchingSubmissionIndex(sq, request.answers(), matched);
+                QuizAnswerSubmission authoritativeSub;
+                Long verifiedSpeechAttemptId = null;
+                QuizAnswerResult result;
+
+                if (matchIdx < 0) {
+                    authoritativeSub = new QuizAnswerSubmission(
+                            sq.entryId(),
+                            sq.questionType(),
+                            sq.promptText(),
+                            "(no answer submitted)",
+                            null,
+                            sq.targetCharacter(),
+                            null,
+                            null);
+                    result = buildUnansweredResult(sq);
+                } else {
+                    matched[matchIdx] = true;
+                    QuizAnswerSubmission submitted = request.answers().get(matchIdx);
+                    authoritativeSub = new QuizAnswerSubmission(
+                            sq.entryId(),
+                            sq.questionType(),
+                            sq.promptText(),
+                            submitted.submittedAnswer(),
+                            submitted.strokes(),
+                            sq.targetCharacter(),
+                            submitted.speechAttemptId(),
+                            submitted.characterStrokes());
+                    GradedAnswer graded = gradeSingleAnswerWithMetadata(
+                            authoritativeSub, meta.startedAt(), usedSpeechAttemptIds);
+                    result = graded.result();
+                    verifiedSpeechAttemptId = graded.verifiedSpeechAttemptId();
+                }
+
+                results.add(result);
+                if (result.correct()) {
+                    correctCount++;
+                }
+                if (repository.findCandidateById(sq.entryId()).isPresent()) {
+                    repository.saveAnswer(
+                            request.sessionId(),
+                            sq.entryId(),
+                            sq.questionType(),
+                            sq.promptText(),
+                            result.expectedAnswer(),
+                            result.submittedAnswer(),
+                            result.correct(),
+                            verifiedSpeechAttemptId);
+                }
+            }
+            int total = storedQuestions.size();
+            repository.completeSession(request.sessionId(), total, correctCount);
+            double score = Math.round(((double) correctCount / total) * 1000.0) / 1000.0;
+            return Optional.of(new SubmitQuizResponse(request.sessionId(), total, correctCount, score, results));
+        }
+
+        // Legacy fallback for pre-V11 in-progress sessions without quiz_session_questions rows.
         for (QuizAnswerSubmission sub : request.answers()) {
-            QuizAnswerResult result = gradeSingleAnswer(sub);
+            boolean entryExists = repository.findCandidateById(sub.entryId()).isPresent();
+            GradedAnswer graded = gradeSingleAnswerWithMetadata(sub, meta.startedAt(), usedSpeechAttemptIds);
+            QuizAnswerResult result = graded.result();
             results.add(result);
             if (result.correct()) {
                 correctCount++;
             }
-            repository.saveAnswer(
-                    request.sessionId(),
-                    sub.entryId(),
-                    sub.questionType(),
-                    sub.promptText(),
-                    result.expectedAnswer(),
-                    result.submittedAnswer(),
-                    result.correct());
+            if (entryExists) {
+                repository.saveAnswer(
+                        request.sessionId(),
+                        sub.entryId(),
+                        sub.questionType(),
+                        sub.promptText(),
+                        result.expectedAnswer(),
+                        result.submittedAnswer(),
+                        result.correct(),
+                        graded.verifiedSpeechAttemptId());
+            }
         }
 
         int total = results.size();
         repository.completeSession(request.sessionId(), total, correctCount);
         double score = total == 0 ? 0.0 : Math.round(((double) correctCount / total) * 1000.0) / 1000.0;
         return Optional.of(new SubmitQuizResponse(request.sessionId(), total, correctCount, score, results));
+    }
+
+    /**
+     * Matches an authoritative stored question against at most one submitted answer, preferring an
+     * exact {@code (entryId, questionType)} match before falling back to {@code entryId}.
+     *
+     * @param sq stored authoritative question
+     * @param submissions client-submitted answer list
+     * @param matched tracking array of already-claimed submission indices
+     * @return matched index in {@code submissions}, or {@code -1} if unanswered
+     */
+    private int findMatchingSubmissionIndex(
+            StoredQuizQuestion sq,
+            List<QuizAnswerSubmission> submissions,
+            boolean[] matched) {
+        for (int i = 0; i < submissions.size(); i++) {
+            if (matched[i]) {
+                continue;
+            }
+            QuizAnswerSubmission sub = submissions.get(i);
+            if (sub.entryId() == sq.entryId() && sq.questionType().equals(sub.questionType())) {
+                return i;
+            }
+        }
+        for (int i = 0; i < submissions.size(); i++) {
+            if (matched[i]) {
+                continue;
+            }
+            if (submissions.get(i).entryId() == sq.entryId()) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * Builds an incorrect grading result for a stored question omitted from the client submission.
+     *
+     * @param sq unanswered authoritative question
+     * @return incorrect {@link QuizAnswerResult}
+     */
+    private QuizAnswerResult buildUnansweredResult(StoredQuizQuestion sq) {
+        Optional<QuizCandidate> maybeCandidate = repository.findCandidateById(sq.entryId());
+        if (maybeCandidate.isEmpty()) {
+            return new QuizAnswerResult(
+                    sq.entryId(), sq.questionType(), false, "", "(no answer submitted)",
+                    "Entry not found.", List.of());
+        }
+        QuizCandidate target = maybeCandidate.get();
+        String expected = switch (sq.questionType()) {
+            case "meaning_to_hanzi", "cloze", "confusable_choice", "handwriting", "dictation",
+                    "confusable_handwriting", "speaking" -> target.simplified();
+            case "tone" -> target.pinyinTone();
+            default -> target.definition();
+        };
+        String explanation = target.simplified() + " (" + target.pinyinTone() + ") — " + target.definition()
+                + " | No answer submitted.";
+        return new QuizAnswerResult(
+                sq.entryId(), sq.questionType(), false, expected, "(no answer submitted)", explanation, List.of());
     }
 
     /**
@@ -584,17 +724,23 @@ public class PracticeService {
     }
 
     /**
-     * Grades a single answer server-side against the canonical vocabulary entry or stroke engine.
+     * Grades a single answer server-side against the canonical vocabulary entry, stroke engine,
+     * or verified single-use speech attempt.
      *
      * @param sub submitted answer
-     * @return grading result with explanation
+     * @param sessionStartedAt UTC timestamp when the quiz session began, or {@code null}
+     * @param usedSpeechAttemptIds set of speech attempt IDs already consumed within this submission
+     * @return graded answer paired with the verified speech attempt ID to persist, if any
      */
-    private QuizAnswerResult gradeSingleAnswer(QuizAnswerSubmission sub) {
+    private GradedAnswer gradeSingleAnswerWithMetadata(
+            QuizAnswerSubmission sub,
+            Instant sessionStartedAt,
+            Set<Long> usedSpeechAttemptIds) {
         Optional<QuizCandidate> maybeCandidate = repository.findCandidateById(sub.entryId());
         if (maybeCandidate.isEmpty()) {
-            return new QuizAnswerResult(
+            return new GradedAnswer(new QuizAnswerResult(
                     sub.entryId(), sub.questionType(), false, "", safeText(sub.submittedAnswer()),
-                    "Entry not found.", List.of());
+                    "Entry not found.", List.of()), null);
         }
         QuizCandidate target = maybeCandidate.get();
         String explanation = target.simplified() + " (" + target.pinyinTone() + ") — " + target.definition();
@@ -602,39 +748,64 @@ public class PracticeService {
         if ("handwriting".equals(sub.questionType())
                 || "dictation".equals(sub.questionType())
                 || "confusable_handwriting".equals(sub.questionType())) {
-            return gradeWritingAnswer(sub, target, explanation);
+            return new GradedAnswer(gradeWritingAnswer(sub, target, explanation), null);
         }
 
         if ("speaking".equals(sub.questionType())) {
             if (sub.speechAttemptId() == null) {
-                return new QuizAnswerResult(
+                return new GradedAnswer(new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(no speech attempt)",
-                        explanation, List.of());
+                        explanation, List.of()), null);
             }
-            Optional<SpeechAttemptSummary> maybeAttempt = speechRepository.findAttemptSummary(sub.speechAttemptId());
+            long attemptId = sub.speechAttemptId();
+            if (usedSpeechAttemptIds.contains(attemptId) || repository.isSpeechAttemptAlreadyUsed(attemptId)) {
+                return new GradedAnswer(new QuizAnswerResult(
+                        sub.entryId(), "speaking", false, target.simplified(),
+                        "(speech attempt already used)",
+                        explanation + " | Each recording can only be submitted once.", List.of()), null);
+            }
+            Optional<SpeechAttemptSummary> maybeAttempt = speechRepository.findAttemptSummary(attemptId);
             if (maybeAttempt.isEmpty()) {
-                return new QuizAnswerResult(
+                return new GradedAnswer(new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(speech attempt not found)",
-                        explanation + " | Recorded attempt could not be verified.", List.of());
+                        explanation + " | Recorded attempt could not be verified.", List.of()), null);
             }
             SpeechAttemptSummary attempt = maybeAttempt.get();
+            if (sessionStartedAt != null && attempt.attemptedAt() != null && !attempt.attemptedAt().isBlank()) {
+                try {
+                    Instant attemptTime = Instant.parse(attempt.attemptedAt().trim());
+                    if (attemptTime.isBefore(sessionStartedAt.minusSeconds(1))) {
+                        return new GradedAnswer(new QuizAnswerResult(
+                                sub.entryId(), "speaking", false, target.simplified(),
+                                "(stale speech attempt)",
+                                explanation + " | Recording was created before this quiz started.", List.of()), null);
+                    }
+                } catch (DateTimeParseException ignored) {
+                    // Reject unparseable attempt timestamps? Keep safe mismatch result.
+                    return new GradedAnswer(new QuizAnswerResult(
+                            sub.entryId(), "speaking", false, target.simplified(),
+                            "(invalid speech attempt)",
+                            explanation + " | Recording timestamp could not be verified.", List.of()), null);
+                }
+            }
             String attemptExpected = attempt.expectedText() == null ? "" : attempt.expectedText().trim();
             boolean entryMatches = attempt.entryId() == null || attempt.entryId().longValue() == target.id();
             boolean textMatches = target.simplified().equals(attemptExpected);
             if (!entryMatches || !textMatches) {
-                return new QuizAnswerResult(
+                return new GradedAnswer(new QuizAnswerResult(
                         sub.entryId(), "speaking", false, target.simplified(),
                         "(speech attempt mismatch)",
-                        explanation + " | Recorded attempt does not match the quiz prompt.", List.of());
+                        explanation + " | Recorded attempt does not match the quiz prompt.", List.of()), null);
             }
+            usedSpeechAttemptIds.add(attemptId);
             String recognized = attempt.recognizedText() == null || attempt.recognizedText().isBlank()
                     ? "(no speech detected)"
                     : attempt.recognizedText();
             long overallPct = Math.round(attempt.overallScore() * 100.0);
             long tonePct = Math.round(attempt.toneScore() * 100.0);
-            return new QuizAnswerResult(
+            return new GradedAnswer(new QuizAnswerResult(
                     sub.entryId(),
                     "speaking",
                     attempt.passed(),
@@ -642,7 +813,7 @@ public class PracticeService {
                     recognized + " (" + overallPct + "%)",
                     explanation + " | Recognized \"" + recognized + "\" (" + overallPct
                             + "%, tones " + tonePct + "%)",
-                    List.of());
+                    List.of()), attemptId);
         }
 
         String expected = switch (sub.questionType()) {
@@ -652,8 +823,8 @@ public class PracticeService {
         };
         String submitted = safeText(sub.submittedAnswer());
         boolean correct = expected.equalsIgnoreCase(submitted);
-        return new QuizAnswerResult(
-                sub.entryId(), sub.questionType(), correct, expected, submitted, explanation, List.of());
+        return new GradedAnswer(new QuizAnswerResult(
+                sub.entryId(), sub.questionType(), correct, expected, submitted, explanation, List.of()), null);
     }
 
     /**
@@ -1089,5 +1260,29 @@ public class PracticeService {
         public PracticeWordListEmptyException(String message) {
             super(message);
         }
+    }
+
+    /**
+     * Exception thrown when a learner attempts to re-submit an already completed quiz session.
+     */
+    public static class QuizSessionAlreadyCompletedException extends RuntimeException {
+
+        /**
+         * Constructs the exception with an explanatory error message.
+         *
+         * @param message error detail
+         */
+        public QuizSessionAlreadyCompletedException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * Internal wrapper pairing a graded answer result with any verified speech attempt ID consumed.
+     *
+     * @param result graded quiz answer result
+     * @param verifiedSpeechAttemptId optional single-use speech attempt ID to persist
+     */
+    private record GradedAnswer(QuizAnswerResult result, Long verifiedSpeechAttemptId) {
     }
 }

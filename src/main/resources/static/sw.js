@@ -4,13 +4,35 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v6';
+const CACHE_VERSION = 'hsk-pwa-v7';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
+const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
 const AUDIO_CACHE = `${CACHE_VERSION}-audio`;
 const MAX_AUDIO_CACHE_ENTRIES = 120;
+const MAX_RUNTIME_CACHE_ENTRIES = 200;
+const MAX_PROFILE_CACHE_ENTRIES = 120;
 
-const EXPECTED_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, AUDIO_CACHE]);
+const EXPECTED_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, PROFILE_CACHE, AUDIO_CACHE]);
+
+const SHARED_CURRICULUM_API_PREFIXES = [
+  '/api/handwriting/components',
+  '/api/handwriting/confusables',
+  '/api/handwriting/radicals',
+  '/api/phrases',
+  '/api/audio/status',
+];
+
+/**
+ * Returns true if an API GET pathname serves shared read-only curriculum content
+ * safe to retain across learner profile switches.
+ * @param {string} pathname
+ * @returns {boolean}
+ */
+function isSharedCurriculumApi(pathname) {
+  return pathname === '/api/handwriting/character'
+    || SHARED_CURRICULUM_API_PREFIXES.some((prefix) => pathname.startsWith(prefix));
+}
 
 /**
  * Core app shell assets precached during install.
@@ -81,6 +103,64 @@ async function trimCache(cacheName, maxEntries) {
 }
 
 /**
+ * Builds an HTTP 206 Partial Content response (or 416) by slicing a full cached audio response.
+ * @param {Response} fullResponse
+ * @param {string} rangeHeader
+ * @returns {Promise<Response>}
+ */
+async function buildRangeResponse(fullResponse, rangeHeader) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  const buf = await fullResponse.arrayBuffer();
+  const total = buf.byteLength;
+  if (!match || total === 0) {
+    return new Response(buf, {
+      status: 200,
+      headers: {
+        'Content-Type': fullResponse.headers.get('Content-Type') || 'audio/mpeg',
+        'Accept-Ranges': 'bytes',
+        'Content-Length': String(total),
+      },
+    });
+  }
+
+  let start;
+  let end;
+  if (match[1] === '' && match[2] === '') {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+  if (match[1] === '') {
+    const suffixLen = Number.parseInt(match[2], 10);
+    start = Math.max(0, total - suffixLen);
+    end = total - 1;
+  } else {
+    start = Number.parseInt(match[1], 10);
+    end = match[2] === '' ? total - 1 : Math.min(total - 1, Number.parseInt(match[2], 10));
+  }
+
+  if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Content-Range': `bytes */${total}` },
+    });
+  }
+
+  const slice = buf.slice(start, end + 1);
+  return new Response(slice, {
+    status: 206,
+    statusText: 'Partial Content',
+    headers: {
+      'Content-Type': fullResponse.headers.get('Content-Type') || 'audio/mpeg',
+      'Accept-Ranges': 'bytes',
+      'Content-Range': `bytes ${start}-${end}/${total}`,
+      'Content-Length': String(slice.byteLength),
+    },
+  });
+}
+
+/**
  * Precaches shell assets individually so a single transient miss never aborts installation.
  * @returns {Promise<void>}
  */
@@ -125,7 +205,7 @@ async function handleStaticAsset(request) {
   try {
     const networkResponse = await fetch(request);
     if (networkResponse.ok && networkResponse.status === 200) {
-      cache.put(request, networkResponse.clone());
+      cache.put(request, networkResponse.clone()).catch(() => {});
     }
     return networkResponse;
   } catch (_err) {
@@ -144,22 +224,36 @@ async function handleStaticAsset(request) {
 }
 
 /**
- * Handles non-Range GET requests for offline audio clips with cache-first and bounded retention.
- * Never caches HTTP 206 partial responses.
+ * Handles GET requests for offline audio clips including HTTP Range requests used by
+ * iOS/iPadOS Safari so full clips cache cleanly and play back offline.
  * @param {Request} request
+ * @param {FetchEvent} event
  * @returns {Promise<Response>}
  */
-async function handleAudioClip(request) {
+async function handleAudioClip(request, event) {
   const cache = await caches.open(AUDIO_CACHE);
-  const cached = await cache.match(request);
+  const cacheKey = new Request(request.url, { method: 'GET' });
+  const rangeHeader = request.headers.get('range');
+  const cached = await cache.match(cacheKey);
   if (cached) {
-    return cached;
+    return rangeHeader ? buildRangeResponse(cached, rangeHeader) : cached;
   }
   try {
     const networkResponse = await fetch(request);
-    if (networkResponse.ok && networkResponse.status === 200) {
-      await cache.put(request, networkResponse.clone()).catch(() => {});
+    if (!rangeHeader && networkResponse.ok && networkResponse.status === 200) {
+      await cache.put(cacheKey, networkResponse.clone()).catch(() => {});
       await trimCache(AUDIO_CACHE, MAX_AUDIO_CACHE_ENTRIES).catch(() => {});
+    } else if (rangeHeader && (networkResponse.status === 206 || networkResponse.status === 200)) {
+      event.waitUntil(
+        fetch(cacheKey, { credentials: 'same-origin' })
+          .then(async (fullResp) => {
+            if (fullResp.ok && fullResp.status === 200) {
+              await cache.put(cacheKey, fullResp.clone()).catch(() => {});
+              await trimCache(AUDIO_CACHE, MAX_AUDIO_CACHE_ENTRIES).catch(() => {});
+            }
+          })
+          .catch(() => {}),
+      );
     }
     return networkResponse;
   } catch (_err) {
@@ -168,23 +262,30 @@ async function handleAudioClip(request) {
 }
 
 /**
- * Handles API GET requests with network-first and runtime cache fallback (never caching /api/health).
+ * Handles API GET requests with network-first and segregated runtime/profile cache fallback
+ * (never caching /api/health).
  * @param {Request} request
  * @param {URL} url
  * @returns {Promise<Response>}
  */
 async function handleApiGet(request, url) {
   const isHealthCheck = url.pathname === '/api/health';
+  const targetCacheName = isSharedCurriculumApi(url.pathname) ? RUNTIME_CACHE : PROFILE_CACHE;
+  const maxEntries = targetCacheName === RUNTIME_CACHE
+    ? MAX_RUNTIME_CACHE_ENTRIES
+    : MAX_PROFILE_CACHE_ENTRIES;
   try {
     const networkResponse = await fetch(request);
     if (!isHealthCheck && networkResponse.ok && networkResponse.status === 200) {
-      const cache = await caches.open(RUNTIME_CACHE);
-      cache.put(request, networkResponse.clone()).catch(() => {});
+      const cache = await caches.open(targetCacheName);
+      cache.put(request, networkResponse.clone())
+        .then(() => trimCache(targetCacheName, maxEntries))
+        .catch(() => {});
     }
     return networkResponse;
   } catch (_err) {
     if (!isHealthCheck) {
-      const cache = await caches.open(RUNTIME_CACHE);
+      const cache = await caches.open(targetCacheName);
       const cached = await cache.match(request);
       if (cached) {
         return cached;
@@ -195,13 +296,23 @@ async function handleApiGet(request, url) {
 }
 
 /**
- * Passes non-GET API requests straight to the network and returns a clean 503 JSON error offline.
+ * Passes non-GET API requests straight to the network, clearing profile-scoped cache after
+ * profile switches or deletions.
  * @param {Request} request
+ * @param {URL} url
  * @returns {Promise<Response>}
  */
-async function handleMutationRequest(request) {
+async function handleMutationRequest(request, url) {
   try {
-    return await fetch(request);
+    const response = await fetch(request);
+    const isProfileSwitch = request.method === 'POST'
+      && /^\/api\/profiles\/[^/]+\/select$/.test(url.pathname);
+    const isProfileDelete = request.method === 'DELETE'
+      && /^\/api\/profiles\/[^/]+$/.test(url.pathname);
+    if (response.ok && (isProfileSwitch || isProfileDelete)) {
+      await caches.delete(PROFILE_CACHE).catch(() => {});
+    }
+    return response;
   } catch (_err) {
     return buildOfflineJsonResponse(
       'You are offline. Changes cannot be saved until the server is reachable.',
@@ -226,8 +337,24 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
-  if (event.data && event.data.type === 'SKIP_WAITING') {
+  if (!event.data) {
+    return;
+  }
+  if (event.data.type === 'SKIP_WAITING') {
     self.skipWaiting();
+    return;
+  }
+  if (event.data.type === 'CLEAR_PROFILE_CACHE') {
+    const port = event.ports && event.ports[0];
+    event.waitUntil(
+      caches.delete(PROFILE_CACHE)
+        .catch(() => false)
+        .then(() => {
+          if (port) {
+            port.postMessage({ ok: true });
+          }
+        }),
+    );
   }
 });
 
@@ -241,19 +368,18 @@ self.addEventListener('fetch', (event) => {
 
   if (request.method !== 'GET') {
     if (url.pathname.startsWith('/api/')) {
-      event.respondWith(handleMutationRequest(request));
+      event.respondWith(handleMutationRequest(request, url));
     }
     return;
   }
 
-  // Pass HTTP Range requests straight through to the browser/network so iOS/iPadOS Safari
-  // HTTP 206 Partial Content audio streaming works without interference.
-  if (request.headers.has('range')) {
+  const isAudioClipRequest = url.pathname.startsWith('/api/audio/') && url.pathname !== '/api/audio/status';
+  if (request.headers.has('range') && !isAudioClipRequest) {
     return;
   }
 
-  if (url.pathname.startsWith('/api/audio/') && url.pathname !== '/api/audio/status') {
-    event.respondWith(handleAudioClip(request));
+  if (isAudioClipRequest) {
+    event.respondWith(handleAudioClip(request, event));
     return;
   }
 

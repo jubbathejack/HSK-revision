@@ -23,11 +23,17 @@ import com.hsk.app.practice.PracticeModels.StartQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeRepository.QuizCandidate;
+import com.hsk.app.practice.PracticeRepository.QuizSessionMeta;
+import com.hsk.app.practice.PracticeRepository.StoredQuizQuestion;
+import com.hsk.app.practice.PracticeService.QuizSessionAlreadyCompletedException;
 import com.hsk.app.speech.SpeechRepository;
+import com.hsk.app.speech.SpeechRepository.SpeechAttemptSummary;
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class PracticeServiceTest {
 
@@ -52,7 +58,6 @@ class PracticeServiceTest {
 
         when(repository.findCandidates(7, false, false, 2)).thenReturn(List.of(idiom));
         when(repository.createSession(7, "handwriting", 1)).thenReturn(55L);
-        when(repository.sessionExists(55L)).thenReturn(true);
         when(repository.findCandidateById(101L)).thenReturn(Optional.of(idiom));
 
         for (String ch : List.of("四", "面", "楚", "歌")) {
@@ -67,6 +72,15 @@ class PracticeServiceTest {
         assertEquals(List.of("四", "面", "楚", "歌"), q.targetCharacters());
         assertEquals(4, q.targetCharacterCount());
 
+        when(repository.findSessionMeta(55L)).thenReturn(Optional.of(
+                new QuizSessionMeta(55L, "handwriting", 1, Instant.now(), null, null)));
+        when(repository.findSessionQuestions(55L)).thenReturn(List.of(
+                new StoredQuizQuestion(0, 101L, "handwriting", q.promptText(), "四")));
+        when(repository.findSessionMeta(56L)).thenReturn(Optional.of(
+                new QuizSessionMeta(56L, "handwriting", 1, Instant.now(), null, null)));
+        when(repository.findSessionQuestions(56L)).thenReturn(List.of(
+                new StoredQuizQuestion(0, 101L, "handwriting", q.promptText(), "四")));
+
         List<List<PointDto>> strokePass = List.of(List.of(new PointDto(100, 100), new PointDto(200, 100)));
         List<List<PointDto>> strokeFail = List.of(List.of(new PointDto(200, 100), new PointDto(100, 100)));
 
@@ -79,7 +93,7 @@ class PracticeServiceTest {
                 .thenReturn(Optional.of(new HandwritingEvaluateResponse(
                         "楚", "freehand", false, false, 1, 1, 0.25, "Wrong stroke order", List.of())));
 
-        // All 4 pass
+        // All 4 pass (session 55)
         SubmitQuizResponse allPass = service.submitQuiz(new SubmitQuizRequest(
                 55L,
                 List.of(new QuizAnswerSubmission(
@@ -94,9 +108,9 @@ class PracticeServiceTest {
         assertEquals(4, passRes.characterResults().size());
         assertTrue(passRes.characterResults().stream().allMatch(r -> r.passed()));
 
-        // One char fails (and one missing/empty slot) -> fails with per-character breakdown
+        // One char fails (and one missing/empty slot) -> fails with per-character breakdown (session 56)
         SubmitQuizResponse partialFail = service.submitQuiz(new SubmitQuizRequest(
-                55L,
+                56L,
                 List.of(new QuizAnswerSubmission(
                         101L, "handwriting", q.promptText(), "handwriting", null, "四", null,
                         List.of(strokePass, strokePass, strokeFail, List.of())))))
@@ -123,8 +137,10 @@ class PracticeServiceTest {
         when(repository.findCandidates(1, false, true, 4)).thenReturn(List.of(audioWord));
         when(repository.findCandidates(1, false, false, 4)).thenReturn(List.of(audioWord, fallbackWord));
         when(repository.createSession(eq(1), eq("dictation"), anyInt())).thenReturn(66L);
-        when(repository.sessionExists(66L)).thenReturn(true);
+        when(repository.findSessionMeta(66L)).thenReturn(Optional.of(
+                new QuizSessionMeta(66L, "dictation", 2, Instant.now(), null, null)));
         when(repository.findCandidateById(201L)).thenReturn(Optional.of(audioWord));
+        when(repository.findCandidateById(202L)).thenReturn(Optional.of(fallbackWord));
 
         for (String ch : List.of("你", "好", "谢")) {
             when(handwritingService.getCharacter(ch)).thenReturn(Optional.of(dummyCharDto(ch)));
@@ -150,6 +166,10 @@ class PracticeServiceTest {
         assertFalse(q1.hintText().contains("xiè"));
         assertEquals(2, q1.targetCharacterCount());
 
+        when(repository.findSessionQuestions(66L)).thenReturn(List.of(
+                new StoredQuizQuestion(0, 201L, "dictation", q0.promptText(), null),
+                new StoredQuizQuestion(1, 202L, "dictation", q1.promptText(), null)));
+
         List<List<PointDto>> strokePass = List.of(List.of(new PointDto(100, 100), new PointDto(200, 100)));
         when(handwritingService.evaluate(any())).thenAnswer(inv -> {
             HandwritingEvaluateRequest req = inv.getArgument(0);
@@ -157,23 +177,30 @@ class PracticeServiceTest {
                     req.character(), "freehand", true, true, 1, 1, 0.9, "Passed", List.of()));
         });
 
+        // Partial submission (1/2) must grade against the stored 2-question session total
         SubmitQuizResponse res = service.submitQuiz(new SubmitQuizRequest(
                 66L,
                 List.of(new QuizAnswerSubmission(
                         201L, "dictation", q0.promptText(), "dictation", null, null, null,
                         List.of(strokePass, strokePass)))))
                 .orElseThrow();
+        assertEquals(2, res.totalQuestions());
         assertEquals(1, res.correctCount());
+        assertEquals(0.5, res.score(), 1e-6);
         assertTrue(res.results().get(0).correct());
         assertEquals("你好", res.results().get(0).expectedAnswer());
         assertEquals(2, res.results().get(0).characterResults().size());
+        assertFalse(res.results().get(1).correct());
+        assertEquals("(no answer submitted)", res.results().get(1).submittedAnswer());
     }
 
     @Test
     void handwritingQuizRetainsLegacySingleCharacterGradingCompatibility() {
         QuizCandidate word = new QuizCandidate(
                 301L, "好了", 1, "hǎo le", "hao3 le5", "ready; finished", null);
-        when(repository.sessionExists(77L)).thenReturn(true);
+        when(repository.findSessionMeta(77L)).thenReturn(Optional.of(
+                new QuizSessionMeta(77L, "handwriting", 1, Instant.now(), null, null)));
+        when(repository.findSessionQuestions(77L)).thenReturn(List.of());
         when(repository.findCandidateById(301L)).thenReturn(Optional.of(word));
 
         List<List<PointDto>> strokePass = List.of(List.of(new PointDto(100, 100), new PointDto(200, 100)));
@@ -191,6 +218,64 @@ class PracticeServiceTest {
         assertTrue(res.results().get(0).correct());
         assertEquals("好", res.results().get(0).expectedAnswer());
         assertEquals(1, res.results().get(0).characterResults().size());
+    }
+
+    @Test
+    void duplicateSubmissionThrowsConflictAndSpoofedAnswersAreIgnored() {
+        Instant startedAt = Instant.parse("2026-12-25T10:00:00Z");
+        when(repository.findSessionMeta(88L)).thenReturn(Optional.of(
+                new QuizSessionMeta(88L, "mixed", 2, startedAt, Instant.now(), null)));
+
+        assertThrows(QuizSessionAlreadyCompletedException.class, () -> service.submitQuiz(
+                new SubmitQuizRequest(88L, List.of(new QuizAnswerSubmission(
+                        1L, "hanzi_to_meaning", "一", "one", null, null, null, null)))));
+
+        // Spoofed entryId/questionType does not match stored question -> graded incorrect
+        QuizCandidate target = new QuizCandidate(401L, "电脑", 2, "diàn nǎo", "dian4 nao3", "computer", null);
+        when(repository.findSessionMeta(89L)).thenReturn(Optional.of(
+                new QuizSessionMeta(89L, "mixed", 1, startedAt, null, null)));
+        when(repository.findSessionQuestions(89L)).thenReturn(List.of(
+                new StoredQuizQuestion(0, 401L, "meaning_to_hanzi", "computer", null)));
+        when(repository.findCandidateById(401L)).thenReturn(Optional.of(target));
+
+        SubmitQuizResponse spoofRes = service.submitQuiz(new SubmitQuizRequest(
+                89L,
+                List.of(new QuizAnswerSubmission(
+                        999L, "hanzi_to_meaning", "一", "one", null, null, null, null))))
+                .orElseThrow();
+        assertEquals(1, spoofRes.totalQuestions());
+        assertEquals(0, spoofRes.correctCount());
+        assertEquals("meaning_to_hanzi", spoofRes.results().get(0).questionType());
+        assertEquals("电脑", spoofRes.results().get(0).expectedAnswer());
+    }
+
+    @Test
+    void staleOrReusedSpeechAttemptIsRejectedDuringQuizGrading() {
+        Instant startedAt = Instant.parse("2026-12-25T10:00:00Z");
+        QuizCandidate word = new QuizCandidate(501L, "学习", 1, "xué xí", "xue2 xi2", "to study", null);
+        when(repository.findSessionMeta(90L)).thenReturn(Optional.of(
+                new QuizSessionMeta(90L, "speaking", 2, startedAt, null, null)));
+        when(repository.findSessionQuestions(90L)).thenReturn(List.of(
+                new StoredQuizQuestion(0, 501L, "speaking", "学习", null),
+                new StoredQuizQuestion(1, 501L, "speaking", "学习", null)));
+        when(repository.findCandidateById(501L)).thenReturn(Optional.of(word));
+
+        // Attempt 10 was created BEFORE the quiz started (stale)
+        when(speechRepository.findAttemptSummary(10L)).thenReturn(Optional.of(
+                new SpeechAttemptSummary(10L, 501L, "学习", "学习", 0.95, 0.95, 0.95, true,
+                        startedAt.minusSeconds(30).toString())));
+        // Attempt 11 was already consumed by a previous quiz answer
+        when(repository.isSpeechAttemptAlreadyUsed(11L)).thenReturn(true);
+
+        SubmitQuizResponse res = service.submitQuiz(new SubmitQuizRequest(
+                90L,
+                List.of(
+                        new QuizAnswerSubmission(501L, "speaking", "学习", "speaking", null, null, 10L, null),
+                        new QuizAnswerSubmission(501L, "speaking", "学习", "speaking", null, null, 11L, null))))
+                .orElseThrow();
+        assertEquals(0, res.correctCount());
+        assertEquals("(stale speech attempt)", res.results().get(0).submittedAnswer());
+        assertEquals("(speech attempt already used)", res.results().get(1).submittedAnswer());
     }
 
     private static CharacterPracticeDto dummyCharDto(String ch) {

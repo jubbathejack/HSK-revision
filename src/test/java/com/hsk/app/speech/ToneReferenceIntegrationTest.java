@@ -137,6 +137,14 @@ class ToneReferenceIntegrationTest {
                 .andExpect(content().contentType("audio/wav"))
                 .andExpect(content().bytes(connectedWav));
 
+        byte[] first16 = java.util.Arrays.copyOfRange(connectedWav, 0, 16);
+        mockMvc.perform(get("/api/speech/references/" + refId + "/audio")
+                        .header("Range", "bytes=0-15"))
+                .andExpect(status().isPartialContent())
+                .andExpect(org.springframework.test.web.servlet.result.MockMvcResultMatchers.header()
+                        .string("Content-Range", "bytes 0-15/" + connectedWav.length))
+                .andExpect(content().bytes(first16));
+
         // 7. Re-evaluating the same phrase now uses phrase calibration and passes
         mockMvc.perform(multipart("/api/speech/evaluate")
                         .file(new MockMultipartFile("audio", "attempt2.wav", "audio/wav", connectedWav))
