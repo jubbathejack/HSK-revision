@@ -635,7 +635,7 @@ public class PracticeService {
                 return new QuizQuestionDto(
                         target.id(),
                         "dictation",
-                        target.definition(),
+                        redactDictationPrompt(target.definition(), target.simplified(), chars),
                         hint,
                         List.of(),
                         null,
@@ -1275,6 +1275,34 @@ public class PracticeService {
         public QuizSessionAlreadyCompletedException(String message) {
             super(message);
         }
+    }
+
+    /**
+     * Redacts occurrences of the target word or its characters from a dictation prompt definition.
+     *
+     * @param definition raw English gloss definition
+     * @param simplified target simplified Chinese word
+     * @param chars extracted Hanzi characters of the target word
+     * @return sanitized prompt text with target Hanzi removed or masked
+     */
+    private String redactDictationPrompt(String definition, String simplified, List<String> chars) {
+        if (definition == null || definition.isBlank()) {
+            return "Write the dictated word";
+        }
+        String sanitized = definition;
+        if (simplified != null && !simplified.isBlank()) {
+            sanitized = sanitized
+                    .replace(" (" + simplified + ")", "")
+                    .replace("(" + simplified + ")", "")
+                    .replace(simplified, "＿".repeat(Math.max(1, chars.size())));
+        }
+        for (String ch : chars) {
+            if (ch != null && !ch.isBlank()) {
+                sanitized = sanitized.replace(ch, "＿");
+            }
+        }
+        sanitized = sanitized.replaceAll("\\s{2,}", " ").trim();
+        return sanitized.isBlank() ? "Write the dictated word" : sanitized;
     }
 
     /**

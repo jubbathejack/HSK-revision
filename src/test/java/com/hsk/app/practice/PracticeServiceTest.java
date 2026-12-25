@@ -278,6 +278,37 @@ class PracticeServiceTest {
         assertEquals("(speech attempt already used)", res.results().get(1).submittedAnswer());
     }
 
+    @Test
+    void dictationRedactsTargetHanziFromPromptDefinition() {
+        QuizCandidate singleCharLeak = new QuizCandidate(
+                601L, "面", 2, "miàn", "mian4",
+                "suffix forming location words, as in 前面 'in front'", "rd_mian");
+        QuizCandidate parenLeak = new QuizCandidate(
+                602L, "结果", 4, "jié guǒ", "jie2 guo3",
+                "result; outcome; to kill (结果)", "rd_jieguo");
+
+        when(repository.findCandidates(2, false, true, 2)).thenReturn(List.of(singleCharLeak));
+        when(repository.createSession(2, "dictation", 1)).thenReturn(91L);
+        for (String ch : List.of("面", "结", "果")) {
+            when(handwritingService.getCharacter(ch)).thenReturn(Optional.of(dummyCharDto(ch)));
+        }
+
+        QuizSessionDto singleSession = service.startQuiz(new StartQuizRequest(2, "dictation", 1, false));
+        String singlePrompt = singleSession.questions().get(0).promptText();
+        assertFalse(singlePrompt.contains("面"));
+        assertTrue(singlePrompt.contains("前＿"));
+
+        when(repository.findCandidates(4, false, true, 2)).thenReturn(List.of(parenLeak));
+        when(repository.createSession(4, "dictation", 1)).thenReturn(92L);
+
+        QuizSessionDto parenSession = service.startQuiz(new StartQuizRequest(4, "dictation", 1, false));
+        String parenPrompt = parenSession.questions().get(0).promptText();
+        assertFalse(parenPrompt.contains("结果"));
+        assertFalse(parenPrompt.contains("结"));
+        assertFalse(parenPrompt.contains("果"));
+        assertEquals("result; outcome; to kill", parenPrompt);
+    }
+
     private static CharacterPracticeDto dummyCharDto(String ch) {
         return new CharacterPracticeDto(
                 ch, 1, 1, "", "", List.of("a1"), List.of("M 0 0"),
