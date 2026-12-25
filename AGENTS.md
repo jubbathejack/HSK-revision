@@ -3,7 +3,7 @@
 High-signal context for AI coding agents working in the repository root.
 
 ## 1. Project Overview & Hard Constraints
-- **Stack:** Java 25, Spring Boot `4.1.3`, Spring Security, Spring JDBC (`JdbcTemplate`) + SQLite (`sqlite-jdbc:3.55.0.0`), Flyway migrations, vanilla ES-module frontend (no Node/npm build step).
+- **Stack:** Java 25, Spring Boot `4.1.4`, Spring Security, Spring JDBC (`JdbcTemplate`) + SQLite (`sqlite-jdbc:3.55.0.0`), Flyway migrations, vanilla ES-module frontend (no Node/npm build step).
 - **Zero Runtime Online Dependencies:** Everything—dictionary, stroke vectors, example sentences, lessons, CSS, and JS—must work 100% offline. Never add external CDN links (`https://...`) or online API calls.
 - **Target Deployment:** Local-network Docker container (`hsk-revision:8080`, read-only rootfs + `/data` volume) behind an NGINX HTTPS reverse proxy, usable on iPad (touch + Apple Pencil), iPhone, and desktop browsers.
 - **HSK 3.0 Levels 1–9:** Full curriculum spanning **11,000 vocabulary entries** (`L1=300, L2=200, L3=500, L4=1,000, L5=1,600, L6=1,800, L7–9=5,600`) across **386 thematic lessons** (`HSK 7–9` stored as `hsk_level = 7`), with strict stroke-order geometry for **100% of all 3,088 HSK 1–9 characters**.
@@ -63,7 +63,7 @@ High-signal context for AI coding agents working in the repository root.
 ## 4. Key Conventions & Gotchas
 
 ### Spring Boot 4 / Jackson 3
-- Spring Boot `4.1.3` uses **Jackson 3** packages: import `tools.jackson.databind.*` and `tools.jackson.core.type.TypeReference`, **not** `com.fasterxml.jackson.*`.
+- Spring Boot `4.1.4` uses **Jackson 3** packages: import `tools.jackson.databind.*` and `tools.jackson.core.type.TypeReference`, **not** `com.fasterxml.jackson.*`.
 - MockMvc test autoconfiguration import is `org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc`.
 
 ### SQLite, Seeders & Data Access
