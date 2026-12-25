@@ -59,8 +59,14 @@ class PracticeOptionsServiceTest {
                 new QuizCandidate(13L, "大", 1, "dà", "da4", "big", null)));
         when(repository.createSession(2, "confusable_choice", 1)).thenReturn(81L);
         when(repository.createSession(2, "confusable_handwriting", 1)).thenReturn(82L);
-        when(repository.sessionExists(81L)).thenReturn(true);
-        when(repository.sessionExists(82L)).thenReturn(true);
+        when(repository.findSessionMeta(81L)).thenReturn(Optional.of(
+                new com.hsk.app.practice.PracticeRepository.QuizSessionMeta(
+                        81L, "confusable_choice", 1, java.time.Instant.now(), null, null)));
+        when(repository.findSessionMeta(82L)).thenReturn(Optional.of(
+                new com.hsk.app.practice.PracticeRepository.QuizSessionMeta(
+                        82L, "confusable_handwriting", 1, java.time.Instant.now(), null, null)));
+        when(repository.findSessionQuestions(81L)).thenReturn(List.of());
+        when(repository.findSessionQuestions(82L)).thenReturn(List.of());
         when(repository.findCandidateById(10L)).thenReturn(Optional.of(yi));
         when(handwritingService.getCharacter("已")).thenReturn(Optional.of(new CharacterPracticeDto(
                 "已", 2, 3, "己", "？", List.of("yǐ"), List.of(), List.of(), null)));

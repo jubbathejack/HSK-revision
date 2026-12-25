@@ -16,8 +16,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * Service managing native Mandarin speaker reference recordings, acoustic Chao contour extraction,
@@ -62,12 +65,45 @@ public class ToneReferenceService {
     private final ToneReferenceRepository repository;
 
     /**
+     * Transaction operations bounding only SQLite write operations.
+     */
+    private final TransactionOperations transactionOperations;
+
+    /**
      * Lazily loaded immutable snapshots of active native tone references keyed by learner profile ID.
      */
     private final ConcurrentMap<Long, ToneReferenceProfile> cachedProfiles = new ConcurrentHashMap<>();
 
     /**
-     * Constructs the tone reference service.
+     * Constructs the tone reference service with explicit transaction scoping.
+     *
+     * @param wavValidator WAV validator
+     * @param recognizer offline speech recognizer
+     * @param evaluator pronunciation evaluator
+     * @param speechRepository speech repository
+     * @param repository tone reference repository
+     * @param transactionTemplate transaction template scoping database writes
+     */
+    @Autowired
+    public ToneReferenceService(
+            WavAudioValidator wavValidator,
+            SpeechRecognizer recognizer,
+            PronunciationEvaluator evaluator,
+            SpeechRepository speechRepository,
+            ToneReferenceRepository repository,
+            TransactionTemplate transactionTemplate) {
+        this.wavValidator = wavValidator;
+        this.recognizer = recognizer;
+        this.evaluator = evaluator;
+        this.speechRepository = speechRepository;
+        this.repository = repository;
+        this.transactionOperations = transactionTemplate != null
+                ? transactionTemplate
+                : TransactionOperations.withoutTransaction();
+    }
+
+    /**
+     * Constructs the tone reference service without explicit transaction management.
      *
      * @param wavValidator WAV validator
      * @param recognizer offline speech recognizer
@@ -81,11 +117,7 @@ public class ToneReferenceService {
             PronunciationEvaluator evaluator,
             SpeechRepository speechRepository,
             ToneReferenceRepository repository) {
-        this.wavValidator = wavValidator;
-        this.recognizer = recognizer;
-        this.evaluator = evaluator;
-        this.speechRepository = speechRepository;
-        this.repository = repository;
+        this(wavValidator, recognizer, evaluator, speechRepository, repository, null);
     }
 
     /**
@@ -173,7 +205,6 @@ public class ToneReferenceService {
      * @param speakerLabel optional speaker label (defaults to {@code "Native Reference"})
      * @return persisted {@link ToneReferenceDto}
      */
-    @Transactional
     public ToneReferenceDto submitReference(
             byte[] wavBytes,
             Long phraseId,
@@ -213,11 +244,15 @@ public class ToneReferenceService {
                     "No voiced pitch contour could be extracted from this reference recording.");
         }
 
-        long id = repository.saveReference(cleanSpeaker, phraseId, analyzed, wavBytes, Instant.now());
-        repository.updateDurationSeconds(id, audio.durationSeconds());
+        String finalSpeaker = cleanSpeaker;
+        ToneReferenceDto saved = transactionOperations.execute(status -> {
+            long id = repository.saveReference(finalSpeaker, phraseId, analyzed, wavBytes, Instant.now());
+            repository.updateDurationSeconds(id, audio.durationSeconds());
+            return repository.findReferenceById(id)
+                    .orElseThrow(() -> new IllegalStateException("Saved tone reference not found: " + id));
+        });
         invalidateCache();
-        return repository.findReferenceById(id)
-                .orElseThrow(() -> new IllegalStateException("Saved tone reference not found: " + id));
+        return saved;
     }
 
     /**

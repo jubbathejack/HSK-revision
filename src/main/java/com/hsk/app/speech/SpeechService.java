@@ -8,8 +8,10 @@ import com.hsk.app.speech.WavAudioValidator.ValidatedAudio;
 import java.time.Instant;
 import java.util.Locale;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -60,7 +62,46 @@ public class SpeechService {
     private final ToneReferenceService toneReferenceService;
 
     /**
-     * Constructs the speech evaluation service.
+     * Transaction operations bounding only the final SQLite write.
+     */
+    private final TransactionOperations transactionOperations;
+
+    /**
+     * Constructs the speech evaluation service with explicit transaction scoping.
+     *
+     * @param properties speech properties
+     * @param wavValidator WAV validator
+     * @param recognizer offline speech recognizer
+     * @param evaluator pronunciation evaluator
+     * @param repository speech repository
+     * @param objectMapper Jackson JSON mapper
+     * @param toneReferenceService native tone reference service
+     * @param transactionTemplate transaction template scoping database writes
+     */
+    @Autowired
+    public SpeechService(
+            SpeechProperties properties,
+            WavAudioValidator wavValidator,
+            SpeechRecognizer recognizer,
+            PronunciationEvaluator evaluator,
+            SpeechRepository repository,
+            ObjectMapper objectMapper,
+            ToneReferenceService toneReferenceService,
+            TransactionTemplate transactionTemplate) {
+        this.properties = properties;
+        this.wavValidator = wavValidator;
+        this.recognizer = recognizer;
+        this.evaluator = evaluator;
+        this.repository = repository;
+        this.objectMapper = objectMapper;
+        this.toneReferenceService = toneReferenceService;
+        this.transactionOperations = transactionTemplate != null
+                ? transactionTemplate
+                : TransactionOperations.withoutTransaction();
+    }
+
+    /**
+     * Constructs the speech evaluation service without explicit transaction management.
      *
      * @param properties speech properties
      * @param wavValidator WAV validator
@@ -78,13 +119,15 @@ public class SpeechService {
             SpeechRepository repository,
             ObjectMapper objectMapper,
             ToneReferenceService toneReferenceService) {
-        this.properties = properties;
-        this.wavValidator = wavValidator;
-        this.recognizer = recognizer;
-        this.evaluator = evaluator;
-        this.repository = repository;
-        this.objectMapper = objectMapper;
-        this.toneReferenceService = toneReferenceService;
+        this(
+                properties,
+                wavValidator,
+                recognizer,
+                evaluator,
+                repository,
+                objectMapper,
+                toneReferenceService,
+                null);
     }
 
     /**
@@ -118,7 +161,6 @@ public class SpeechService {
      * @throws InvalidAudioException if audio validation or request text fails checks
      * @throws SpeechUnavailableException if the offline ASR engine is disabled or unloaded
      */
-    @Transactional
     public SpeechEvaluateResponse evaluate(
             byte[] wavBytes,
             String targetType,
@@ -153,7 +195,7 @@ public class SpeechService {
                 toneReferenceService.getActiveProfile());
 
         String syllablesJson = objectMapper.writeValueAsString(evaluated.syllables());
-        long attemptId = repository.saveAttempt(
+        Long persistedId = transactionOperations.execute(status -> repository.saveAttempt(
                 safeTargetType,
                 entryId,
                 phraseId,
@@ -166,7 +208,8 @@ public class SpeechService {
                 evaluated.toneScore(),
                 evaluated.passed(),
                 syllablesJson,
-                Instant.now());
+                Instant.now()));
+        long attemptId = persistedId == null ? 0L : persistedId;
 
         return new SpeechEvaluateResponse(
                 attemptId,

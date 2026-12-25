@@ -136,15 +136,26 @@ public class PrometheusMetricsRepository {
     private Map<ProfileLevelKey, VocabLevelCounts> loadVocabByProfileLevel() {
         Map<ProfileLevelKey, VocabLevelCounts> result = new HashMap<>();
         jdbcTemplate.query(
-                "SELECT c.profile_id, e.hsk_level, "
-                        + "COUNT(DISTINCT e.id) AS enrolled_entries, "
-                        + "COUNT(DISTINCT CASE WHEN c.state != 'new' "
-                        + "  AND (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS mastered_entries, "
-                        + "COUNT(DISTINCT CASE WHEN c.state != 'new' "
-                        + "  AND NOT (c.interval_days >= 14 OR c.repetitions >= 3) THEN e.id END) AS learning_entries "
-                        + "FROM srs_cards c "
-                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "GROUP BY c.profile_id, e.hsk_level",
+                "WITH entry_status AS ("
+                        + "  SELECT profile_id, entry_id, "
+                        + "    MAX(CASE "
+                        + "      WHEN state = 'review' AND ("
+                        + "        interval_days >= 14 "
+                        + "        OR (fsrs_stability IS NULL AND repetitions >= 3) "
+                        + "        OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)"
+                        + "      ) THEN 2 "
+                        + "      WHEN state != 'new' THEN 1 "
+                        + "      ELSE 0 END) AS status_rank "
+                        + "  FROM srs_cards "
+                        + "  GROUP BY profile_id, entry_id"
+                        + ") "
+                        + "SELECT es.profile_id, e.hsk_level, "
+                        + "COUNT(es.entry_id) AS enrolled_entries, "
+                        + "SUM(CASE WHEN es.status_rank = 2 THEN 1 ELSE 0 END) AS mastered_entries, "
+                        + "SUM(CASE WHEN es.status_rank = 1 THEN 1 ELSE 0 END) AS learning_entries "
+                        + "FROM entry_status es "
+                        + "INNER JOIN hsk_entries e ON e.id = es.entry_id "
+                        + "GROUP BY es.profile_id, e.hsk_level",
                 rs -> {
                     ProfileLevelKey key = new ProfileLevelKey(
                             rs.getLong("profile_id"),
@@ -313,9 +324,13 @@ public class PrometheusMetricsRepository {
                     long profileId = rs.getLong("profile_id");
                     String day = rs.getString("d");
                     if (day != null && day.length() == 10) {
-                        datesByProfile
-                                .computeIfAbsent(profileId, ignored -> new HashSet<>())
-                                .add(LocalDate.parse(day));
+                        try {
+                            datesByProfile
+                                    .computeIfAbsent(profileId, ignored -> new HashSet<>())
+                                    .add(LocalDate.parse(day));
+                        } catch (java.time.format.DateTimeParseException ignored) {
+                            // Ignore malformed historical date strings rather than failing /metrics globally.
+                        }
                     }
                 });
 

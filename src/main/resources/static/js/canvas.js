@@ -18,7 +18,9 @@ export class HanziCanvas {
     this.gridStyle = 'mizige'; // 'mizige' | 'tianzige' | 'none'
     this.showGuide = true;
     this.svgPaths = [];
+    this.compiledPaths = [];
     this.medians = [];
+    this.cachedPalette = null;
 
     this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad' }
     this.activeStroke = null;
@@ -31,6 +33,15 @@ export class HanziCanvas {
   }
 
   /**
+   * Pre-compiles Make Me a Hanzi SVG path strings into reusable Path2D objects.
+   */
+  compilePaths() {
+    this.compiledPaths = typeof Path2D !== 'undefined'
+      ? this.svgPaths.map((d) => new Path2D(d))
+      : [];
+  }
+
+  /**
    * Loads character SVG stroke paths and canonical medians onto the canvas and clears strokes.
    * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>> } | null} charData
    */
@@ -38,6 +49,7 @@ export class HanziCanvas {
     this.stopAnimation();
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
+    this.compilePaths();
     this.clear();
   }
 
@@ -49,6 +61,7 @@ export class HanziCanvas {
     this.stopAnimation();
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
+    this.compilePaths();
     this.render();
   }
 
@@ -193,11 +206,24 @@ export class HanziCanvas {
   }
 
   /**
+   * Stops stroke animation and removes global window listeners so detached canvases can be GC'd.
+   */
+  dispose() {
+    this.stopAnimation();
+    if (this.handleThemeChange) {
+      window.removeEventListener('hsk:theme-changed', this.handleThemeChange);
+    }
+  }
+
+  /**
    * Binds Pointer Events with touch-action suppression for iPad & iPhone Safari.
    */
   bindEvents() {
     const toCanvasPoint = (ev) => {
       const rect = this.canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) {
+        return null;
+      }
       const x = ((ev.clientX - rect.left) / rect.width) * 1024;
       const y = ((ev.clientY - rect.top) / rect.height) * 1024;
       const p = ev.pressure && ev.pressure > 0 ? ev.pressure : 0.5;
@@ -210,6 +236,10 @@ export class HanziCanvas {
 
     this.canvas.addEventListener('pointerdown', (ev) => {
       if (this.activePointerId !== null) {
+        return;
+      }
+      const pt = toCanvasPoint(ev);
+      if (!pt) {
         return;
       }
       ev.preventDefault();
@@ -225,7 +255,6 @@ export class HanziCanvas {
           // Ignore capture errors on synthetic pointers
         }
       }
-      const pt = toCanvasPoint(ev);
       this.activeStroke = { points: [pt], status: 'neutral' };
       this.render();
     });
@@ -234,8 +263,11 @@ export class HanziCanvas {
       if (ev.pointerId !== this.activePointerId || !this.activeStroke) {
         return;
       }
-      ev.preventDefault();
       const pt = toCanvasPoint(ev);
+      if (!pt) {
+        return;
+      }
+      ev.preventDefault();
       const pts = this.activeStroke.points;
       const last = pts[pts.length - 1];
       if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 4) {
@@ -268,30 +300,43 @@ export class HanziCanvas {
       }
     };
 
+    const cancelStroke = (ev) => {
+      if (ev.pointerId !== this.activePointerId && !this.activeStroke) {
+        return;
+      }
+      this.activeStroke = null;
+      this.activePointerId = null;
+      this.render();
+    };
+
     this.canvas.addEventListener('pointerup', finishStroke);
-    this.canvas.addEventListener('pointercancel', finishStroke);
+    this.canvas.addEventListener('pointercancel', cancelStroke);
 
     this.handleThemeChange = () => {
       if (!this.canvas.isConnected) {
         window.removeEventListener('hsk:theme-changed', this.handleThemeChange);
         return;
       }
+      this.cachedPalette = null;
       this.render();
     };
     window.addEventListener('hsk:theme-changed', this.handleThemeChange);
   }
 
   /**
-   * Resolves theme-aware stroke, grid, and guide colors from CSS custom properties.
+   * Resolves and caches theme-aware stroke, grid, and guide colors from CSS custom properties.
    * @returns {Record<string, string>}
    */
   getPalette() {
+    if (this.cachedPalette) {
+      return this.cachedPalette;
+    }
     const styles = window.getComputedStyle ? window.getComputedStyle(this.canvas) : null;
     const pick = (name, fallback) => {
       const val = styles ? styles.getPropertyValue(name).trim() : '';
       return val || fallback;
     };
-    return {
+    this.cachedPalette = {
       grid: pick('--canvas-grid', '#e4ddd0'),
       ink: pick('--canvas-ink', '#1f1c18'),
       inkOk: pick('--canvas-ink-ok', '#1f7a4c'),
@@ -305,6 +350,7 @@ export class HanziCanvas {
       dotText: pick('--canvas-dot-text', '#ffffff'),
       dir: pick('--canvas-dir', 'rgba(180, 43, 35, 0.55)'),
     };
+    return this.cachedPalette;
   }
 
   /**
@@ -368,6 +414,9 @@ export class HanziCanvas {
     if (this.svgPaths.length === 0) {
       return;
     }
+    if (this.compiledPaths.length !== this.svgPaths.length) {
+      this.compilePaths();
+    }
     ctx.save();
     // Make Me a Hanzi coordinates are Y-up with baseline y=900
     ctx.translate(0, 900);
@@ -375,7 +424,7 @@ export class HanziCanvas {
 
     if (this.showGuide) {
       for (let i = 0; i < this.svgPaths.length; i++) {
-        const path = new Path2D(this.svgPaths[i]);
+        const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
         if (i === this.animatingIndex) {
           ctx.fillStyle = palette.guideAnim;
         } else if (i < this.strokes.length) {
@@ -389,7 +438,7 @@ export class HanziCanvas {
       }
     } else if (this.animatingIndex >= 0) {
       for (let i = 0; i <= this.animatingIndex && i < this.svgPaths.length; i++) {
-        const path = new Path2D(this.svgPaths[i]);
+        const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
         ctx.fillStyle = i === this.animatingIndex
           ? palette.guideAnim
           : palette.guideStatic;

@@ -1,8 +1,10 @@
 package com.hsk.app.practice;
 
+import com.hsk.app.practice.PracticeModels.QuizQuestionDto;
 import com.hsk.app.profile.ProfileContext;
 import java.sql.PreparedStatement;
 import java.time.Instant;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -516,7 +518,8 @@ public class PracticeRepository {
      */
     public boolean sessionExists(long sessionId) {
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM quiz_sessions WHERE id = ? AND profile_id = ?",
+                "SELECT COUNT(*) FROM quiz_sessions "
+                        + "WHERE id = ? AND profile_id = ? AND quiz_mode NOT LIKE 'mock_exam_hsk%'",
                 Integer.class,
                 sessionId,
                 ProfileContext.currentProfileId());
@@ -524,7 +527,91 @@ public class PracticeRepository {
     }
 
     /**
-     * Records a graded quiz answer row.
+     * Loads metadata for a non-mock-exam quiz session owned by the active learner profile.
+     *
+     * @param sessionId quiz session ID
+     * @return optional session metadata, empty if missing, cross-profile, or a mock exam session
+     */
+    public Optional<QuizSessionMeta> findSessionMeta(long sessionId) {
+        List<QuizSessionMeta> rows = jdbcTemplate.query(
+                "SELECT id, quiz_mode, total_questions, started_at, completed_at, lesson_id "
+                        + "FROM quiz_sessions "
+                        + "WHERE id = ? AND profile_id = ? AND quiz_mode NOT LIKE 'mock_exam_hsk%'",
+                (rs, rowNum) -> {
+                    long rawLessonId = rs.getLong("lesson_id");
+                    Long lessonId = rs.wasNull() ? null : rawLessonId;
+                    return new QuizSessionMeta(
+                            rs.getLong("id"),
+                            rs.getString("quiz_mode"),
+                            rs.getInt("total_questions"),
+                            parseInstantOrNull(rs.getString("started_at")),
+                            parseInstantOrNull(rs.getString("completed_at")),
+                            lessonId);
+                },
+                sessionId,
+                ProfileContext.currentProfileId());
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Persists the authoritative ordered questions generated for a practice or lesson checkpoint quiz.
+     *
+     * @param sessionId owning quiz session ID
+     * @param questions generated quiz questions
+     */
+    public void saveSessionQuestions(long sessionId, List<QuizQuestionDto> questions) {
+        for (int i = 0; i < questions.size(); i++) {
+            QuizQuestionDto q = questions.get(i);
+            jdbcTemplate.update(
+                    "INSERT INTO quiz_session_questions "
+                            + "(session_id, question_index, entry_id, question_type, prompt_text, target_character) "
+                            + "VALUES (?, ?, ?, ?, ?, ?)",
+                    sessionId,
+                    i,
+                    q.entryId(),
+                    q.questionType(),
+                    q.promptText(),
+                    q.targetCharacter());
+        }
+    }
+
+    /**
+     * Loads the stored authoritative questions for a quiz session in question order.
+     *
+     * @param sessionId quiz session ID
+     * @return ordered list of stored questions
+     */
+    public List<StoredQuizQuestion> findSessionQuestions(long sessionId) {
+        return jdbcTemplate.query(
+                "SELECT question_index, entry_id, question_type, prompt_text, target_character "
+                        + "FROM quiz_session_questions "
+                        + "WHERE session_id = ? "
+                        + "ORDER BY question_index ASC",
+                (rs, rowNum) -> new StoredQuizQuestion(
+                        rs.getInt("question_index"),
+                        rs.getLong("entry_id"),
+                        rs.getString("question_type"),
+                        rs.getString("prompt_text"),
+                        rs.getString("target_character")),
+                sessionId);
+    }
+
+    /**
+     * Checks whether a persisted speech evaluation attempt has already been consumed by a quiz answer.
+     *
+     * @param speechAttemptId speech attempt primary key
+     * @return {@code true} if already linked to a row in {@code quiz_answers}
+     */
+    public boolean isSpeechAttemptAlreadyUsed(long speechAttemptId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM quiz_answers WHERE speech_attempt_id = ?",
+                Integer.class,
+                speechAttemptId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Records a graded quiz answer row without a linked speech attempt ID.
      *
      * @param sessionId quiz session ID
      * @param entryId entry ID
@@ -542,10 +629,35 @@ public class PracticeRepository {
             String expectedAnswer,
             String submittedAnswer,
             boolean correct) {
+        saveAnswer(sessionId, entryId, questionType, promptText, expectedAnswer, submittedAnswer, correct, null);
+    }
+
+    /**
+     * Records a graded quiz answer row, optionally linking a verified single-use speech attempt ID.
+     *
+     * @param sessionId quiz session ID
+     * @param entryId entry ID
+     * @param questionType question format
+     * @param promptText question prompt
+     * @param expectedAnswer expected answer
+     * @param submittedAnswer submitted answer
+     * @param correct whether correct
+     * @param speechAttemptId optional verified speech attempt ID consumed by this answer
+     */
+    public void saveAnswer(
+            long sessionId,
+            long entryId,
+            String questionType,
+            String promptText,
+            String expectedAnswer,
+            String submittedAnswer,
+            boolean correct,
+            Long speechAttemptId) {
         jdbcTemplate.update(
                 "INSERT INTO quiz_answers "
                         + "(session_id, entry_id, question_type, prompt_text, expected_answer, "
-                        + "submitted_answer, is_correct, answered_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "submitted_answer, is_correct, answered_at, speech_attempt_id) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 sessionId,
                 entryId,
                 questionType,
@@ -553,7 +665,8 @@ public class PracticeRepository {
                 expectedAnswer,
                 submittedAnswer,
                 correct ? 1 : 0,
-                Instant.now().toString());
+                Instant.now().toString(),
+                speechAttemptId);
     }
 
     /**
@@ -572,6 +685,59 @@ public class PracticeRepository {
                 Instant.now().toString(),
                 sessionId,
                 ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Parses a nullable ISO-8601 UTC timestamp string safely.
+     *
+     * @param raw timestamp string or {@code null}
+     * @return parsed {@link Instant} or {@code null}
+     */
+    private Instant parseInstantOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Instant.parse(raw.trim());
+        } catch (DateTimeParseException ex) {
+            return null;
+        }
+    }
+
+    /**
+     * Metadata projection for a practice or lesson checkpoint quiz session.
+     *
+     * @param id session ID
+     * @param quizMode quiz mode string
+     * @param totalQuestions stored total question count
+     * @param startedAt UTC start timestamp
+     * @param completedAt UTC completion timestamp, or {@code null} while in progress
+     * @param lessonId optional owning lesson ID
+     */
+    public record QuizSessionMeta(
+            long id,
+            String quizMode,
+            int totalQuestions,
+            Instant startedAt,
+            Instant completedAt,
+            Long lessonId) {
+    }
+
+    /**
+     * Authoritative stored question projection from {@code quiz_session_questions}.
+     *
+     * @param questionIndex zero-based question index
+     * @param entryId linked HSK entry ID
+     * @param questionType authoritative question type
+     * @param promptText authoritative prompt text
+     * @param targetCharacter optional single target character for handwriting prompts
+     */
+    public record StoredQuizQuestion(
+            int questionIndex,
+            long entryId,
+            String questionType,
+            String promptText,
+            String targetCharacter) {
     }
 
     /**
