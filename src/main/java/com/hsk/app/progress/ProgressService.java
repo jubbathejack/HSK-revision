@@ -12,12 +12,16 @@ import com.hsk.app.progress.ProgressModels.BackupToneReference;
 import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
 import com.hsk.app.progress.ProgressModels.BackupWordList;
 import com.hsk.app.progress.ProgressModels.BackupWordListEntry;
+import com.hsk.app.progress.ProgressModels.DailyPlanResponse;
+import com.hsk.app.progress.ProgressModels.DailyPlanStepDto;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
 import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
+import com.hsk.app.progress.ProgressModels.WeakItemDto;
 import com.hsk.app.progress.ProgressRepository.HandwritingStats;
 import com.hsk.app.progress.ProgressRepository.QuizStats;
+import com.hsk.app.progress.ProgressRepository.RecommendedLessonSnapshot;
 import com.hsk.app.progress.ProgressRepository.SpeechStats;
 import com.hsk.app.speech.ToneReferenceService;
 import java.time.Instant;
@@ -27,6 +31,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Optional;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -106,6 +111,180 @@ public class ProgressService {
                 speechStats.passRate(),
                 speechStats.avgOverallScore(),
                 speechStats.avgToneScore());
+    }
+
+    /**
+     * Computes a dynamic, profile-scoped "Today's Study Plan" guiding the learner through SRS
+     * review, their next curriculum lesson, a targeted weak-item or plateau drill, and strict
+     * stroke-order handwriting practice.
+     *
+     * @return daily study plan payload for the active profile
+     */
+    public DailyPlanResponse getDailyPlan() {
+        Instant now = Instant.now();
+        LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
+        String todayUtc = today.toString();
+
+        int streakDays = repository.computeCurrentStreakDays();
+        long reviewsToday = repository.countReviewsToday(todayUtc);
+        int dailyReviewLimit = repository.loadDailyReviewLimit();
+        long dueNowCount = repository.countDueNow(now);
+        List<WeakItemDto> weakItems = repository.findWeakItems(5);
+        Optional<RecommendedLessonSnapshot> nextLesson = repository.findNextRecommendedLesson();
+        boolean lessonActivityToday = repository.hasLessonActivityToday(todayUtc);
+        long quizzesToday = repository.countCompletedQuizzesToday(todayUtc);
+        long hwToday = repository.countHandwritingAttemptsToday(todayUtc);
+
+        int recommendedLevel = nextLesson.map(RecommendedLessonSnapshot::hskLevel).orElse(1);
+
+        boolean srsCompleted = (reviewsToday >= dailyReviewLimit) || (dueNowCount == 0 && reviewsToday > 0);
+        String srsSubtitle;
+        if (srsCompleted) {
+            srsSubtitle = reviewsToday + " reviewed today · queue clear";
+        } else if (dueNowCount > 0) {
+            srsSubtitle = dueNowCount + " card(s) due now · daily goal up to " + dailyReviewLimit;
+        } else {
+            srsSubtitle = "Start a fresh spaced-repetition review session";
+        }
+        int srsMinutes = srsCompleted
+                ? 0
+                : (dueNowCount == 0 ? 5 : Math.clamp((int) Math.ceil(dueNowCount / 4.0), 3, 20));
+        DailyPlanStepDto srsStep = new DailyPlanStepDto(
+                "srs_review",
+                "Review Due Flashcards",
+                srsSubtitle,
+                dueNowCount > 0 ? "Review Cards" : "Open Flashcards",
+                "flashcards",
+                "open_flashcards",
+                recommendedLevel,
+                null,
+                null,
+                false,
+                srsCompleted,
+                srsMinutes,
+                reviewsToday + "/" + dailyReviewLimit + " today");
+
+        DailyPlanStepDto lessonStep;
+        if (nextLesson.isPresent()) {
+            RecommendedLessonSnapshot rec = nextLesson.get();
+            boolean resuming = "in_progress".equals(rec.status());
+            String levelLabel = rec.hskLevel() == 7 ? "7–9" : String.valueOf(rec.hskLevel());
+            int stepDisplay = Math.min(5, rec.currentStep() + 1);
+            String lessonSubtitle = "HSK " + levelLabel + " · Unit " + rec.lessonNumber() + ": " + rec.title()
+                    + (resuming ? " (Step " + stepDisplay + "/5)" : "");
+            lessonStep = new DailyPlanStepDto(
+                    "next_lesson",
+                    resuming ? "Continue Guided Lesson" : "Start Next Lesson",
+                    lessonSubtitle,
+                    resuming ? "Continue Lesson" : "Start Lesson",
+                    "lessons",
+                    "open_lesson",
+                    rec.hskLevel(),
+                    rec.lessonId(),
+                    null,
+                    false,
+                    lessonActivityToday,
+                    lessonActivityToday ? 0 : rec.estimatedMinutes(),
+                    lessonActivityToday ? "Studied today" : (resuming ? "Step " + stepDisplay + "/5" : "New unit"));
+        } else {
+            lessonStep = new DailyPlanStepDto(
+                    "next_lesson",
+                    "Curriculum Complete",
+                    "All 386 HSK 1–9 lessons completed!",
+                    "Browse Lessons",
+                    "lessons",
+                    "open_lessons",
+                    0,
+                    null,
+                    null,
+                    false,
+                    true,
+                    0,
+                    "386/386");
+        }
+
+        boolean drillCompleted = quizzesToday > 0;
+        String drillTitle;
+        String drillSubtitle;
+        String drillActionLabel;
+        String drillMode;
+        boolean drillFocusWeak;
+        int drillLevel;
+        if (!weakItems.isEmpty()) {
+            drillTitle = "Drill Weak Vocabulary";
+            drillSubtitle = weakItems.size() + "+ item(s) with recent lapses or misses";
+            drillActionLabel = "Drill Weak Items";
+            drillMode = "mixed";
+            drillFocusWeak = true;
+            drillLevel = 0;
+        } else if ((today.getDayOfYear() % 2 == 0) || recommendedLevel <= 2) {
+            drillTitle = "Measure-Word Collocation Drill (量词)";
+            drillSubtitle = "Match HSK nouns with their natural classifiers";
+            drillActionLabel = "Start 量词 Drill";
+            drillMode = "measure_word";
+            drillFocusWeak = false;
+            drillLevel = recommendedLevel;
+        } else {
+            drillTitle = "Polyphone Reading Drill (多音字)";
+            drillSubtitle = "Disambiguate multi-reading characters in compound words";
+            drillActionLabel = "Start 多音字 Drill";
+            drillMode = "polyphone";
+            drillFocusWeak = false;
+            drillLevel = recommendedLevel;
+        }
+        DailyPlanStepDto drillStep = new DailyPlanStepDto(
+                "plateau_drill",
+                drillTitle,
+                drillSubtitle,
+                drillActionLabel,
+                "practice",
+                "start_quiz",
+                drillLevel,
+                null,
+                drillMode,
+                drillFocusWeak,
+                drillCompleted,
+                drillCompleted ? 0 : 5,
+                drillCompleted ? quizzesToday + " quiz done" : "0/1 today");
+
+        boolean hwCompleted = hwToday >= 3;
+        DailyPlanStepDto hwStep = new DailyPlanStepDto(
+                "handwriting_practice",
+                "Strict Stroke-Order Writing",
+                "Write 3 characters with guided or freehand stroke validation",
+                "Practice Writing",
+                "handwriting",
+                "open_handwriting",
+                recommendedLevel,
+                null,
+                null,
+                false,
+                hwCompleted,
+                hwCompleted ? 0 : 5,
+                Math.min(hwToday, 3) + "/3 chars");
+
+        List<DailyPlanStepDto> steps = List.of(srsStep, lessonStep, drillStep, hwStep);
+        int completedSteps = 0;
+        int minutesRemaining = 0;
+        for (DailyPlanStepDto step : steps) {
+            if (step.completed()) {
+                completedSteps++;
+            } else {
+                minutesRemaining += step.estimatedMinutes();
+            }
+        }
+
+        return new DailyPlanResponse(
+                todayUtc,
+                streakDays,
+                reviewsToday,
+                dailyReviewLimit,
+                dueNowCount,
+                completedSteps,
+                steps.size(),
+                minutesRemaining,
+                recommendedLevel,
+                steps);
     }
 
     /**

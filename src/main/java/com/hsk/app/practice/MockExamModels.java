@@ -164,6 +164,7 @@ public final class MockExamModels {
      * @param sectionScores ordered per-section accuracy breakdown
      * @param results ordered per-question grading feedback
      * @param missedEntries deduplicated list of missed vocabulary entries for rapid SRS enrollment
+     * @param timedOut {@code true} when server-observed or submitted elapsed time exceeded the limit plus 15s grace
      */
     public record MockExamResultDto(
             long sessionId,
@@ -176,6 +177,38 @@ public final class MockExamModels {
             int timeLimitSeconds,
             List<MockExamSectionScoreDto> sectionScores,
             List<QuizAnswerResult> results,
-            List<MissedEntryDto> missedEntries) {
+            List<MissedEntryDto> missedEntries,
+            boolean timedOut) {
+
+        /**
+         * Backward-compatible constructor defaulting {@code timedOut} to {@code false}.
+         *
+         * @param sessionId persisted mock exam session ID
+         * @param hskLevel HSK level tested ({@code 1..7})
+         * @param totalQuestions total questions in the exam
+         * @param correctCount total questions answered correctly
+         * @param score overall accuracy fraction in {@code [0.0, 1.0]}
+         * @param passed {@code true} when {@code score >= 0.60}
+         * @param elapsedSeconds recorded elapsed duration in seconds
+         * @param timeLimitSeconds configured time limit in seconds
+         * @param sectionScores ordered per-section accuracy breakdown
+         * @param results ordered per-question grading feedback
+         * @param missedEntries deduplicated missed vocabulary entries
+         */
+        public MockExamResultDto(
+                long sessionId,
+                int hskLevel,
+                int totalQuestions,
+                int correctCount,
+                double score,
+                boolean passed,
+                int elapsedSeconds,
+                int timeLimitSeconds,
+                List<MockExamSectionScoreDto> sectionScores,
+                List<QuizAnswerResult> results,
+                List<MissedEntryDto> missedEntries) {
+            this(sessionId, hskLevel, totalQuestions, correctCount, score, passed,
+                    elapsedSeconds, timeLimitSeconds, sectionScores, results, missedEntries, false);
+        }
     }
 }

@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v7';
+const CACHE_VERSION = 'hsk-pwa-v9';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;

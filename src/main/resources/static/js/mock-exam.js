@@ -753,6 +753,7 @@ export function createMockExamController(options = {}) {
       const chars = Array.isArray(question.targetCharacters) && question.targetCharacters.length > 0
         ? question.targetCharacters
         : (question.targetChar ? [question.targetChar] : []);
+      const isRecallOnly = chars.length === 0;
       const charCount = Number(question.targetCharacterCount || chars.length || 1);
       const savedStrokes = saved && saved.questionType === 'handwriting' ? saved.characterStrokes : null;
 
@@ -771,14 +772,16 @@ export function createMockExamController(options = {}) {
       }, [
         isQuestionAnswered(currentQuestionIndex)
           ? 'Writing saved locally — your previous strokes are shown below. Edit and save again to replace them.'
-          : 'Draw each character in strict stroke order, then save to continue.',
+          : (isRecallOnly
+            ? `Write all ${charCount} character${charCount === 1 ? '' : 's'} from memory in strict stroke order, then save to continue.`
+            : 'Draw each character in strict stroke order, then save to continue.'),
       ]);
 
       activeWriter = makeWriter(el, {
         mode: 'capture',
         characters: chars,
         characterCount: charCount,
-        maskCharacters: true,
+        maskCharacters: isRecallOnly,
         compact: false,
         initialStrokes: savedStrokes,
         submitLabel,
@@ -1078,9 +1081,14 @@ export function createMockExamController(options = {}) {
               + `Time: ${formatClock(result.elapsedSeconds)} / ${formatClock(result.timeLimitSeconds)}`,
           ]),
         ]),
-        el('span', {
-          className: `pill ${result.passed ? 'exam-badge-pass' : 'exam-badge-fail'}`,
-        }, [result.passed ? 'PASSED (≥ 60%)' : 'NEEDS REVIEW (< 60%)']),
+        el('div', { className: 'pill-row' }, [
+          el('span', {
+            className: `pill ${result.passed ? 'exam-badge-pass' : 'exam-badge-fail'}`,
+          }, [result.passed ? 'PASSED (≥ 60%)' : 'NEEDS REVIEW (< 60%)']),
+          result.timedOut
+            ? el('span', { className: 'pill mock-exam-badge-warn' }, ['Submitted after time limit'])
+            : null,
+        ]),
       ]),
       el('progress', {
         className: 'mock-exam-overall-progress',

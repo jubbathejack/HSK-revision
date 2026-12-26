@@ -33,6 +33,21 @@ public final class HandwritingModels {
     }
 
     /**
+     * Make Me a Hanzi etymological breakdown for a character.
+     *
+     * @param type formation category ({@code pictophonetic}, {@code ideographic}, or {@code pictographic})
+     * @param hint concise mnemonic or structural explanation
+     * @param phonetic phonetic component character providing sound hint, or {@code null}
+     * @param semantic semantic component character providing meaning hint, or {@code null}
+     */
+    public record EtymologyDto(
+            String type,
+            String hint,
+            String phonetic,
+            String semantic) {
+    }
+
+    /**
      * Full character geometry and metadata needed for interactive handwriting practice.
      *
      * @param character single UTF-8 CJK character
@@ -44,6 +59,8 @@ public final class HandwritingModels {
      * @param svgPaths Make Me a Hanzi SVG path strings (in native Y-up viewBox coordinates)
      * @param medians canonical stroke median polylines transformed to {@code 1024x1024} top-down canvas space
      * @param audioClipKey deterministic offline audio clip key for the primary reading, or {@code null}
+     * @param etymology Make Me a Hanzi etymological breakdown, or {@code null} if unavailable
+     * @param strokeComponents top-level IDS component index per stroke ({@code -1} if unmatched)
      */
     public record CharacterPracticeDto(
             String character,
@@ -54,7 +71,36 @@ public final class HandwritingModels {
             List<String> pinyin,
             List<String> svgPaths,
             List<List<PointDto>> medians,
-            String audioClipKey) {
+            String audioClipKey,
+            EtymologyDto etymology,
+            List<Integer> strokeComponents) {
+
+        /**
+         * Backward-compatible constructor omitting etymology and stroke-component mapping.
+         *
+         * @param character single UTF-8 CJK character
+         * @param firstHskLevel lowest HSK 3.0 level containing this character, or {@code null}
+         * @param strokeCount expected number of strokes
+         * @param radical Kangxi radical
+         * @param decomposition IDS structural decomposition
+         * @param pinyin list of character readings
+         * @param svgPaths Make Me a Hanzi SVG path strings
+         * @param medians canonical stroke median polylines
+         * @param audioClipKey deterministic offline audio clip key, or {@code null}
+         */
+        public CharacterPracticeDto(
+                String character,
+                Integer firstHskLevel,
+                int strokeCount,
+                String radical,
+                String decomposition,
+                List<String> pinyin,
+                List<String> svgPaths,
+                List<List<PointDto>> medians,
+                String audioClipKey) {
+            this(character, firstHskLevel, strokeCount, radical, decomposition,
+                    pinyin, svgPaths, medians, audioClipKey, null, List.of());
+        }
     }
 
     /**

@@ -80,6 +80,65 @@ public final class ReaderModels {
     }
 
     /**
+     * Ranked unseen HSK vocabulary candidate suitable for flashcard mining or word-list curation.
+     *
+     * @param entryId {@code hsk_entries.id} primary key
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK 3.0 level ({@code 1..7})
+     * @param pinyin tone-marked pinyin
+     * @param definition concise English definition
+     * @param frequency occurrence count in the analyzed passage
+     * @param inIPlusOne whether this word appears as the sole unknown word in an {@code i+1} sentence
+     */
+    public record MiningCandidateDto(
+            long entryId,
+            String simplified,
+            int hskLevel,
+            String pinyin,
+            String definition,
+            int frequency,
+            boolean inIPlusOne) {
+    }
+
+    /**
+     * Sentence containing exactly one unseen HSK vocabulary word (or {@code i+2} in fallback feed items).
+     *
+     * @param sentenceText full Chinese sentence text
+     * @param englishTranslation optional English translation (populated for corpus feed items)
+     * @param targetWord surface form of the unknown target word
+     * @param targetEntryId {@code hsk_entries.id} of the target word
+     * @param targetHskLevel HSK 3.0 level of the target word ({@code 1..7})
+     * @param targetPinyin primary tone-marked pinyin of the target word
+     * @param targetDefinition primary English definition of the target word
+     * @param audioClipKey optional offline phrase audio clip key
+     * @param unknownCount number of unseen HSK words in this sentence (typically {@code 1})
+     */
+    public record IPlusOneSentenceDto(
+            String sentenceText,
+            String englishTranslation,
+            String targetWord,
+            long targetEntryId,
+            int targetHskLevel,
+            String targetPinyin,
+            String targetDefinition,
+            String audioClipKey,
+            int unknownCount) {
+    }
+
+    /**
+     * Response payload returned by {@code GET /api/reader/i-plus-one}.
+     *
+     * @param level HSK level filter ({@code 0} for all levels)
+     * @param totalReturned number of feed sentences returned
+     * @param sentences ordered {@code i+1} (and optional {@code i+2} fallback) reading sentences
+     */
+    public record IPlusOneFeedResponse(
+            int level,
+            int totalReturned,
+            List<IPlusOneSentenceDto> sentences) {
+    }
+
+    /**
      * Full segmentation and readability analysis response returned by {@code POST /api/reader/analyze}.
      *
      * @param characterCount total number of CJK Han code points in the input passage
@@ -87,12 +146,34 @@ public final class ReaderModels {
      * @param uniqueWords count of distinct CJK word tokens
      * @param tokens ordered list of segmented tokens preserving whitespace and newlines
      * @param readability level and SRS familiarity breakdown
+     * @param iPlusOneSentences sentences containing exactly one unseen HSK word
+     * @param miningCandidates ranked unseen HSK vocabulary candidates for flashcard mining
      */
     public record AnalyzeTextResponse(
             int characterCount,
             int totalWordTokens,
             int uniqueWords,
             List<ReaderTokenDto> tokens,
-            ReadabilitySummary readability) {
+            ReadabilitySummary readability,
+            List<IPlusOneSentenceDto> iPlusOneSentences,
+            List<MiningCandidateDto> miningCandidates) {
+
+        /**
+         * Backward-compatible constructor omitting {@code i+1} mining collections.
+         *
+         * @param characterCount total CJK Han code points
+         * @param totalWordTokens total segmented CJK word tokens
+         * @param uniqueWords count of distinct CJK word tokens
+         * @param tokens ordered segmented tokens
+         * @param readability readability breakdown
+         */
+        public AnalyzeTextResponse(
+                int characterCount,
+                int totalWordTokens,
+                int uniqueWords,
+                List<ReaderTokenDto> tokens,
+                ReadabilitySummary readability) {
+            this(characterCount, totalWordTokens, uniqueWords, tokens, readability, List.of(), List.of());
+        }
     }
 }

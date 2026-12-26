@@ -31,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -1348,6 +1349,116 @@ public class ProgressRepository {
     }
 
     /**
+     * Loads the active learner profile's configured daily SRS review limit, defaulting to
+     * {@code 100} when no custom settings row exists.
+     *
+     * @return daily review limit
+     */
+    public int loadDailyReviewLimit() {
+        List<Integer> rows = jdbcTemplate.queryForList(
+                "SELECT daily_review_limit FROM user_settings WHERE profile_id = ?",
+                Integer.class,
+                ProfileContext.currentProfileId());
+        if (rows.isEmpty() || rows.get(0) == null || rows.get(0) < 1) {
+            return 100;
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * Counts handwriting attempts logged by the active learner profile on a UTC date.
+     *
+     * @param utcDatePrefix {@code YYYY-MM-DD} UTC date string
+     * @return handwriting attempt count today
+     */
+    public long countHandwritingAttemptsToday(String utcDatePrefix) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM handwriting_attempts WHERE profile_id = ? AND attempted_at LIKE ?",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                utcDatePrefix + "%");
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Counts completed practice quiz sessions logged by the active learner profile on a UTC date.
+     *
+     * @param utcDatePrefix {@code YYYY-MM-DD} UTC date string
+     * @return completed quiz count today
+     */
+    public long countCompletedQuizzesToday(String utcDatePrefix) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM quiz_sessions "
+                        + "WHERE profile_id = ? AND completed_at IS NOT NULL AND completed_at LIKE ?",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                utcDatePrefix + "%");
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Checks whether the active learner profile recorded any lesson progress update on a UTC date.
+     *
+     * @param utcDatePrefix {@code YYYY-MM-DD} UTC date string
+     * @return {@code true} if at least one lesson progress row was updated on {@code utcDatePrefix}
+     */
+    public boolean hasLessonActivityToday(String utcDatePrefix) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM lesson_progress WHERE profile_id = ? AND updated_at LIKE ?",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                utcDatePrefix + "%");
+        return count != null && count > 0L;
+    }
+
+    /**
+     * Finds the active profile's next recommended lesson, preferring the earliest
+     * {@code in_progress} lesson before falling back to the earliest {@code not_started} lesson.
+     *
+     * @return optional recommended lesson snapshot, empty when all lessons are completed
+     */
+    public Optional<RecommendedLessonSnapshot> findNextRecommendedLesson() {
+        long profileId = ProfileContext.currentProfileId();
+        List<RecommendedLessonSnapshot> inProgress = jdbcTemplate.query(
+                "SELECT l.id, l.hsk_level, l.lesson_number, l.title, p.status, p.current_step, l.estimated_minutes "
+                        + "FROM lessons l "
+                        + "INNER JOIN lesson_progress p ON p.lesson_id = l.id AND p.profile_id = ? "
+                        + "WHERE p.status = 'in_progress' "
+                        + "ORDER BY l.hsk_level ASC, l.lesson_number ASC LIMIT 1",
+                (rs, rowNum) -> new RecommendedLessonSnapshot(
+                        rs.getLong("id"),
+                        rs.getInt("hsk_level"),
+                        rs.getInt("lesson_number"),
+                        rs.getString("title"),
+                        rs.getString("status"),
+                        rs.getInt("current_step"),
+                        rs.getInt("estimated_minutes")),
+                profileId);
+        if (!inProgress.isEmpty()) {
+            return Optional.of(inProgress.get(0));
+        }
+        List<RecommendedLessonSnapshot> notStarted = jdbcTemplate.query(
+                "SELECT l.id, l.hsk_level, l.lesson_number, l.title, "
+                        + "COALESCE(p.status, 'not_started') AS status, "
+                        + "COALESCE(p.current_step, 0) AS current_step, "
+                        + "l.estimated_minutes "
+                        + "FROM lessons l "
+                        + "LEFT JOIN lesson_progress p ON p.lesson_id = l.id AND p.profile_id = ? "
+                        + "WHERE COALESCE(p.status, 'not_started') = 'not_started' "
+                        + "ORDER BY l.hsk_level ASC, l.lesson_number ASC LIMIT 1",
+                (rs, rowNum) -> new RecommendedLessonSnapshot(
+                        rs.getLong("id"),
+                        rs.getInt("hsk_level"),
+                        rs.getInt("lesson_number"),
+                        rs.getString("title"),
+                        rs.getString("status"),
+                        rs.getInt("current_step"),
+                        rs.getInt("estimated_minutes")),
+                profileId);
+        return notStarted.stream().findFirst();
+    }
+
+    /**
      * Internal handwriting statistics projection.
      *
      * @param attempts total attempt count
@@ -1376,5 +1487,26 @@ public class ProgressRepository {
      * @param avgToneScore average tone accuracy score in {@code [0, 1]}
      */
     public record SpeechStats(long attempts, double passRate, double avgOverallScore, double avgToneScore) {
+    }
+
+    /**
+     * Lightweight projection of the learner's next recommended curriculum lesson.
+     *
+     * @param lessonId lesson primary key
+     * @param hskLevel HSK level ({@code 1..7})
+     * @param lessonNumber unit number within the level
+     * @param title lesson title
+     * @param status progress status ({@code in_progress} or {@code not_started})
+     * @param currentStep zero-based current step index
+     * @param estimatedMinutes estimated lesson duration in minutes
+     */
+    public record RecommendedLessonSnapshot(
+            long lessonId,
+            int hskLevel,
+            int lessonNumber,
+            String title,
+            String status,
+            int currentStep,
+            int estimatedMinutes) {
     }
 }

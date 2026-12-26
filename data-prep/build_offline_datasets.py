@@ -338,6 +338,8 @@ def main() -> None:
                     "pinyin": meta.get("pinyin", []),
                     "radical": meta.get("radical", ""),
                     "decomposition": meta.get("decomposition", ""),
+                    "etymology": meta.get("etymology"),
+                    "matches": meta.get("matches", []),
                     "strokes": obj.get("strokes", []),
                     "medians": obj.get("medians", []),
                 })

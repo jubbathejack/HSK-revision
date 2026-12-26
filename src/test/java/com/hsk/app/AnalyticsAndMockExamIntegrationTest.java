@@ -363,10 +363,22 @@ class AnalyticsAndMockExamIntegrationTest {
             ans.put("entryId", q.get("entryId").asLong());
             ans.put("questionType", qType);
             ans.put("promptText", q.get("promptText").asString());
+            if ("reading".equals(q.get("section").asString())) {
+                assertEquals("", q.get("hintText").asString());
+                assertTrue(q.get("audioClipKey") == null || q.get("audioClipKey").isNull());
+            }
             if ("handwriting".equals(qType)) {
+                assertTrue(q.get("targetCharacters").isEmpty());
+                assertTrue(q.get("targetWord") == null || q.get("targetWord").isNull());
+                assertTrue(q.get("targetCharacterCount").asInt() >= 1);
+                String expectedWord = l5Expected.get(idx);
                 List<List<List<Map<String, Object>>>> charStrokes = new ArrayList<>();
-                for (JsonNode chNode : q.get("targetCharacters")) {
-                    charStrokes.add(loadCanonicalStrokesForChar(chNode.asString()));
+                for (int ci = 0; ci < expectedWord.length(); ) {
+                    int cp = expectedWord.codePointAt(ci);
+                    if (Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN) {
+                        charStrokes.add(loadCanonicalStrokesForChar(new String(Character.toChars(cp))));
+                    }
+                    ci += Character.charCount(cp);
                 }
                 ans.put("submittedAnswer", "handwriting");
                 ans.put("characterStrokes", charStrokes);

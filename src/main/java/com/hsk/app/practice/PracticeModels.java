@@ -29,7 +29,8 @@ public final class PracticeModels {
      *              when omitted and is ignored when {@code listId} is set
      * @param mode quiz mode ({@code mixed}, {@code hanzi_to_meaning}, {@code meaning_to_hanzi},
      *             {@code cloze}, {@code tone}, {@code handwriting}, {@code dictation}, {@code listening},
-     *             {@code speaking}, {@code confusable_choice}, or {@code confusable_handwriting})
+     *             {@code speaking}, {@code confusable_choice}, {@code confusable_handwriting},
+     *             {@code sentence_reorder}, {@code measure_word}, or {@code polyphone})
      * @param count number of questions to generate (1–30)
      * @param focusWeak optional flag to prioritize weak items from SRS/quizzes/handwriting (defaults to {@code false})
      * @param listId optional custom word list ID scoping questions strictly to entries in that list
@@ -37,7 +38,7 @@ public final class PracticeModels {
     public record StartQuizRequest(
             @Min(0) @Max(9) Integer level,
             @NotBlank @Pattern(
-                    regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting")
+                    regexp = "mixed|hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting|sentence_reorder|measure_word|polyphone")
             String mode,
             @Min(1) @Max(30) int count,
             Boolean focusWeak,
@@ -141,7 +142,7 @@ public final class PracticeModels {
      * @param questionType question format
      * @param promptText original question prompt
      * @param submittedAnswer selected option text (or {@code "handwriting"} / {@code "dictation"} /
-     *                        {@code "confusable_handwriting"} / {@code "speaking"})
+     *                        {@code "confusable_handwriting"} / {@code "speaking"} / assembled Chinese sentence)
      * @param strokes optional captured strokes for single-character {@code handwriting} or {@code dictation}
      * @param targetCharacter optional target character for {@code handwriting} questions
      * @param speechAttemptId optional persisted speech attempt ID for {@code speaking} questions
@@ -151,7 +152,7 @@ public final class PracticeModels {
     public record QuizAnswerSubmission(
             @Min(1) long entryId,
             @NotBlank @Pattern(
-                    regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting")
+                    regexp = "hanzi_to_meaning|meaning_to_hanzi|cloze|tone|handwriting|dictation|listening|speaking|confusable_choice|confusable_handwriting|sentence_reorder|measure_word|polyphone")
             String questionType,
             @NotBlank @Size(max = 300) String promptText,
             @Size(max = 300) String submittedAnswer,
