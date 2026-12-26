@@ -121,10 +121,10 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (child instanceof Node) {
-      node.appendChild(child);
+    if (typeof child === 'object' && child instanceof Node) {
+      node.append(child);
     } else {
-      node.appendChild(document.createTextNode(String(child)));
+      node.append(document.createTextNode(String(child)));
     }
   }
   return node;
@@ -179,12 +179,12 @@ function showToast(message, variant = 'info') {
       : variant === 'warning' || variant === 'warn'
         ? 'warn'
         : 'info';
-  const toast = el('div', {
-    className: `toast toast-${normalized}`,
-    role: 'status',
-    onClick: () => toast.remove(),
-  }, [String(message)]);
-  host.appendChild(toast);
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${normalized}`;
+  toast.setAttribute('role', 'status');
+  toast.addEventListener('click', () => toast.remove());
+  toast.textContent = String(message);
+  host.append(toast);
   while (host.childElementCount > 4) {
     host.removeChild(host.firstChild);
   }

@@ -35,10 +35,10 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (child instanceof Node) {
-      node.appendChild(child);
+    if (typeof child === 'object' && child instanceof Node) {
+      node.append(child);
     } else {
-      node.appendChild(document.createTextNode(String(child)));
+      node.append(document.createTextNode(String(child)));
     }
   }
   return node;
