@@ -101,6 +101,7 @@ public class SrsController {
     /**
      * Returns due and new flashcards for an active study session, honoring daily settings caps when
      * {@code dueLimit}/{@code newLimit} are omitted and always excluding suspended or buried cards.
+     * This endpoint is strictly read-only and never auto-enrolls cards.
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},

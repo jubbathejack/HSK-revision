@@ -146,18 +146,19 @@ public class SrsService {
      * @param newLimit maximum unseen new cards to serve
      * @return study queue and deck counts
      */
-    @Transactional
+    @Transactional(readOnly = true)
     public StudySessionResponse getStudySession(int level, String cardType, int dueLimit, int newLimit) {
         return getStudySession(level, cardType, Integer.valueOf(dueLimit), Integer.valueOf(newLimit), null, false);
     }
 
     /**
-     * Builds a study session queue supporting optional daily-cap budgeting, custom word list scoping,
-     * and leech-only drills while excluding suspended and currently buried cards.
+     * Builds a read-only study session queue supporting optional daily-cap budgeting, custom word
+     * list scoping, and leech-only drills while excluding suspended and currently buried cards.
      *
      * <p>When {@code dueLimit} or {@code newLimit} is {@code null}, the active profile's remaining
      * daily UTC budget from {@code user_settings} is applied. When explicitly provided, the requested
-     * cap is honored directly.
+     * cap is honored directly. This query performs no persistent writes; callers must enroll cards
+     * explicitly via the CSRF-protected enrollment endpoints.
      *
      * @param level HSK level filter ({@code 0} for all)
      * @param cardType card type filter ({@code all} or specific mode)
@@ -167,7 +168,7 @@ public class SrsService {
      * @param leechesOnly whether to restrict the queue to active leech cards
      * @return study queue, deck counts, and daily budget telemetry
      */
-    @Transactional
+    @Transactional(readOnly = true)
     public StudySessionResponse getStudySession(
             int level,
             String cardType,
@@ -198,12 +199,6 @@ public class SrsService {
                 : (int) Math.clamp(settings.dailyNewLimit() - newStudiedToday, 0L, 200L);
 
         long enrolled = repository.countEnrolled(level, safeType, listId);
-        if (listId == null && !leechesOnly && enrolled == 0) {
-            int autoLevel = level > 0 ? level : 1;
-            String autoType = "all".equals(safeType) ? "recognition" : safeType;
-            repository.enrollLevel(autoLevel, autoType, now);
-            enrolled = repository.countEnrolled(level, safeType, null);
-        }
 
         long dueNow = repository.countDueNow(level, safeType, listId, now, todayUtc);
         long newAvailable = repository.countNewCards(level, safeType, listId, todayUtc);

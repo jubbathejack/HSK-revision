@@ -1131,7 +1131,16 @@ async function loadFlashcardSession() {
   if (leechesOnly) {
     params.set('leechesOnly', 'true');
   }
-  const session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  let session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  if (!listIdVal && !leechesOnly && (session.totalEnrolledCount ?? 0) === 0) {
+    const autoLevel = Number(level) > 0 ? Number(level) : 1;
+    const autoType = cardType === 'all' ? 'recognition' : cardType;
+    await apiRequest('/api/flashcards/enroll', {
+      method: 'POST',
+      body: JSON.stringify({ level: autoLevel, cardType: autoType }),
+    });
+    session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  }
 
   const metaPill = document.getElementById('srs-meta-pill');
   if (metaPill) {

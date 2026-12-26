@@ -214,3 +214,12 @@ mvn -B clean verify
 ```
 
 This runs compilation, Checkstyle (`scope=private` Javadoc rules), strict `maven-javadoc-plugin` (`doclint=all`), unit tests, and Spring MockMvc integration tests.
+
+## Data-prep cache locations
+
+`data-prep/` scripts cache downloads in private (mode `0700`, owner-checked, symlink-refusing) per-user directories instead of shared `/tmp`:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HSK_DATA_CACHE` | `~/.cache/hsk-revision/datasets-cache` | Open dataset downloads |
+| `HSK_FONT_CACHE` | `~/.cache/hsk-revision/font-cache` | Font source downloads for `build_font.py` |
