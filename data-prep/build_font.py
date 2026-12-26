@@ -16,11 +16,19 @@ from pathlib import Path
 from fontTools.subset import Options, Subsetter, load_font, save_font
 from fontTools.ttLib import TTFont
 
+from secure_cache import (
+    atomic_write_bytes,
+    default_cache_dir,
+    ensure_private_cache_dir,
+    has_valid_cached_file,
+    read_regular_file_bytes,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "src" / "main" / "resources" / "data"
 STATIC_DIR = REPO_ROOT / "src" / "main" / "resources" / "static"
 FONTS_OUT = STATIC_DIR / "fonts"
-CACHE_DIR = Path("/tmp/hsk-font-cache")
+CACHE_DIR = default_cache_dir("font-cache", "HSK_FONT_CACHE")
 
 CJK_RANGES = [
     (0x2E80, 0x2EFF),  # CJK Radicals Supplement
@@ -56,11 +64,11 @@ def download_bytes(url: str) -> bytes:
 
 
 def ensure_source_font() -> tuple[Path, Path]:
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    ttf_path = CACHE_DIR / "LXGWWenKaiGB-Regular.ttf"
-    ofl_path = CACHE_DIR / "OFL-LXGW-WenKai-GB.txt"
+    cache_dir = ensure_private_cache_dir(CACHE_DIR)
+    ttf_path = cache_dir / "LXGWWenKaiGB-Regular.ttf"
+    ofl_path = cache_dir / "OFL-LXGW-WenKai-GB.txt"
 
-    if not ttf_path.exists():
+    if not has_valid_cached_file(ttf_path):
         print("Fetching latest lxgw/LxgwWenkaiGB release metadata...")
         release = json.loads(
             download_bytes("https://api.github.com/repos/lxgw/LxgwWenkaiGB/releases/latest").decode("utf-8")
@@ -72,7 +80,7 @@ def ensure_source_font() -> tuple[Path, Path]:
         )
         if ttf_asset:
             print(f"Downloading {ttf_asset['name']} ({ttf_asset['size'] / 1024 / 1024:.2f} MB)...")
-            ttf_path.write_bytes(download_bytes(ttf_asset["browser_download_url"]))
+            atomic_write_bytes(ttf_path, download_bytes(ttf_asset["browser_download_url"]))
         else:
             archive_asset = next(
                 (
@@ -90,28 +98,29 @@ def ensure_source_font() -> tuple[Path, Path]:
             if archive_asset["name"].endswith(".zip"):
                 with zipfile.ZipFile(io.BytesIO(raw)) as zf:
                     member = next(m for m in zf.namelist() if m.endswith("LXGWWenKaiGB-Regular.ttf"))
-                    ttf_path.write_bytes(zf.read(member))
+                    atomic_write_bytes(ttf_path, zf.read(member))
                     ofl_member = next((m for m in zf.namelist() if m.upper().endswith("OFL.TXT")), None)
-                    if ofl_member and not ofl_path.exists():
-                        ofl_path.write_bytes(zf.read(ofl_member))
+                    if ofl_member and not has_valid_cached_file(ofl_path):
+                        atomic_write_bytes(ofl_path, zf.read(ofl_member))
             else:
                 with tarfile.open(fileobj=io.BytesIO(raw), mode="r:*") as tf:
                     member = next(m for m in tf.getmembers() if m.name.endswith("LXGWWenKaiGB-Regular.ttf"))
                     extracted = tf.extractfile(member)
                     if extracted is None:
                         raise RuntimeError("Failed to extract font file from tar archive")
-                    ttf_path.write_bytes(extracted.read())
+                    atomic_write_bytes(ttf_path, extracted.read())
 
-    if not ofl_path.exists():
+    if not has_valid_cached_file(ofl_path):
         for branch in ("main", "master"):
             try:
-                ofl_path.write_bytes(
-                    download_bytes(f"https://raw.githubusercontent.com/lxgw/LxgwWenkaiGB/{branch}/OFL.txt")
+                atomic_write_bytes(
+                    ofl_path,
+                    download_bytes(f"https://raw.githubusercontent.com/lxgw/LxgwWenkaiGB/{branch}/OFL.txt"),
                 )
                 break
             except Exception:
                 continue
-        if not ofl_path.exists():
+        if not has_valid_cached_file(ofl_path):
             raise RuntimeError("Could not download OFL.txt from lxgw/LxgwWenkaiGB")
 
     return ttf_path, ofl_path
@@ -175,12 +184,15 @@ def main() -> None:
     options.desubroutinize = False
     options.layout_features = ["*"]
 
-    font = load_font(str(ttf_path), options)
+    ttf_bytes = read_regular_file_bytes(ttf_path)
+    ofl_bytes = read_regular_file_bytes(ofl_path)
+
+    font = load_font(io.BytesIO(ttf_bytes), options)
     subsetter = Subsetter(options=options)
     subsetter.populate(unicodes=codepoints)
     subsetter.subset(font)
     save_font(font, str(out_woff2), options)
-    out_ofl.write_bytes(ofl_path.read_bytes())
+    out_ofl.write_bytes(ofl_bytes)
 
     verify_font = TTFont(str(out_woff2))
     cmap = verify_font.getBestCmap() or {}

@@ -202,7 +202,7 @@ class PrometheusMetricsIntegrationTest {
                 "INSERT INTO speech_attempts (profile_id, target_type, entry_id, expected_text, "
                         + "expected_pinyin, recognized_text, recognized_pinyin, overall_score, "
                         + "segmental_score, tone_score, passed, syllable_details_json, attempted_at) "
-                        + "VALUES (?, 'entry', ?, '你好', 'ni3 hao3', '泥好', 'ni2 hao3', 0.5, 0.6, 0.4, 0, '[]', ?)",
+                        + "VALUES (?, 'entry', ?, '你好 ', 'ni3 hao3', '泥好', 'ni2 hao3', 0.5, 0.6, 0.4, 0, '[]', ?)",
                 aliceId, level1EntryA, todayIso);
 
         // Alice notes & word list

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Fetches openly licensed upstream datasets into HSK_DATA_CACHE (default: /tmp/hsk-datasets-cache)
-and generates src/main/resources/data/hsk-vocab-1-9.json in the normalized schema expected by
-OfflineDataSeeder, data-prep/build_offline_datasets.py, and data-prep/build_lessons.py.
+Fetches openly licensed upstream datasets into HSK_DATA_CACHE (default: private per-user
+~/.cache/hsk-revision/datasets-cache) and generates src/main/resources/data/hsk-vocab-1-9.json
+in the normalized schema expected by OfflineDataSeeder, data-prep/build_offline_datasets.py,
+and data-prep/build_lessons.py.
 
 Upstream open-source datasets:
 - HSK 3.0 (2025/2026 syllabus, 11,000 entries): itsyujay/hsk3-vocabulary (CC BY 4.0)
@@ -13,7 +14,6 @@ Upstream open-source datasets:
 
 import bz2
 import json
-import os
 import re
 import tarfile
 import urllib.error
@@ -21,9 +21,17 @@ import urllib.request
 from collections import Counter
 from pathlib import Path
 
+from secure_cache import (
+    atomic_exclusive_write,
+    default_cache_dir,
+    ensure_private_cache_dir,
+    has_valid_cached_file,
+    open_regular_file,
+)
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_OUT = REPO_ROOT / "src" / "main" / "resources" / "data"
-CACHE_DIR = Path(os.environ.get("HSK_DATA_CACHE", "/tmp/hsk-datasets-cache"))
+CACHE_DIR = default_cache_dir("datasets-cache", "HSK_DATA_CACHE")
 
 HSK3_WORDS_URL = "https://raw.githubusercontent.com/itsyujay/hsk3-vocabulary/main/dist/hsk3_words.json"
 CEDICT_URL = "https://www.mdbg.net/chinese/export/cedict/cedict_1_0_ts_utf-8_mdbg.txt.gz"
@@ -86,24 +94,21 @@ USER_AGENT = "hsk-revision-dataprep/1.0 (+https://github.com/jubbathejack/HSK-re
 
 
 def download_file(url: str, dest: Path) -> None:
-    """Downloads a remote file to dest if it does not already exist locally."""
-    if dest.exists() and dest.stat().st_size > 0:
+    """Downloads a remote file to dest using exclusive temporary creation inside a private cache."""
+    if has_valid_cached_file(dest):
         print(f"Using cached {dest.name} ({dest.stat().st_size:,} bytes)")
         return
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_suffix(dest.suffix + ".part")
     print(f"Downloading {url} -> {dest.name} ...")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as out:
+    with urllib.request.urlopen(req, timeout=120) as resp, atomic_exclusive_write(dest, mode="wb") as out:
         while chunk := resp.read(65536):
             out.write(chunk)
-    tmp.replace(dest)
     print(f"Downloaded {dest.name} ({dest.stat().st_size:,} bytes)")
 
 
 def download_tatoeba_links(cmn_path: Path, eng_path: Path, dest: Path) -> None:
     """Downloads per-language cmn-eng links, falling back to filtering the global links archive."""
-    if dest.exists() and dest.stat().st_size > 0:
+    if has_valid_cached_file(dest):
         print(f"Using cached {dest.name} ({dest.stat().st_size:,} bytes)")
         return
     try:
@@ -115,23 +120,27 @@ def download_tatoeba_links(cmn_path: Path, eng_path: Path, dest: Path) -> None:
         print("cmn-eng_links.tsv.bz2 not found (404); falling back to filtering global links.tar.bz2 ...")
 
     cmn_ids = set()
-    with bz2.open(cmn_path, "rt", encoding="utf-8") as f:
+    with open_regular_file(cmn_path, "rb") as raw_cmn, bz2.open(raw_cmn, "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.split("\t", 1)
             if parts and parts[0]:
                 cmn_ids.add(parts[0])
     eng_ids = set()
-    with bz2.open(eng_path, "rt", encoding="utf-8") as f:
+    with open_regular_file(eng_path, "rb") as raw_eng, bz2.open(raw_eng, "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.split("\t", 1)
             if parts and parts[0]:
                 eng_ids.add(parts[0])
 
-    all_links = CACHE_DIR / "links.tar.bz2"
+    all_links = ensure_private_cache_dir(CACHE_DIR) / "links.tar.bz2"
     download_file(TATOEBA_ALL_LINKS_URL, all_links)
-    tmp = dest.with_suffix(dest.suffix + ".part")
     count = 0
-    with tarfile.open(all_links, "r:bz2") as tf, bz2.open(tmp, "wt", encoding="utf-8") as out:
+    with (
+        open_regular_file(all_links, "rb") as raw_tar,
+        tarfile.open(fileobj=raw_tar, mode="r:bz2") as tf,
+        atomic_exclusive_write(dest, mode="wb") as raw_out,
+        bz2.open(raw_out, "wt", encoding="utf-8") as out,
+    ):
         member = next((m for m in tf.getmembers() if m.name.endswith("links.csv")), None)
         if member is None:
             raise RuntimeError("links.csv not found inside Tatoeba links.tar.bz2")
@@ -144,7 +153,6 @@ def download_tatoeba_links(cmn_path: Path, eng_path: Path, dest: Path) -> None:
             if len(parts) >= 2 and parts[0] in cmn_ids and parts[1] in eng_ids:
                 out.write(f"{parts[0]}\t{parts[1]}\n")
                 count += 1
-    tmp.replace(dest)
     print(f"Filtered {count:,} cmn-eng links into {dest.name}")
 
 
@@ -256,7 +264,8 @@ def format_pos_tags(pos_en: object, pos_raw: object) -> str:
 
 def build_hsk_vocab_json(hsk_src_path: Path, out_path: Path) -> None:
     """Converts itsyujay/hsk3-vocabulary hsk3_words.json into src/main/resources/data/hsk-vocab-1-9.json."""
-    raw_items = json.loads(hsk_src_path.read_text(encoding="utf-8"))
+    with open_regular_file(hsk_src_path, "r", encoding="utf-8") as handle:
+        raw_items = json.load(handle)
     if not isinstance(raw_items, list):
         raise RuntimeError(f"Expected JSON list in {hsk_src_path}")
 
@@ -325,18 +334,18 @@ def build_hsk_vocab_json(hsk_src_path: Path, out_path: Path) -> None:
 
 def main() -> None:
     """Downloads open-licensed datasets and writes hsk-vocab-1-9.json."""
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    cache_dir = ensure_private_cache_dir(CACHE_DIR)
 
-    hsk_src = CACHE_DIR / "hsk3_words.json"
+    hsk_src = cache_dir / "hsk3_words.json"
     download_file(HSK3_WORDS_URL, hsk_src)
-    download_file(CEDICT_URL, CACHE_DIR / "cedict.txt.gz")
-    download_file(MMH_DICT_URL, CACHE_DIR / "mmh-dictionary.txt")
-    download_file(MMH_GRAPHICS_URL, CACHE_DIR / "mmh-graphics.txt")
-    cmn_path = CACHE_DIR / "cmn_sentences.tsv.bz2"
-    eng_path = CACHE_DIR / "eng_sentences.tsv.bz2"
+    download_file(CEDICT_URL, cache_dir / "cedict.txt.gz")
+    download_file(MMH_DICT_URL, cache_dir / "mmh-dictionary.txt")
+    download_file(MMH_GRAPHICS_URL, cache_dir / "mmh-graphics.txt")
+    cmn_path = cache_dir / "cmn_sentences.tsv.bz2"
+    eng_path = cache_dir / "eng_sentences.tsv.bz2"
     download_file(TATOEBA_CMN_URL, cmn_path)
     download_file(TATOEBA_ENG_URL, eng_path)
-    download_tatoeba_links(cmn_path, eng_path, CACHE_DIR / "cmn-eng_links.tsv.bz2")
+    download_tatoeba_links(cmn_path, eng_path, cache_dir / "cmn-eng_links.tsv.bz2")
 
     build_hsk_vocab_json(hsk_src, DATA_OUT / "hsk-vocab-1-9.json")
 

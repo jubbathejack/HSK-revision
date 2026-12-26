@@ -121,10 +121,10 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (child instanceof Node) {
-      node.appendChild(child);
+    if (typeof child === 'object' && child instanceof Node) {
+      node.append(child);
     } else {
-      node.appendChild(document.createTextNode(String(child)));
+      node.append(document.createTextNode(String(child)));
     }
   }
   return node;
@@ -179,12 +179,12 @@ function showToast(message, variant = 'info') {
       : variant === 'warning' || variant === 'warn'
         ? 'warn'
         : 'info';
-  const toast = el('div', {
-    className: `toast toast-${normalized}`,
-    role: 'status',
-    onClick: () => toast.remove(),
-  }, [String(message)]);
-  host.appendChild(toast);
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${normalized}`;
+  toast.setAttribute('role', 'status');
+  toast.addEventListener('click', () => toast.remove());
+  toast.textContent = String(message);
+  host.append(toast);
   while (host.childElementCount > 4) {
     host.removeChild(host.firstChild);
   }
@@ -1131,7 +1131,16 @@ async function loadFlashcardSession() {
   if (leechesOnly) {
     params.set('leechesOnly', 'true');
   }
-  const session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  let session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  if (!listIdVal && !leechesOnly && (session.totalEnrolledCount ?? 0) === 0) {
+    const autoLevel = Number(level) > 0 ? Number(level) : 1;
+    const autoType = cardType === 'all' ? 'recognition' : cardType;
+    await apiRequest('/api/flashcards/enroll', {
+      method: 'POST',
+      body: JSON.stringify({ level: autoLevel, cardType: autoType }),
+    });
+    session = await apiRequest(`/api/flashcards/session?${params.toString()}`);
+  }
 
   const metaPill = document.getElementById('srs-meta-pill');
   if (metaPill) {
