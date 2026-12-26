@@ -81,9 +81,10 @@ export function createToneCalibrationController({ el, clearNode, openModal, onRe
     } catch (err) {
       if (!modalOpen) return;
       clearNode(root);
-      root.appendChild(el('div', { className: 'feedback-banner bad' }, [
-        err.message || 'Failed to load tone reference calibration.',
-      ]));
+      const errBanner = document.createElement('div');
+      errBanner.className = 'feedback-banner bad';
+      errBanner.textContent = err?.message || 'Failed to load tone reference calibration.';
+      root.appendChild(errBanner);
     }
   }
 
@@ -203,7 +204,10 @@ export function createToneCalibrationController({ el, clearNode, openModal, onRe
           ]));
         }
       } catch (err) {
-        searchResults.appendChild(el('span', { className: 'muted' }, [err.message]));
+        const errSpan = document.createElement('span');
+        errSpan.className = 'muted';
+        errSpan.textContent = err?.message || 'Search failed.';
+        searchResults.appendChild(errSpan);
       }
     };
     searchBtn.addEventListener('click', runPhraseSearch);
