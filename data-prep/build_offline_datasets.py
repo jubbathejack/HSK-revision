@@ -10,12 +10,18 @@ Builds compact, normalized offline datasets for the HSK 3.0 application from:
 import bz2
 import gzip
 import json
-import os
 import re
 from collections import defaultdict
 from pathlib import Path
 
-CACHE_DIR = Path(os.environ.get("HSK_DATA_CACHE", "/tmp/hsk-datasets-cache"))
+from secure_cache import (
+    default_cache_dir,
+    ensure_private_cache_dir,
+    has_valid_cached_file,
+    open_regular_file,
+)
+
+CACHE_DIR = default_cache_dir("datasets-cache", "HSK_DATA_CACHE")
 DATA_OUT = Path(__file__).resolve().parent.parent / "src" / "main" / "resources" / "data"
 
 TONE_MAP = {
@@ -80,15 +86,17 @@ def main() -> None:
 
     print(f"Loaded {len(hsk_entries)} HSK entries ({len(hsk_words_by_text)} unique words, {len(hsk_chars)} unique chars)")
 
+    cache_dir = ensure_private_cache_dir(CACHE_DIR)
+
     # 1. Process CC-CEDICT (or reuse existing cedict-simplified.tsv.gz) and build T->S map + word dictionary
     trad_to_simp_char: dict[str, set[str]] = defaultdict(set)
     cedict_word_pinyin: dict[str, str] = {}
-    cedict_raw_path = CACHE_DIR / "cedict.txt.gz"
+    cedict_raw_path = cache_dir / "cedict.txt.gz"
     cedict_out_path = DATA_OUT / "cedict-simplified.tsv.gz"
 
-    if cedict_raw_path.exists():
+    if has_valid_cached_file(cedict_raw_path):
         cedict_rows: list[str] = []
-        with gzip.open(cedict_raw_path, "rt", encoding="utf-8") as f:
+        with open_regular_file(cedict_raw_path, "rb") as raw_cedict, gzip.open(raw_cedict, "rt", encoding="utf-8") as f:
             for line in f:
                 if line.startswith("#") or not line.strip():
                     continue
@@ -166,14 +174,14 @@ def main() -> None:
 
     # 2. Load Tatoeba sentences and links
     cmn_map: dict[str, str] = {}
-    with bz2.open(CACHE_DIR / "cmn_sentences.tsv.bz2", "rt", encoding="utf-8") as f:
+    with open_regular_file(cache_dir / "cmn_sentences.tsv.bz2", "rb") as raw_cmn, bz2.open(raw_cmn, "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 3:
                 cmn_map[parts[0]] = parts[2].strip()
 
     eng_map: dict[str, str] = {}
-    with bz2.open(CACHE_DIR / "eng_sentences.tsv.bz2", "rt", encoding="utf-8") as f:
+    with open_regular_file(cache_dir / "eng_sentences.tsv.bz2", "rb") as raw_eng, bz2.open(raw_eng, "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) >= 3:
@@ -208,7 +216,7 @@ def main() -> None:
 
     # Evaluate Tatoeba candidate pairs for HSK 1-9 coverage
     candidates: list[tuple[str, str, list[str], float, int]] = []
-    with bz2.open(CACHE_DIR / "cmn-eng_links.tsv.bz2", "rt", encoding="utf-8") as f:
+    with open_regular_file(cache_dir / "cmn-eng_links.tsv.bz2", "rb") as raw_links, bz2.open(raw_links, "rt", encoding="utf-8") as f:
         for line in f:
             parts = line.rstrip("\n").split("\t")
             if len(parts) < 2:
@@ -317,7 +325,7 @@ def main() -> None:
                 needed_chars.add(ch)
 
     mmh_dict: dict[str, dict] = {}
-    with open(CACHE_DIR / "mmh-dictionary.txt", "r", encoding="utf-8") as f:
+    with open_regular_file(cache_dir / "mmh-dictionary.txt", "r", encoding="utf-8") as f:
         for line in f:
             obj = json.loads(line)
             ch = obj.get("character")
@@ -325,7 +333,7 @@ def main() -> None:
                 mmh_dict[ch] = obj
 
     hanzi_items: list[dict] = []
-    with open(CACHE_DIR / "mmh-graphics.txt", "r", encoding="utf-8") as f:
+    with open_regular_file(cache_dir / "mmh-graphics.txt", "r", encoding="utf-8") as f:
         for line in f:
             obj = json.loads(line)
             ch = obj.get("character")

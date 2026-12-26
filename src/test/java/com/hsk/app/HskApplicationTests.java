@@ -306,6 +306,13 @@ class HskApplicationTests {
 
     @Test
     void flashcardsPracticeAndProgressBackupWorkEndToEnd() throws Exception {
+        mockMvc.perform(post("/api/flashcards/enroll")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":1,\"cardType\":\"recognition\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalCardsForScope").value(300));
+
         MvcResult sessionRes = mockMvc.perform(get("/api/flashcards/session")
                         .param("level", "1")
                         .param("newLimit", "5"))
@@ -721,6 +728,13 @@ class HskApplicationTests {
         mockMvc.perform(get("/api/handwriting/character").param("char", "十"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.audioClipKey").isNotEmpty());
+
+        mockMvc.perform(post("/api/flashcards/enroll")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"level\":2,\"cardType\":\"listening\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.totalCardsForScope").value(200));
 
         mockMvc.perform(get("/api/flashcards/session")
                         .param("level", "2")

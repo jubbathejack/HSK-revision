@@ -48,6 +48,12 @@ import tools.jackson.databind.ObjectMapper;
 public class ProgressRepository {
 
     /**
+     * Execution budget in seconds for heavy progress analytics queries so a slow statement
+     * cannot monopolize the single-writer SQLite connection indefinitely.
+     */
+    private static final int ANALYTICS_QUERY_TIMEOUT_SECONDS = 5;
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
@@ -277,30 +283,90 @@ public class ProgressRepository {
 
     /**
      * Finds up to {@code limit} weak vocabulary entries ranked by SRS lapses, quiz misses,
-     * failed handwriting attempts, and failed speech attempts.
+     * failed handwriting attempts, and failed speech attempts using pre-aggregated CTEs
+     * and a bounded query execution timeout.
      *
      * @param limit max items to return
      * @return list of weak items
      */
     public List<WeakItemDto> findWeakItems(int limit) {
         long profileId = ProfileContext.currentProfileId();
+        String sql = "WITH RECURSIVE "
+                + "srs_lapses AS ("
+                + "  SELECT entry_id, SUM(lapses) AS lapse_sum "
+                + "  FROM srs_cards "
+                + "  WHERE profile_id = ? AND lapses > 0 "
+                + "  GROUP BY entry_id"
+                + "), "
+                + "quiz_misses AS ("
+                + "  SELECT qa.entry_id, COUNT(*) AS quiz_misses "
+                + "  FROM quiz_sessions qs "
+                + "  INNER JOIN quiz_answers qa ON qa.session_id = qs.id "
+                + "  WHERE qs.profile_id = ? AND qa.is_correct = 0 "
+                + "  GROUP BY qa.entry_id"
+                + "), "
+                + "hw_by_char AS ("
+                + "  SELECT char_utf8, COUNT(*) AS fail_count "
+                + "  FROM handwriting_attempts "
+                + "  WHERE profile_id = ? AND passed = 0 "
+                + "  GROUP BY char_utf8"
+                + "), "
+                + "entry_chars(entry_id, ch, rest) AS ("
+                + "  SELECT e.id, substr(e.simplified, 1, 1), substr(e.simplified, 2) "
+                + "  FROM hsk_entries e "
+                + "  WHERE e.simplified <> '' AND EXISTS (SELECT 1 FROM hw_by_char) "
+                + "  UNION ALL "
+                + "  SELECT entry_id, substr(rest, 1, 1), substr(rest, 2) "
+                + "  FROM entry_chars "
+                + "  WHERE rest <> ''"
+                + "), "
+                + "hw_by_entry AS ("
+                + "  SELECT ec.entry_id, SUM(hc.fail_count) AS hw_fails "
+                + "  FROM (SELECT DISTINCT entry_id, ch FROM entry_chars) ec "
+                + "  INNER JOIN hw_by_char hc ON hc.char_utf8 = ec.ch "
+                + "  GROUP BY ec.entry_id"
+                + "), "
+                + "speech_fails AS ("
+                + "  SELECT entry_id, COUNT(*) AS speech_fails "
+                + "  FROM speech_attempts "
+                + "  WHERE profile_id = ? AND passed = 0 AND entry_id IS NOT NULL "
+                + "  GROUP BY entry_id"
+                + "), "
+                + "weak_entries AS ("
+                + "  SELECT entry_id FROM srs_lapses "
+                + "  UNION "
+                + "  SELECT entry_id FROM quiz_misses "
+                + "  UNION "
+                + "  SELECT entry_id FROM hw_by_entry "
+                + "  UNION "
+                + "  SELECT entry_id FROM speech_fails"
+                + ") "
+                + "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition, "
+                + "COALESCE(sl.lapse_sum, 0) AS lapse_sum, "
+                + "COALESCE(qm.quiz_misses, 0) AS quiz_misses, "
+                + "COALESCE(hw.hw_fails, 0) AS hw_fails, "
+                + "COALESCE(sf.speech_fails, 0) AS speech_fails "
+                + "FROM weak_entries w "
+                + "INNER JOIN hsk_entries e ON e.id = w.entry_id "
+                + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                + "LEFT JOIN srs_lapses sl ON sl.entry_id = e.id "
+                + "LEFT JOIN quiz_misses qm ON qm.entry_id = e.id "
+                + "LEFT JOIN hw_by_entry hw ON hw.entry_id = e.id "
+                + "LEFT JOIN speech_fails sf ON sf.entry_id = e.id "
+                + "ORDER BY (COALESCE(sl.lapse_sum, 0) * 2 + COALESCE(qm.quiz_misses, 0) * 2 "
+                + "  + COALESCE(hw.hw_fails, 0) + COALESCE(sf.speech_fails, 0) * 2) DESC, "
+                + "e.hsk_level ASC, e.id ASC LIMIT ?";
         return jdbcTemplate.query(
-                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition, "
-                        + "COALESCE(SUM(c.lapses), 0) AS lapse_sum, "
-                        + "(SELECT COUNT(*) FROM quiz_answers qa "
-                        + "  INNER JOIN quiz_sessions qs ON qs.id = qa.session_id "
-                        + "  WHERE qs.profile_id = ? AND qa.entry_id = e.id AND qa.is_correct = 0) AS quiz_misses, "
-                        + "(SELECT COUNT(*) FROM handwriting_attempts ha WHERE ha.profile_id = ? AND ha.passed = 0 "
-                        + "  AND instr(e.simplified, ha.char_utf8) > 0) AS hw_fails, "
-                        + "(SELECT COUNT(*) FROM speech_attempts sa WHERE sa.profile_id = ? "
-                        + "  AND sa.entry_id = e.id AND sa.passed = 0) AS speech_fails "
-                        + "FROM hsk_entries e "
-                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
-                        + "LEFT JOIN srs_cards c ON c.entry_id = e.id AND c.profile_id = ? "
-                        + "GROUP BY e.id "
-                        + "HAVING lapse_sum > 0 OR quiz_misses > 0 OR hw_fails > 0 OR speech_fails > 0 "
-                        + "ORDER BY (lapse_sum * 2 + quiz_misses * 2 + hw_fails + speech_fails * 2) DESC, "
-                        + "e.hsk_level ASC LIMIT ?",
+                con -> {
+                    PreparedStatement ps = con.prepareStatement(sql);
+                    ps.setQueryTimeout(ANALYTICS_QUERY_TIMEOUT_SECONDS);
+                    ps.setLong(1, profileId);
+                    ps.setLong(2, profileId);
+                    ps.setLong(3, profileId);
+                    ps.setLong(4, profileId);
+                    ps.setInt(5, limit);
+                    return ps;
+                },
                 (rs, rowNum) -> new WeakItemDto(
                         rs.getLong("id"),
                         rs.getString("simplified"),
@@ -310,12 +376,7 @@ public class ProgressRepository {
                         rs.getLong("lapse_sum"),
                         rs.getLong("quiz_misses"),
                         rs.getLong("hw_fails"),
-                        rs.getLong("speech_fails")),
-                profileId,
-                profileId,
-                profileId,
-                profileId,
-                limit);
+                        rs.getLong("speech_fails")));
     }
 
     /**
@@ -598,25 +659,15 @@ public class ProgressRepository {
     }
 
     /**
-     * Idempotently inserts a restored speech evaluation attempt if no matching record exists for
-     * the same target type, expected text, and timestamp.
+     * Idempotently inserts a restored speech evaluation attempt using conflict-safe insertion
+     * backed by the composite unique index on
+     * {@code (profile_id, target_type, expected_text, attempted_at)}.
      *
      * @param attempt backup speech attempt record
      * @return number of inserted rows ({@code 0} if already present)
      */
     public int insertBackupSpeechAttempt(BackupSpeechAttempt attempt) {
         long profileId = ProfileContext.currentProfileId();
-        Long existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM speech_attempts "
-                        + "WHERE profile_id = ? AND target_type = ? AND expected_text = ? AND attempted_at = ?",
-                Long.class,
-                profileId,
-                attempt.targetType(),
-                attempt.expectedText(),
-                attempt.attemptedAt());
-        if (existing != null && existing > 0) {
-            return 0;
-        }
         Long entryId = null;
         if (attempt.simplified() != null && !attempt.simplified().isBlank() && attempt.hskLevel() != null) {
             List<Long> ids = jdbcTemplate.queryForList(
@@ -639,7 +690,7 @@ public class ProgressRepository {
             }
         }
         return jdbcTemplate.update(
-                "INSERT INTO speech_attempts "
+                "INSERT OR IGNORE INTO speech_attempts "
                         + "(profile_id, target_type, entry_id, phrase_id, expected_text, expected_pinyin, "
                         + "recognized_text, recognized_pinyin, overall_score, segmental_score, tone_score, "
                         + "passed, syllable_details_json, attempted_at) "
@@ -1199,23 +1250,15 @@ public class ProgressRepository {
     }
 
     /**
-     * Idempotently inserts a restored quiz or mock exam session (and its child answers) when no
-     * session with the same {@code (quiz_mode, started_at)} exists for the active profile.
+     * Idempotently inserts a restored quiz or mock exam session (and its child answers) using
+     * conflict-safe insertion backed by the composite unique index on
+     * {@code (profile_id, quiz_mode, started_at)}.
      *
      * @param session backup quiz session record
      * @return {@code 1} if inserted, or {@code 0} if already present
      */
     public int insertBackupQuizSession(BackupQuizSession session) {
         long profileId = ProfileContext.currentProfileId();
-        Long existing = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM quiz_sessions WHERE profile_id = ? AND quiz_mode = ? AND started_at = ?",
-                Long.class,
-                profileId,
-                session.quizMode(),
-                session.startedAt());
-        if (existing != null && existing > 0) {
-            return 0;
-        }
         Long lessonId = null;
         if (session.lessonSlug() != null && !session.lessonSlug().isBlank()) {
             List<Long> lessonIds = jdbcTemplate.queryForList(
@@ -1233,7 +1276,7 @@ public class ProgressRepository {
         KeyHolder keyHolder = new GeneratedKeyHolder();
         int inserted = jdbcTemplate.update(con -> {
             PreparedStatement ps = con.prepareStatement(
-                    "INSERT INTO quiz_sessions "
+                    "INSERT OR IGNORE INTO quiz_sessions "
                             + "(profile_id, hsk_level_filter, quiz_mode, total_questions, correct_count, "
                             + "started_at, completed_at, lesson_id, time_limit_seconds, elapsed_seconds, "
                             + "section_scores_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1271,6 +1314,9 @@ public class ProgressRepository {
             }
             return ps;
         }, keyHolder);
+        if (inserted == 0) {
+            return 0;
+        }
 
         Number key = keyHolder.getKey();
         if (key != null && session.answers() != null) {
