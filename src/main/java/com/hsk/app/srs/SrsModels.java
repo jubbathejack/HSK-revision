@@ -161,6 +161,7 @@ public final class SrsModels {
      * @param fsrsStability persisted FSRS stability in days when scheduled by FSRS, or {@code null}
      * @param fsrsDifficulty persisted FSRS difficulty when scheduled by FSRS, or {@code null}
      * @param schedulerUsed scheduling engine applied for this review ({@code sm2} or {@code fsrs})
+     * @param siblingsBuried count of sibling cards for the same entry buried until tomorrow UTC
      */
     public record ReviewResponse(
             long cardId,
@@ -173,7 +174,39 @@ public final class SrsModels {
             boolean leech,
             Double fsrsStability,
             Double fsrsDifficulty,
-            String schedulerUsed) {
+            String schedulerUsed,
+            int siblingsBuried) {
+
+        /**
+         * Backward-compatible constructor omitting {@code siblingsBuried}.
+         *
+         * @param cardId SRS card ID
+         * @param state updated lifecycle state
+         * @param easeFactor updated ease factor
+         * @param intervalDays updated interval in days
+         * @param repetitions updated consecutive repetitions
+         * @param lapses updated lapse count
+         * @param nextDueAt ISO-8601 UTC timestamp of next review
+         * @param leech whether the updated lapse count meets or exceeds the leech threshold
+         * @param fsrsStability persisted FSRS stability in days, or {@code null}
+         * @param fsrsDifficulty persisted FSRS difficulty, or {@code null}
+         * @param schedulerUsed scheduling engine applied
+         */
+        public ReviewResponse(
+                long cardId,
+                String state,
+                double easeFactor,
+                int intervalDays,
+                int repetitions,
+                int lapses,
+                String nextDueAt,
+                boolean leech,
+                Double fsrsStability,
+                Double fsrsDifficulty,
+                String schedulerUsed) {
+            this(cardId, state, easeFactor, intervalDays, repetitions, lapses,
+                    nextDueAt, leech, fsrsStability, fsrsDifficulty, schedulerUsed, 0);
+        }
     }
 
     /**
@@ -188,6 +221,7 @@ public final class SrsModels {
      * @param suspendedCount total suspended cards for the active profile
      * @param buriedCount total currently buried cards for the active profile
      * @param leechCount total cards meeting or exceeding the leech threshold for the active profile
+     * @param burySiblings whether reviewing a card automatically buries its sibling modes until tomorrow UTC
      */
     public record SrsSettingsDto(
             int dailyNewLimit,
@@ -198,22 +232,84 @@ public final class SrsModels {
             long newStudiedToday,
             long suspendedCount,
             long buriedCount,
-            long leechCount) {
+            long leechCount,
+            boolean burySiblings) {
+
+        /**
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         *
+         * @param dailyNewLimit daily cap for new cards
+         * @param dailyReviewLimit daily cap for review cards
+         * @param preferredScheduler selected scheduler
+         * @param leechThreshold lapse threshold
+         * @param reviewsDoneToday total reviews completed today
+         * @param newStudiedToday distinct cards first reviewed today
+         * @param suspendedCount total suspended cards
+         * @param buriedCount total buried cards
+         * @param leechCount total leech cards
+         */
+        public SrsSettingsDto(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                long reviewsDoneToday,
+                long newStudiedToday,
+                long suspendedCount,
+                long buriedCount,
+                long leechCount) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    reviewsDoneToday, newStudiedToday, suspendedCount, buriedCount, leechCount, true);
+        }
     }
 
     /**
-     * Request updating the active profile's SRS daily caps, scheduler choice, and leech threshold.
+     * Request updating the active profile's SRS daily caps, scheduler choice, leech threshold,
+     * and automatic sibling burying preference.
      *
      * @param dailyNewLimit daily cap for new cards ({@code 0..200})
      * @param dailyReviewLimit daily cap for reviews ({@code 1..500})
      * @param preferredScheduler scheduler identifier ({@code sm2} or {@code fsrs})
      * @param leechThreshold lapse threshold flagging leech cards ({@code 2..30})
+     * @param burySiblings optional flag controlling automatic sibling burying (defaults to {@code true})
      */
     public record UpdateSrsSettingsRequest(
             @Min(0) @Max(200) int dailyNewLimit,
             @Min(1) @Max(500) int dailyReviewLimit,
             @NotNull @Pattern(regexp = "sm2|fsrs") String preferredScheduler,
-            @Min(2) @Max(30) int leechThreshold) {
+            @Min(2) @Max(30) int leechThreshold,
+            Boolean burySiblings) {
+
+        /**
+         * Compact constructor defaulting omitted {@code burySiblings} to {@code true}.
+         *
+         * @param dailyNewLimit daily cap for new cards
+         * @param dailyReviewLimit daily cap for reviews
+         * @param preferredScheduler scheduler identifier
+         * @param leechThreshold lapse threshold
+         * @param burySiblings optional sibling burying preference
+         */
+        public UpdateSrsSettingsRequest {
+            if (burySiblings == null) {
+                burySiblings = Boolean.TRUE;
+            }
+        }
+
+        /**
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         *
+         * @param dailyNewLimit daily cap for new cards
+         * @param dailyReviewLimit daily cap for reviews
+         * @param preferredScheduler scheduler identifier
+         * @param leechThreshold lapse threshold
+         */
+        public UpdateSrsSettingsRequest(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, Boolean.TRUE);
+        }
     }
 
     /**

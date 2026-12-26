@@ -176,7 +176,7 @@ public class MockExamService {
                         item.questionType(),
                         item.promptText(),
                         item.expectedAnswer(),
-                        item.targetWord()));
+                        item.storedTargetWord()));
                 index++;
             }
         }
@@ -274,7 +274,10 @@ public class MockExamService {
         int totalQuestions = storedQuestions.size();
         double score = totalQuestions <= 0 ? 0.0 : roundThreeDecimals((double) correctCount / totalQuestions);
         boolean passed = score >= PASS_THRESHOLD;
-        int elapsedSeconds = Math.max(0, request.elapsedSeconds());
+        int clientElapsed = Math.max(0, request.elapsedSeconds());
+        int serverElapsed = computeServerElapsedSeconds(header.startedAt(), Instant.now());
+        int elapsedSeconds = Math.max(clientElapsed, serverElapsed);
+        boolean timedOut = elapsedSeconds > header.timeLimitSeconds() + 15;
 
         String sectionScoresJson = objectMapper.writeValueAsString(sectionScores);
         repository.completeMockExamSession(
@@ -295,7 +298,8 @@ public class MockExamService {
                 header.timeLimitSeconds(),
                 List.copyOf(sectionScores),
                 List.copyOf(results),
-                List.copyOf(missedByEntry.values()));
+                List.copyOf(missedByEntry.values()),
+                timedOut);
         return SubmitOutcome.completed(dto);
     }
 
@@ -329,7 +333,8 @@ public class MockExamService {
                     null,
                     List.of(),
                     0,
-                    cand.definition()));
+                    cand.definition(),
+                    null));
         }
         return items;
     }
@@ -360,9 +365,12 @@ public class MockExamService {
             if (!phrase.chineseText().contains(cand.simplified())) {
                 continue;
             }
+            String masked = phrase.chineseText().replace(cand.simplified(), "____");
+            if (masked.contains(cand.simplified())) {
+                continue;
+            }
             usedEntryIds.add(cand.id());
-            String masked = phrase.chineseText().replaceFirst(Pattern.quote(cand.simplified()), "____");
-            List<String> options = buildWordOptions(cand, level);
+            List<String> options = buildClozeWordOptions(cand, level);
             items.add(new BuiltQuestion(
                     cand.id(),
                     "cloze",
@@ -374,14 +382,16 @@ public class MockExamService {
                     null,
                     List.of(),
                     0,
-                    cand.simplified()));
+                    cand.simplified(),
+                    null));
         }
         return items;
     }
 
     /**
      * Builds Writing (strict stroke-order handwriting) questions from candidates whose characters
-     * all have offline stroke geometry.
+     * all have offline stroke geometry. HSK 1–2 keeps character-shown stroke-order practice, while
+     * HSK 3–9 switches to recall-from-memory with redacted English definition and pinyin hint.
      *
      * @param level HSK level
      * @param quota target question count
@@ -391,6 +401,7 @@ public class MockExamService {
     private List<BuiltQuestion> buildWritingSection(int level, int quota, Set<Long> usedEntryIds) {
         List<ExamCandidate> candidates = repository.findWritingCandidates(level, quota * 4);
         List<BuiltQuestion> items = new ArrayList<>(quota);
+        boolean showTarget = level <= 2;
         for (ExamCandidate cand : candidates) {
             if (items.size() >= quota) {
                 break;
@@ -403,22 +414,42 @@ public class MockExamService {
                 continue;
             }
             usedEntryIds.add(cand.id());
-            String prompt = chars.size() == 1
-                    ? "Write character '" + chars.get(0) + "' in strict stroke order"
-                    : "Write '" + cand.simplified() + "' in strict stroke order ("
-                            + chars.size() + " characters)";
-            items.add(new BuiltQuestion(
-                    cand.id(),
-                    "handwriting",
-                    prompt,
-                    cand.pinyinTone() + " — " + cand.definition(),
-                    List.of(),
-                    cand.audioClipKey(),
-                    chars.get(0),
-                    cand.simplified(),
-                    List.copyOf(chars),
-                    chars.size(),
-                    cand.simplified()));
+            if (showTarget) {
+                String prompt = chars.size() == 1
+                        ? "Write character '" + chars.get(0) + "' in strict stroke order"
+                        : "Write '" + cand.simplified() + "' in strict stroke order ("
+                                + chars.size() + " characters)";
+                items.add(new BuiltQuestion(
+                        cand.id(),
+                        "handwriting",
+                        prompt,
+                        cand.pinyinTone() + " — " + cand.definition(),
+                        List.of(),
+                        cand.audioClipKey(),
+                        chars.get(0),
+                        cand.simplified(),
+                        List.copyOf(chars),
+                        chars.size(),
+                        cand.simplified(),
+                        cand.simplified()));
+            } else {
+                String redactedDef = redactTargetHanzi(cand.definition(), cand.simplified(), chars);
+                String prompt = "Write the " + chars.size() + "-character word from memory in strict stroke order";
+                String hint = cand.pinyinTone() + " — " + redactedDef;
+                items.add(new BuiltQuestion(
+                        cand.id(),
+                        "handwriting",
+                        prompt,
+                        hint,
+                        List.of(),
+                        cand.audioClipKey(),
+                        null,
+                        null,
+                        List.of(),
+                        chars.size(),
+                        cand.simplified(),
+                        cand.simplified()));
+            }
         }
         return items;
     }
@@ -446,18 +477,21 @@ public class MockExamService {
                 continue;
             }
             usedEntryIds.add(cand.id());
+            List<String> chars = extractHanziCharacters(cand.simplified());
+            String hint = redactTargetHanzi(cand.definition(), cand.simplified(), chars);
             items.add(new BuiltQuestion(
                     cand.id(),
                     "tone",
                     cand.simplified(),
-                    cand.definition(),
+                    hint,
                     toneOptions,
                     null,
                     null,
                     null,
                     List.of(),
                     0,
-                    cand.pinyinTone()));
+                    cand.pinyinTone(),
+                    null));
         }
         return items;
     }
@@ -499,6 +533,8 @@ public class MockExamService {
 
     /**
      * Builds a single alternating Reading item ({@code hanzi_to_meaning} or {@code meaning_to_hanzi}).
+     * Matches real HSK exam conventions: pinyin hints are shown on HSK 1–2 and hidden on HSK 3–9,
+     * and audio clips are stripped on all Reading items.
      *
      * @param cand candidate vocabulary entry
      * @param level HSK level
@@ -507,32 +543,37 @@ public class MockExamService {
      */
     private BuiltQuestion buildReadingItem(ExamCandidate cand, int level, int idx) {
         boolean meaningToHanzi = (idx % 2) == 1;
+        String hint = level <= 2 ? cand.pinyinTone() : "";
         if (meaningToHanzi) {
+            List<String> chars = extractHanziCharacters(cand.simplified());
+            String prompt = redactTargetHanzi(cand.definition(), cand.simplified(), chars);
             return new BuiltQuestion(
                     cand.id(),
                     "meaning_to_hanzi",
-                    cand.definition(),
-                    cand.pinyinTone(),
+                    prompt,
+                    hint,
                     buildWordOptions(cand, level),
-                    cand.audioClipKey(),
+                    null,
                     null,
                     null,
                     List.of(),
                     0,
-                    cand.simplified());
+                    cand.simplified(),
+                    null);
         }
         return new BuiltQuestion(
                 cand.id(),
                 "hanzi_to_meaning",
                 cand.simplified(),
-                cand.pinyinTone(),
+                hint,
                 buildMeaningOptions(cand, level),
-                cand.audioClipKey(),
+                null,
                 null,
                 null,
                 List.of(),
                 0,
-                cand.definition());
+                cand.definition(),
+                null);
     }
 
     /**
@@ -789,7 +830,33 @@ public class MockExamService {
     }
 
     /**
+     * Builds up to four shuffled Simplified Chinese word options for sentence cloze questions,
+     * preferring distractors with the same character length as the target word so blanks do not
+     * leak length cues.
+     *
+     * @param target target vocabulary entry
+     * @param level HSK level for distractors
+     * @return shuffled list of word options
+     */
+    private List<String> buildClozeWordOptions(ExamCandidate target, int level) {
+        Set<String> opts = new LinkedHashSet<>();
+        opts.add(target.simplified());
+        int charLen = Math.max(1, target.simplified().codePointCount(0, target.simplified().length()));
+        for (ExamCandidate dist : repository.findSameLengthDistractors(target.id(), level, charLen, 12)) {
+            opts.add(dist.simplified());
+            if (opts.size() >= 4) {
+                break;
+            }
+        }
+        List<String> list = new ArrayList<>(opts);
+        Collections.shuffle(list, ThreadLocalRandom.current());
+        return List.copyOf(list);
+    }
+
+    /**
      * Generates up to four shuffled tone-variant pinyin options including the canonical reading.
+     * For multi-syllable words, varies tones across multiple syllable positions so learners must
+     * recognize the entire tone contour instead of only syllable 1.
      *
      * @param correctTonePinyin canonical tone-marked pinyin
      * @param numberedPinyin tone-numbered pinyin
@@ -805,21 +872,118 @@ public class MockExamService {
         }
         Set<String> opts = new LinkedHashSet<>();
         opts.add(correctTonePinyin);
-        String baseFirst = syllables[0].replaceAll("[1-5]$", "");
-        for (int tone = 1; tone <= 4; tone++) {
-            String[] copy = syllables.clone();
-            copy[0] = baseFirst + tone;
-            String variant = PinyinNormalizer.toToneMarkedPinyin(String.join(" ", copy));
-            if (!variant.isBlank()) {
-                opts.add(variant);
+        List<Integer> tonedIndices = new ArrayList<>();
+        for (int i = 0; i < syllables.length; i++) {
+            String syl = syllables[i];
+            if (syl.matches(".*[1-5]$")) {
+                tonedIndices.add(i);
             }
         }
+        if (tonedIndices.isEmpty()) {
+            tonedIndices.add(0);
+        }
+
+        if (tonedIndices.size() == 1) {
+            int pos = tonedIndices.get(0);
+            String base = syllables[pos].replaceAll("[1-5]$", "");
+            for (int tone = 1; tone <= 4; tone++) {
+                String[] copy = syllables.clone();
+                copy[pos] = base + tone;
+                String variant = PinyinNormalizer.toToneMarkedPinyin(String.join(" ", copy));
+                if (!variant.isBlank()) {
+                    opts.add(variant);
+                }
+            }
+        } else {
+            ThreadLocalRandom rng = ThreadLocalRandom.current();
+            int attempts = 0;
+            while (opts.size() < 4 && attempts < 32) {
+                attempts++;
+                String[] copy = syllables.clone();
+                int pos = tonedIndices.get(attempts <= tonedIndices.size()
+                        ? (attempts - 1)
+                        : rng.nextInt(tonedIndices.size()));
+                String orig = copy[pos];
+                String base = orig.replaceAll("[1-5]$", "");
+                int origTone = orig.matches(".*[1-5]$") ? (orig.charAt(orig.length() - 1) - '0') : 0;
+                int newTone = 1 + rng.nextInt(4);
+                if (newTone == origTone) {
+                    newTone = (newTone % 4) + 1;
+                }
+                copy[pos] = base + newTone;
+                // Occasionally vary a second syllable on longer words for richer distractors.
+                if (attempts % 3 == 0 && tonedIndices.size() >= 2) {
+                    int pos2 = tonedIndices.get((tonedIndices.indexOf(pos) + 1) % tonedIndices.size());
+                    String orig2 = copy[pos2];
+                    String base2 = orig2.replaceAll("[1-5]$", "");
+                    int origTone2 = orig2.matches(".*[1-5]$") ? (orig2.charAt(orig2.length() - 1) - '0') : 0;
+                    int newTone2 = (origTone2 % 4) + 1;
+                    copy[pos2] = base2 + newTone2;
+                }
+                String variant = PinyinNormalizer.toToneMarkedPinyin(String.join(" ", copy));
+                if (!variant.isBlank()) {
+                    opts.add(variant);
+                }
+            }
+        }
+
         List<String> list = new ArrayList<>(opts);
         if (list.size() > 4) {
             list = new ArrayList<>(list.subList(0, 4));
         }
         Collections.shuffle(list, ThreadLocalRandom.current());
         return List.copyOf(list);
+    }
+
+    /**
+     * Redacts the target simplified word and any of its individual Hanzi characters from an English
+     * gloss/definition so prompts and hints do not leak the answer in Chinese characters.
+     *
+     * @param definition raw English definition string
+     * @param simplified target simplified Chinese word
+     * @param chars extracted Hanzi characters of the target word
+     * @return redacted definition string
+     */
+    private String redactTargetHanzi(String definition, String simplified, List<String> chars) {
+        if (definition == null || definition.isBlank()) {
+            return "";
+        }
+        String result = definition;
+        if (simplified != null && !simplified.isBlank()) {
+            result = result.replaceAll(Pattern.quote(simplified), "___");
+        }
+        if (chars != null) {
+            for (String ch : chars) {
+                if (ch != null && !ch.isBlank()) {
+                    result = result.replaceAll(Pattern.quote(ch), "___");
+                }
+            }
+        }
+        // Collapse adjacent placeholder underscores produced by multi-char words.
+        result = result.replaceAll("(?:___){2,}", "___");
+        // Strip empty parentheticals left behind (e.g., "see (___)").
+        result = result.replaceAll("\\s*\\(___\\)", "");
+        return result.trim();
+    }
+
+    /**
+     * Computes non-negative server-observed elapsed seconds since {@code startedAtIso}.
+     *
+     * @param startedAtIso stored ISO-8601 UTC start timestamp, or {@code null}
+     * @param now current UTC timestamp
+     * @return elapsed seconds, or {@code 0} if {@code startedAtIso} is missing or unparseable
+     */
+    private int computeServerElapsedSeconds(String startedAtIso, Instant now) {
+        if (startedAtIso == null || startedAtIso.isBlank()) {
+            return 0;
+        }
+        try {
+            Instant startedAt = Instant.parse(startedAtIso.trim());
+            long diff = java.time.Duration.between(startedAt, now).getSeconds();
+            return (int) Math.clamp(diff, 0L, 86400L);
+        } catch (java.time.format.DateTimeParseException ex) {
+            return 0;
+        }
     }
 
     /**
@@ -923,11 +1087,12 @@ public class MockExamService {
      * @param hintText secondary hint text
      * @param options multiple-choice options
      * @param audioClipKey optional offline audio clip key
-     * @param targetChar first target Hanzi character for writing questions
-     * @param targetWord full target word for writing questions
-     * @param targetCharacters ordered target Hanzi characters
+     * @param targetChar first target Hanzi character exposed to client, or {@code null} when hidden
+     * @param targetWord full target word exposed to client, or {@code null} when hidden
+     * @param targetCharacters ordered target Hanzi characters exposed to client
      * @param targetCharacterCount character count for writing questions
      * @param expectedAnswer canonical expected answer
+     * @param storedTargetWord authoritative server-side target word persisted for writing grading
      */
     private record BuiltQuestion(
             long entryId,
@@ -940,7 +1105,8 @@ public class MockExamService {
             String targetWord,
             List<String> targetCharacters,
             int targetCharacterCount,
-            String expectedAnswer) {
+            String expectedAnswer,
+            String storedTargetWord) {
     }
 
     /**

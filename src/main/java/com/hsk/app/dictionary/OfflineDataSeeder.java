@@ -293,12 +293,19 @@ public class OfflineDataSeeder implements ApplicationRunner {
      */
     private boolean seedHanziCharacters(Map<String, Integer> charMinLevel, boolean vocabInserted) throws IOException {
         Map<String, Integer> existingLevels = new HashMap<>();
-        jdbcTemplate.query("SELECT char_utf8, first_hsk_level FROM hanzi_characters", rs -> {
-            int raw = rs.getInt("first_hsk_level");
-            existingLevels.put(rs.getString("char_utf8"), rs.wasNull() ? null : raw);
-        });
+        Set<String> needsMetaBackfill = new LinkedHashSet<>();
+        jdbcTemplate.query(
+                "SELECT char_utf8, first_hsk_level, stroke_matches_json FROM hanzi_characters",
+                rs -> {
+                    String ch = rs.getString("char_utf8");
+                    int raw = rs.getInt("first_hsk_level");
+                    existingLevels.put(ch, rs.wasNull() ? null : raw);
+                    if (rs.getString("stroke_matches_json") == null) {
+                        needsMetaBackfill.add(ch);
+                    }
+                });
 
-        boolean needsSync = vocabInserted || existingLevels.isEmpty();
+        boolean needsSync = vocabInserted || existingLevels.isEmpty() || !needsMetaBackfill.isEmpty();
         if (!needsSync) {
             for (String ch : charMinLevel.keySet()) {
                 if (!existingLevels.containsKey(ch)) {
@@ -320,17 +327,23 @@ public class OfflineDataSeeder implements ApplicationRunner {
 
         List<HanziSeedRecord> toInsert = new ArrayList<>();
         List<Object[]> toUpdateLevel = new ArrayList<>();
+        List<HanziSeedRecord> toBackfillMeta = new ArrayList<>();
         for (HanziSeedRecord item : records) {
             String ch = item.character();
             Integer newLevel = charMinLevel.get(ch);
             if (!existingLevels.containsKey(ch)) {
                 toInsert.add(item);
                 existingLevels.put(ch, newLevel);
-            } else if (newLevel != null) {
-                Integer oldLevel = existingLevels.get(ch);
-                if (oldLevel == null || newLevel < oldLevel) {
-                    toUpdateLevel.add(new Object[]{newLevel, ch});
-                    existingLevels.put(ch, newLevel);
+            } else {
+                if (newLevel != null) {
+                    Integer oldLevel = existingLevels.get(ch);
+                    if (oldLevel == null || newLevel < oldLevel) {
+                        toUpdateLevel.add(new Object[]{newLevel, ch});
+                        existingLevels.put(ch, newLevel);
+                    }
+                }
+                if (needsMetaBackfill.contains(ch)) {
+                    toBackfillMeta.add(item);
                 }
             }
         }
@@ -340,7 +353,9 @@ public class OfflineDataSeeder implements ApplicationRunner {
             jdbcTemplate.batchUpdate(
                     "INSERT INTO hanzi_characters "
                             + "(char_utf8, first_hsk_level, stroke_count, pinyin_json, radical, "
-                            + "decomposition, svg_paths_json, medians_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            + "decomposition, svg_paths_json, medians_json, "
+                            + "etymology_type, etymology_hint, etymology_phonetic, etymology_semantic, "
+                            + "stroke_matches_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     new BatchPreparedStatementSetter() {
                         @Override
                         public void setValues(PreparedStatement ps, int i) throws SQLException {
@@ -358,6 +373,12 @@ public class OfflineDataSeeder implements ApplicationRunner {
                             ps.setString(6, item.decomposition() == null ? "" : item.decomposition());
                             ps.setString(7, writeJsonQuietly(item.strokes()));
                             ps.setString(8, writeJsonQuietly(item.medians()));
+                            EtymologySeed ety = item.etymology();
+                            ps.setString(9, ety == null ? null : ety.type());
+                            ps.setString(10, ety == null ? null : ety.hint());
+                            ps.setString(11, ety == null ? null : ety.phonetic());
+                            ps.setString(12, ety == null ? null : ety.semantic());
+                            ps.setString(13, writeJsonQuietly(item.matches() == null ? List.of() : item.matches()));
                         }
 
                         @Override
@@ -386,9 +407,36 @@ public class OfflineDataSeeder implements ApplicationRunner {
                     });
         }
 
-        if (!toInsert.isEmpty() || !toUpdateLevel.isEmpty()) {
-            LOG.info("Seeded {} new Hanzi stroke records and updated {} character levels.",
-                    toInsert.size(), toUpdateLevel.size());
+        for (int start = 0; start < toBackfillMeta.size(); start += BATCH_SIZE) {
+            List<HanziSeedRecord> chunk = toBackfillMeta.subList(
+                    start, Math.min(toBackfillMeta.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "UPDATE hanzi_characters SET etymology_type = ?, etymology_hint = ?, "
+                            + "etymology_phonetic = ?, etymology_semantic = ?, stroke_matches_json = ? "
+                            + "WHERE char_utf8 = ?",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            HanziSeedRecord item = chunk.get(i);
+                            EtymologySeed ety = item.etymology();
+                            ps.setString(1, ety == null ? null : ety.type());
+                            ps.setString(2, ety == null ? null : ety.hint());
+                            ps.setString(3, ety == null ? null : ety.phonetic());
+                            ps.setString(4, ety == null ? null : ety.semantic());
+                            ps.setString(5, writeJsonQuietly(item.matches() == null ? List.of() : item.matches()));
+                            ps.setString(6, item.character());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+
+        if (!toInsert.isEmpty() || !toUpdateLevel.isEmpty() || !toBackfillMeta.isEmpty()) {
+            LOG.info("Seeded {} new Hanzi stroke records, updated {} character levels, and backfilled {} etymology/match records.",
+                    toInsert.size(), toUpdateLevel.size(), toBackfillMeta.size());
             return true;
         }
         return false;
@@ -592,6 +640,21 @@ public class OfflineDataSeeder implements ApplicationRunner {
     }
 
     /**
+     * Deserialization record for Make Me a Hanzi etymology metadata.
+     *
+     * @param type character formation category ({@code pictophonetic}, {@code ideographic}, or {@code pictographic})
+     * @param hint concise mnemonic or structural explanation
+     * @param phonetic phonetic component character, or {@code null}
+     * @param semantic semantic component character, or {@code null}
+     */
+    private record EtymologySeed(
+            String type,
+            String hint,
+            String phonetic,
+            String semantic) {
+    }
+
+    /**
      * Deserialization record for bundled Hanzi stroke records.
      *
      * @param character single UTF-8 CJK character
@@ -600,6 +663,8 @@ public class OfflineDataSeeder implements ApplicationRunner {
      * @param decomposition IDS structural decomposition
      * @param strokes SVG path commands per stroke
      * @param medians canonical point arrays per stroke
+     * @param etymology optional Make Me a Hanzi etymology breakdown
+     * @param matches optional per-stroke IDS component match path arrays
      */
     private record HanziSeedRecord(
             String character,
@@ -607,7 +672,9 @@ public class OfflineDataSeeder implements ApplicationRunner {
             String radical,
             String decomposition,
             List<String> strokes,
-            List<List<List<Integer>>> medians) {
+            List<List<List<Integer>>> medians,
+            EtymologySeed etymology,
+            List<List<Integer>> matches) {
     }
 
     /**

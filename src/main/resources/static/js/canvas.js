@@ -20,6 +20,8 @@ export class HanziCanvas {
     this.svgPaths = [];
     this.compiledPaths = [];
     this.medians = [];
+    this.strokeComponents = [];
+    this.colorByComponent = false;
     this.cachedPalette = null;
 
     this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad' }
@@ -42,26 +44,37 @@ export class HanziCanvas {
   }
 
   /**
-   * Loads character SVG stroke paths and canonical medians onto the canvas and clears strokes.
-   * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>> } | null} charData
+   * Loads character SVG stroke paths, medians, and component indices onto the canvas and clears strokes.
+   * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>>, strokeComponents?: Array<number|null> } | null} charData
    */
   setCharacter(charData) {
     this.stopAnimation();
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
+    this.strokeComponents = Array.isArray(charData?.strokeComponents) ? charData.strokeComponents : [];
     this.compilePaths();
     this.clear();
   }
 
   /**
-   * Updates character SVG stroke paths and medians without clearing user-drawn strokes.
-   * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>> } | null} charData
+   * Updates character SVG stroke paths, medians, and component indices without clearing user-drawn strokes.
+   * @param {{ svgPaths?: string[], medians?: Array<Array<{x:number,y:number}>>, strokeComponents?: Array<number|null> } | null} charData
    */
   setCharacterGeometry(charData) {
     this.stopAnimation();
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
+    this.strokeComponents = Array.isArray(charData?.strokeComponents) ? charData.strokeComponents : [];
     this.compilePaths();
+    this.render();
+  }
+
+  /**
+   * Enables or disables coloring guide strokes by their structural radical/component group.
+   * @param {boolean} enabled
+   */
+  setColorByComponent(enabled) {
+    this.colorByComponent = Boolean(enabled);
     this.render();
   }
 
@@ -349,6 +362,12 @@ export class HanziCanvas {
       dot: pick('--canvas-dot', '#b42b23'),
       dotText: pick('--canvas-dot-text', '#ffffff'),
       dir: pick('--canvas-dir', 'rgba(180, 43, 35, 0.55)'),
+      compColors: [
+        pick('--stroke-comp-0', 'rgba(37, 99, 235, 0.42)'),
+        pick('--stroke-comp-1', 'rgba(217, 119, 6, 0.45)'),
+        pick('--stroke-comp-2', 'rgba(5, 150, 105, 0.42)'),
+        pick('--stroke-comp-3', 'rgba(147, 51, 234, 0.42)'),
+      ],
     };
     return this.cachedPalette;
   }
@@ -417,6 +436,16 @@ export class HanziCanvas {
     if (this.compiledPaths.length !== this.svgPaths.length) {
       this.compilePaths();
     }
+    const resolveComponentColor = (strokeIdx) => {
+      if (!this.colorByComponent || strokeIdx >= this.strokeComponents.length) {
+        return null;
+      }
+      const compIdx = this.strokeComponents[strokeIdx];
+      if (!Number.isInteger(compIdx) || compIdx < 0) {
+        return null;
+      }
+      return palette.compColors[compIdx % palette.compColors.length];
+    };
     ctx.save();
     // Make Me a Hanzi coordinates are Y-up with baseline y=900
     ctx.translate(0, 900);
@@ -425,10 +454,13 @@ export class HanziCanvas {
     if (this.showGuide) {
       for (let i = 0; i < this.svgPaths.length; i++) {
         const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
+        const compColor = resolveComponentColor(i);
         if (i === this.animatingIndex) {
           ctx.fillStyle = palette.guideAnim;
         } else if (i < this.strokes.length) {
           ctx.fillStyle = palette.guideDone;
+        } else if (compColor) {
+          ctx.fillStyle = compColor;
         } else if (i === this.strokes.length && this.animatingIndex < 0) {
           ctx.fillStyle = palette.guideNext;
         } else {
@@ -439,9 +471,10 @@ export class HanziCanvas {
     } else if (this.animatingIndex >= 0) {
       for (let i = 0; i <= this.animatingIndex && i < this.svgPaths.length; i++) {
         const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
+        const compColor = resolveComponentColor(i);
         ctx.fillStyle = i === this.animatingIndex
           ? palette.guideAnim
-          : palette.guideStatic;
+          : (compColor || palette.guideStatic);
         ctx.fill(path);
       }
     }

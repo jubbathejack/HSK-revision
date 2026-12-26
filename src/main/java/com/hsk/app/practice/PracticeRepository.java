@@ -448,6 +448,67 @@ public class PracticeRepository {
     }
 
     /**
+     * Finds up to {@code limit} randomized example phrases linked to {@code entryId} that contain
+     * stored segmentation tokens suitable for {@code sentence_reorder} questions.
+     *
+     * @param entryId HSK entry ID
+     * @param limit maximum linked phrases to return
+     * @return list of candidate reorder phrase projections
+     */
+    public List<ReorderPhrase> findReorderPhrasesForEntry(long entryId, int limit) {
+        return jdbcTemplate.query(
+                "SELECT ep.entry_id, p.chinese_text, p.english_translation, p.tokens_json, p.audio_clip_key "
+                        + "FROM example_phrases p "
+                        + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
+                        + "WHERE ep.entry_id = ? "
+                        + "AND p.tokens_json IS NOT NULL AND TRIM(p.tokens_json) != '' "
+                        + "AND p.english_translation IS NOT NULL AND TRIM(p.english_translation) != '' "
+                        + "ORDER BY RANDOM() LIMIT ?",
+                (rs, rowNum) -> new ReorderPhrase(
+                        rs.getLong("entry_id"),
+                        rs.getString("chinese_text"),
+                        rs.getString("english_translation"),
+                        rs.getString("tokens_json"),
+                        rs.getString("audio_clip_key")),
+                entryId,
+                Math.max(1, limit));
+    }
+
+    /**
+     * Loads candidate example phrases with stored {@code tokens_json} filtered by optional HSK
+     * level for dedicated {@code sentence_reorder} practice sessions.
+     *
+     * @param level HSK level filter ({@code 0} for all levels)
+     * @param limit maximum candidate rows
+     * @return list of reorder phrase projections
+     */
+    public List<ReorderPhrase> findReorderPhrasesByLevel(int level, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id AS entry_id, p.chinese_text, p.english_translation, p.tokens_json, p.audio_clip_key "
+                        + "FROM example_phrases p "
+                        + "INNER JOIN entry_phrases ep ON ep.phrase_id = p.id "
+                        + "INNER JOIN hsk_entries e ON e.id = ep.entry_id "
+                        + "WHERE p.tokens_json IS NOT NULL AND TRIM(p.tokens_json) != '' "
+                        + "AND p.english_translation IS NOT NULL AND TRIM(p.english_translation) != ''");
+        List<Object> params = new ArrayList<>();
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" ORDER BY RANDOM() LIMIT ?");
+        params.add(Math.max(1, limit));
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new ReorderPhrase(
+                        rs.getLong("entry_id"),
+                        rs.getString("chinese_text"),
+                        rs.getString("english_translation"),
+                        rs.getString("tokens_json"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
      * Creates a new {@code quiz_sessions} record and returns its generated ID.
      *
      * @param levelFilter HSK level filter
@@ -560,18 +621,36 @@ public class PracticeRepository {
      * @param questions generated quiz questions
      */
     public void saveSessionQuestions(long sessionId, List<QuizQuestionDto> questions) {
+        saveSessionQuestions(sessionId, questions, Collections.nCopies(questions.size(), null));
+    }
+
+    /**
+     * Persists the authoritative ordered questions generated for a practice or lesson checkpoint quiz
+     * along with optional authoritative {@code expected_answer} values (used by {@code sentence_reorder}).
+     *
+     * @param sessionId owning quiz session ID
+     * @param questions generated quiz questions
+     * @param expectedAnswers parallel list of nullable authoritative expected answers
+     */
+    public void saveSessionQuestions(
+            long sessionId,
+            List<QuizQuestionDto> questions,
+            List<String> expectedAnswers) {
         for (int i = 0; i < questions.size(); i++) {
             QuizQuestionDto q = questions.get(i);
+            String expected = expectedAnswers != null && i < expectedAnswers.size() ? expectedAnswers.get(i) : null;
             jdbcTemplate.update(
                     "INSERT INTO quiz_session_questions "
-                            + "(session_id, question_index, entry_id, question_type, prompt_text, target_character) "
-                            + "VALUES (?, ?, ?, ?, ?, ?)",
+                            + "(session_id, question_index, entry_id, question_type, prompt_text, "
+                            + "target_character, expected_answer) "
+                            + "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     sessionId,
                     i,
                     q.entryId(),
                     q.questionType(),
                     q.promptText(),
-                    q.targetCharacter());
+                    q.targetCharacter(),
+                    expected);
         }
     }
 
@@ -583,7 +662,7 @@ public class PracticeRepository {
      */
     public List<StoredQuizQuestion> findSessionQuestions(long sessionId) {
         return jdbcTemplate.query(
-                "SELECT question_index, entry_id, question_type, prompt_text, target_character "
+                "SELECT question_index, entry_id, question_type, prompt_text, target_character, expected_answer "
                         + "FROM quiz_session_questions "
                         + "WHERE session_id = ? "
                         + "ORDER BY question_index ASC",
@@ -592,7 +671,8 @@ public class PracticeRepository {
                         rs.getLong("entry_id"),
                         rs.getString("question_type"),
                         rs.getString("prompt_text"),
-                        rs.getString("target_character")),
+                        rs.getString("target_character"),
+                        rs.getString("expected_answer")),
                 sessionId);
     }
 
@@ -731,13 +811,33 @@ public class PracticeRepository {
      * @param questionType authoritative question type
      * @param promptText authoritative prompt text
      * @param targetCharacter optional single target character for handwriting prompts
+     * @param expectedAnswer optional authoritative expected answer (used by {@code sentence_reorder})
      */
     public record StoredQuizQuestion(
             int questionIndex,
             long entryId,
             String questionType,
             String promptText,
-            String targetCharacter) {
+            String targetCharacter,
+            String expectedAnswer) {
+
+        /**
+         * Backward-compatible constructor omitting {@code expectedAnswer}.
+         *
+         * @param questionIndex zero-based question index
+         * @param entryId linked HSK entry ID
+         * @param questionType authoritative question type
+         * @param promptText authoritative prompt text
+         * @param targetCharacter optional single target character for handwriting prompts
+         */
+        public StoredQuizQuestion(
+                int questionIndex,
+                long entryId,
+                String questionType,
+                String promptText,
+                String targetCharacter) {
+            this(questionIndex, entryId, questionType, promptText, targetCharacter, null);
+        }
     }
 
     /**
@@ -769,5 +869,22 @@ public class PracticeRepository {
      * @param audioClipKey deterministic offline phrase clip key, or {@code null}
      */
     public record ClozePhrase(String chineseText, String englishTranslation, String audioClipKey) {
+    }
+
+    /**
+     * Tokenized example sentence projection used for {@code sentence_reorder} questions.
+     *
+     * @param entryId linked HSK entry ID
+     * @param chineseText full Simplified Chinese sentence
+     * @param englishTranslation English translation prompt
+     * @param tokensJson raw JSON array of segmented tokens
+     * @param audioClipKey deterministic offline phrase clip key, or {@code null}
+     */
+    public record ReorderPhrase(
+            long entryId,
+            String chineseText,
+            String englishTranslation,
+            String tokensJson,
+            String audioClipKey) {
     }
 }

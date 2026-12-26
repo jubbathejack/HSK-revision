@@ -335,12 +335,13 @@ class SrsErgonomicsIntegrationTest {
                 .andExpect(jsonPath("$.cardId").value(card3))
                 .andExpect(jsonPath("$.suspended").value(true));
 
-        // Normal session excludes buried card2 and suspended card3 (and card1 is in 10m relearning)
+        // Normal session excludes buried card2 and suspended card3, while surfacing card1 via 20m learn-ahead
         mockMvc.perform(get("/api/flashcards/session")
                         .header("X-Profile-Id", pid)
                         .param("level", "2"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.cards.length()").value(0))
+                .andExpect(jsonPath("$.cards.length()").value(1))
+                .andExpect(jsonPath("$.cards[0].cardId").value(card1))
                 .andExpect(jsonPath("$.leechCount").value(1))
                 .andExpect(jsonPath("$.buriedCount").value(1))
                 .andExpect(jsonPath("$.suspendedCount").value(1));
@@ -397,7 +398,7 @@ class SrsErgonomicsIntegrationTest {
                         .header("X-Profile-Id", pid)
                         .param("level", "2"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.cards.length()").value(2))
+                .andExpect(jsonPath("$.cards.length()").value(3))
                 .andExpect(jsonPath("$.buriedCount").value(0))
                 .andExpect(jsonPath("$.suspendedCount").value(0));
     }

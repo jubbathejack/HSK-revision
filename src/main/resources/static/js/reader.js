@@ -26,8 +26,14 @@ export function createReaderController({
   let lastAnalysis = null;
   let highlightLevels = true;
   let rubyMode = 'adaptive'; // 'adaptive' | 'all' | 'off'
+  let miningFilter = 'all'; // 'all' | 'i1'
+  let selectedMiningIds = new Set();
+  let feedLevel = '0';
+  let feedItems = [];
   let passageHost = null;
   let summaryHost = null;
+  let miningHost = null;
+  let feedHost = null;
   let statusEl = null;
   let textareaEl = null;
   let charCounterEl = null;
@@ -69,6 +75,7 @@ export function createReaderController({
         body: JSON.stringify({ text }),
       });
       lastAnalysis = data;
+      selectedMiningIds = new Set();
       statusEl.className = 'feedback-banner hidden';
       statusEl.textContent = '';
       if (window.innerWidth <= 640 && inputCardEl) {
@@ -113,7 +120,7 @@ export function createReaderController({
         el('div', {}, [
           el('h2', { className: 'lesson-section-heading' }, ['Offline Chinese Reader']),
           el('p', { className: 'muted reader-subtitle' }, [
-            'Paste any Simplified Chinese paragraph for offline word segmentation, HSK readability analysis, adaptive pinyin, and tap-to-define lookup.',
+            'Paste any Simplified Chinese paragraph for offline word segmentation, HSK readability analysis, adaptive pinyin, tap-to-define lookup, and i+1 flashcard mining.',
           ]),
         ]),
         charCounterEl,
@@ -133,10 +140,12 @@ export function createReaderController({
           onClick: () => {
             textareaEl.value = '';
             lastAnalysis = null;
+            selectedMiningIds = new Set();
             updateCharCounter();
             statusEl.className = 'feedback-banner hidden';
             clearNode(summaryHost);
             clearNode(passageHost);
+            clearNode(miningHost);
           },
         }, ['Clear']),
       ]),
@@ -146,15 +155,22 @@ export function createReaderController({
     inputCardEl = inputCard;
     summaryHost = el('div', { className: 'reader-summary-host' });
     passageHost = el('div', { className: 'reader-passage-host' });
+    miningHost = el('div', { className: 'reader-mining-host' });
+    feedHost = el('div', { className: 'reader-feed-host' });
 
     rootEl.appendChild(inputCard);
     rootEl.appendChild(summaryHost);
     rootEl.appendChild(passageHost);
+    rootEl.appendChild(miningHost);
+    rootEl.appendChild(feedHost);
+
+    renderFeedShell();
   }
 
   function renderAnalysis() {
     clearNode(summaryHost);
     clearNode(passageHost);
+    clearNode(miningHost);
     if (!lastAnalysis) {
       return;
     }
@@ -233,6 +249,270 @@ export function createReaderController({
 
     summaryHost.appendChild(controlsCard);
     renderTokensOnly();
+    renderMiningPanel();
+  }
+
+  function renderMiningPanel() {
+    clearNode(miningHost);
+    if (!lastAnalysis) return;
+    const allCandidates = Array.isArray(lastAnalysis.miningCandidates) ? lastAnalysis.miningCandidates : [];
+    const i1Sentences = Array.isArray(lastAnalysis.iPlusOneSentences) ? lastAnalysis.iPlusOneSentences : [];
+    if (allCandidates.length === 0 && i1Sentences.length === 0) {
+      return;
+    }
+
+    const card = el('section', { className: 'card reader-mining-card' });
+    const filtered = miningFilter === 'i1'
+      ? allCandidates.filter((c) => c.inIPlusOne)
+      : allCandidates;
+
+    const mineStatus = el('div', { className: 'feedback-banner hidden', 'aria-live': 'polite' });
+
+    const allBtn = el('button', {
+      type: 'button',
+      className: `btn small ${miningFilter === 'all' ? 'primary' : 'secondary'}`,
+      onClick: () => {
+        miningFilter = 'all';
+        renderMiningPanel();
+      },
+    }, [`All Unseen (${allCandidates.length})`]);
+
+    const i1Count = allCandidates.filter((c) => c.inIPlusOne).length;
+    const i1Btn = el('button', {
+      type: 'button',
+      className: `btn small ${miningFilter === 'i1' ? 'primary' : 'secondary'}`,
+      onClick: () => {
+        miningFilter = 'i1';
+        renderMiningPanel();
+      },
+    }, [`i+1 Only (${i1Count})`]);
+
+    const enrollBtn = el('button', {
+      type: 'button',
+      className: 'btn primary small',
+      disabled: selectedMiningIds.size === 0,
+      onClick: async () => {
+        if (selectedMiningIds.size === 0) return;
+        enrollBtn.disabled = true;
+        try {
+          const entryIds = [...selectedMiningIds].slice(0, 100);
+          const res = await apiRequest('/api/flashcards/enroll-batch', {
+            method: 'POST',
+            body: JSON.stringify({ entryIds, cardType: 'recognition' }),
+          });
+          mineStatus.className = 'feedback-banner ok';
+          mineStatus.textContent = `Enrolled ${res.enrolledCount ?? 0} new card${res.enrolledCount === 1 ? '' : 's'} into recognition flashcards.`;
+          selectedMiningIds = new Set();
+        } catch (err) {
+          mineStatus.className = 'feedback-banner bad';
+          mineStatus.textContent = err.message || 'Could not enroll selected words.';
+        } finally {
+          enrollBtn.disabled = selectedMiningIds.size === 0;
+        }
+      },
+    }, [`Enroll Selected (${selectedMiningIds.size})`]);
+
+    const selectAllBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      disabled: filtered.length === 0,
+      onClick: () => {
+        const allSelected = filtered.length > 0 && filtered.every((c) => selectedMiningIds.has(c.entryId));
+        if (allSelected) {
+          for (const c of filtered) selectedMiningIds.delete(c.entryId);
+        } else {
+          for (const c of filtered) selectedMiningIds.add(c.entryId);
+        }
+        renderMiningPanel();
+      },
+    }, [filtered.length > 0 && filtered.every((c) => selectedMiningIds.has(c.entryId)) ? 'Deselect All' : 'Select All']);
+
+    card.appendChild(el('div', { className: 'entry-top' }, [
+      el('div', {}, [
+        el('h3', { className: 'lesson-section-heading' }, ['i+1 Vocabulary Mining']),
+        el('p', { className: 'muted' }, [
+          'Select unseen HSK words from this passage to enroll into your spaced-repetition deck.',
+        ]),
+      ]),
+      el('div', { className: 'toolbar-actions' }, [allBtn, i1Btn]),
+    ]));
+
+    if (i1Sentences.length > 0) {
+      const sentList = el('div', { className: 'reader-i1-sentences' }, i1Sentences.map((s) => el('div', {
+        className: 'reader-i1-sentence-item',
+      }, [
+        el('div', { className: 'reader-i1-sentence-text', lang: 'zh-Hans' }, [s.sentenceText]),
+        el('div', { className: 'pill-row' }, [
+          el('span', { className: 'pill reader-i1-pill' }, ['i+1']),
+          el('span', { className: 'pill', lang: 'zh-Hans' }, [`${s.targetWord} · ${s.targetPinyin || ''}`]),
+          el('span', { className: 'muted' }, [s.targetDefinition || '']),
+        ]),
+      ])));
+      card.appendChild(sentList);
+    }
+
+    if (filtered.length > 0) {
+      card.appendChild(el('div', { className: 'toolbar-actions reader-mining-actions' }, [
+        selectAllBtn,
+        enrollBtn,
+      ]));
+      card.appendChild(mineStatus);
+
+      const listEl = el('div', { className: 'reader-mining-list' }, filtered.map((cand) => {
+        const cb = el('input', { type: 'checkbox' });
+        cb.checked = selectedMiningIds.has(cand.entryId);
+        cb.addEventListener('change', () => {
+          if (cb.checked) {
+            selectedMiningIds.add(cand.entryId);
+          } else {
+            selectedMiningIds.delete(cand.entryId);
+          }
+          enrollBtn.disabled = selectedMiningIds.size === 0;
+          enrollBtn.textContent = `Enroll Selected (${selectedMiningIds.size})`;
+        });
+        return el('label', { className: 'reader-mining-row' }, [
+          cb,
+          el('span', { className: 'reader-mining-word', lang: 'zh-Hans' }, [cand.simplified]),
+          el('span', { className: 'pill' }, [`HSK ${formatHskLevel(cand.hskLevel)}`]),
+          cand.inIPlusOne ? el('span', { className: 'pill reader-i1-pill' }, ['i+1']) : null,
+          el('span', { className: 'pinyin-text' }, [cand.pinyin || '']),
+          el('span', { className: 'muted reader-mining-def' }, [cand.definition || '']),
+          cand.frequency > 1 ? el('span', { className: 'pill' }, [`×${cand.frequency}`]) : null,
+        ]);
+      }));
+      card.appendChild(listEl);
+    } else {
+      card.appendChild(el('p', { className: 'muted' }, ['No i+1-only candidates in this passage. Switch to All Unseen to view all new HSK words.']));
+    }
+
+    miningHost.appendChild(card);
+  }
+
+  function renderFeedShell() {
+    clearNode(feedHost);
+    const levelSelect = el('select', {
+      id: 'reader-i1-level',
+      'aria-label': 'i+1 feed HSK level',
+    }, [
+      el('option', { value: '0' }, ['All HSK 1–9']),
+      el('option', { value: '1' }, ['HSK 1']),
+      el('option', { value: '2' }, ['HSK 2']),
+      el('option', { value: '3' }, ['HSK 3']),
+      el('option', { value: '4' }, ['HSK 4']),
+      el('option', { value: '5' }, ['HSK 5']),
+      el('option', { value: '6' }, ['HSK 6']),
+      el('option', { value: '7' }, ['HSK 7–9']),
+    ]);
+    levelSelect.value = feedLevel;
+    levelSelect.addEventListener('change', () => {
+      feedLevel = levelSelect.value;
+    });
+
+    const feedStatus = el('div', { className: 'feedback-banner hidden', 'aria-live': 'polite' });
+    const feedListHost = el('div', { className: 'reader-feed-list' });
+
+    const loadBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      onClick: async () => {
+        loadBtn.disabled = true;
+        feedStatus.className = 'feedback-banner info';
+        feedStatus.textContent = 'Scanning offline sentence corpus for i+1 matches...';
+        try {
+          const data = await apiRequest(`/api/reader/i-plus-one?level=${encodeURIComponent(feedLevel)}&limit=15`);
+          feedItems = Array.isArray(data.sentences) ? data.sentences : [];
+          feedStatus.className = 'feedback-banner hidden';
+          renderFeedItems(feedListHost, feedStatus);
+        } catch (err) {
+          feedStatus.className = 'feedback-banner bad';
+          feedStatus.textContent = err.message || 'Could not load i+1 feed.';
+        } finally {
+          loadBtn.disabled = false;
+        }
+      },
+    }, ['Load i+1 Feed']);
+
+    const feedCard = el('section', { className: 'card reader-feed-card' }, [
+      el('div', { className: 'entry-top' }, [
+        el('div', {}, [
+          el('h3', { className: 'lesson-section-heading' }, ['Corpus i+1 Reading Feed']),
+          el('p', { className: 'muted' }, [
+            'Discover offline example sentences with exactly 1 unseen HSK word (falling back to i+2 when needed).',
+          ]),
+        ]),
+        el('div', { className: 'toolbar-actions' }, [levelSelect, loadBtn]),
+      ]),
+      feedStatus,
+      feedListHost,
+    ]);
+
+    feedHost.appendChild(feedCard);
+    if (feedItems.length > 0) {
+      renderFeedItems(feedListHost, feedStatus);
+    }
+  }
+
+  function renderFeedItems(feedListHost, feedStatus) {
+    clearNode(feedListHost);
+    if (!feedItems.length) {
+      feedListHost.appendChild(el('p', { className: 'muted' }, [
+        'No i+1 sentences found yet for this level. Review more flashcards or try another HSK level.',
+      ]));
+      return;
+    }
+
+    for (const item of feedItems) {
+      const mineBtn = el('button', {
+        type: 'button',
+        className: 'btn primary small',
+        onClick: async () => {
+          mineBtn.disabled = true;
+          try {
+            await apiRequest('/api/flashcards/enroll', {
+              method: 'POST',
+              body: JSON.stringify({ entryId: item.targetEntryId, cardType: 'recognition' }),
+            });
+            mineBtn.textContent = 'Mined ✓';
+            feedStatus.className = 'feedback-banner ok';
+            feedStatus.textContent = `Added "${item.targetWord}" to recognition flashcards.`;
+          } catch (err) {
+            mineBtn.disabled = false;
+            feedStatus.className = 'feedback-banner bad';
+            feedStatus.textContent = err.message || 'Could not enroll word.';
+          }
+        },
+      }, ['Mine to Flashcards']);
+
+      const openBtn = el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        onClick: () => {
+          if (textareaEl) {
+            textareaEl.value = item.sentenceText;
+            updateCharCounter();
+            analyzePassage();
+            textareaEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+        },
+      }, ['Open in Reader']);
+
+      feedListHost.appendChild(el('div', { className: 'reader-feed-item' }, [
+        el('div', { className: 'entry-top' }, [
+          el('div', { className: 'reader-feed-sentence', lang: 'zh-Hans' }, [item.sentenceText]),
+          el('span', { className: 'pill reader-i1-pill' }, [`i+${item.unknownCount || 1}`]),
+        ]),
+        item.englishTranslation
+          ? el('p', { className: 'muted reader-feed-en' }, [item.englishTranslation])
+          : null,
+        el('div', { className: 'pill-row reader-feed-meta' }, [
+          el('span', { className: 'pill', lang: 'zh-Hans' }, [`Target: ${item.targetWord}`]),
+          el('span', { className: 'pill' }, [`HSK ${formatHskLevel(item.targetHskLevel)}`]),
+          item.targetPinyin ? el('span', { className: 'pinyin-text' }, [item.targetPinyin]) : null,
+          item.targetDefinition ? el('span', { className: 'muted' }, [item.targetDefinition]) : null,
+        ]),
+        el('div', { className: 'toolbar-actions reader-feed-actions' }, [mineBtn, openBtn]),
+      ]));
+    }
   }
 
   function shouldShowRuby(token) {

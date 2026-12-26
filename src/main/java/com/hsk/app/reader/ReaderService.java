@@ -1,21 +1,29 @@
 package com.hsk.app.reader;
 
 import com.hsk.app.reader.ReaderModels.AnalyzeTextResponse;
+import com.hsk.app.reader.ReaderModels.IPlusOneFeedResponse;
+import com.hsk.app.reader.ReaderModels.IPlusOneSentenceDto;
+import com.hsk.app.reader.ReaderModels.MiningCandidateDto;
 import com.hsk.app.reader.ReaderModels.ReadabilitySummary;
 import com.hsk.app.reader.ReaderModels.ReaderTokenDto;
 import com.hsk.app.reader.ReaderRepository.CedictGloss;
+import com.hsk.app.reader.ReaderRepository.CorpusPhraseRow;
 import com.hsk.app.reader.ReaderRepository.HskLexiconEntry;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Service segmenting arbitrary pasted Simplified Chinese passages offline via greedy longest-match
- * against HSK 1–9 and CC-CEDICT lexicons and computing readability and SRS familiarity metrics.
+ * against HSK 1–9 and CC-CEDICT lexicons, computing readability/SRS metrics, and mining {@code i+1}
+ * sentences and vocabulary candidates.
  */
 @Service
 public class ReaderService {
@@ -24,6 +32,11 @@ public class ReaderService {
      * Maximum CJK code-point length considered during greedy longest-match word segmentation.
      */
     private static final int MAX_WORD_LEN = 8;
+
+    /**
+     * Thread-safe Jackson 3 mapper for parsing corpus {@code tokens_json}.
+     */
+    private static final ObjectMapper TOKEN_MAPPER = new ObjectMapper();
 
     /**
      * Repository backing lexicon loading, fallback glosses, and SRS status queries.
@@ -46,10 +59,11 @@ public class ReaderService {
 
     /**
      * Segments pasted Chinese text into lexical tokens annotated with HSK levels, pinyin,
-     * English definitions, and SRS familiarity status, plus an overall readability breakdown.
+     * English definitions, and SRS familiarity status, plus readability breakdown, {@code i+1}
+     * sentences, and ranked unseen mining candidates.
      *
      * @param rawText raw pasted text (newlines normalized internally)
-     * @return segmented tokens and readability summary
+     * @return segmented tokens, readability summary, and mining metadata
      */
     public AnalyzeTextResponse analyze(String rawText) {
         String normalized = rawText == null ? "" : rawText.replace("\r\n", "\n").replace('\r', '\n');
@@ -153,12 +167,270 @@ public class ReaderService {
                 totalWordTokens, hsk1To3, hsk4To6, hsk7To9, nonHsk,
                 countsByLevel, mastered, learning, unseen);
 
+        List<IPlusOneSentenceDto> iPlusOneSentences = extractIPlusOneSentences(tokens);
+        List<MiningCandidateDto> miningCandidates = buildMiningCandidates(tokens, iPlusOneSentences);
+
         return new AnalyzeTextResponse(
                 hanCharCount,
                 totalWordTokens,
                 distinctCjkTokens.size(),
                 List.copyOf(tokens),
-                readability);
+                readability,
+                iPlusOneSentences,
+                miningCandidates);
+    }
+
+    /**
+     * Mines curated offline corpus sentences from {@code example_phrases} containing exactly one
+     * unseen HSK word (falling back to {@code i+2} sentences if fewer strict matches are found).
+     *
+     * @param level optional HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param limit maximum sentences to return ({@code 1..50})
+     * @return {@code i+1} reading feed response
+     */
+    public IPlusOneFeedResponse findIPlusOneFeed(int level, int limit) {
+        int safeLevel = level <= 0 ? 0 : Math.clamp(level, 1, 7);
+        int safeLimit = Math.clamp(limit, 1, 50);
+        LexiconCache cache = getOrLoadLexicon();
+        Set<Long> knownIds = repository.findKnownSrsEntryIds();
+        List<CorpusPhraseRow> pool = repository.findCorpusPhrasesForIPlusOne(safeLevel, Math.max(safeLimit * 25, 250));
+
+        List<IPlusOneSentenceDto> iPlusOne = new ArrayList<>(safeLimit);
+        List<IPlusOneSentenceDto> iPlusTwoFallback = new ArrayList<>(safeLimit);
+        Set<String> seenText = new LinkedHashSet<>();
+
+        for (CorpusPhraseRow row : pool) {
+            if (iPlusOne.size() >= safeLimit) {
+                break;
+            }
+            if (!seenText.add(row.chineseText())) {
+                continue;
+            }
+            List<String> phraseTokens = parsePhraseTokens(row.tokensJson());
+            if (phraseTokens.isEmpty()) {
+                continue;
+            }
+            int hskWordCount = 0;
+            Map<Long, HskLexiconEntry> unknownHsk = new LinkedHashMap<>();
+            for (String tok : phraseTokens) {
+                if (!containsHan(tok)) {
+                    continue;
+                }
+                HskLexiconEntry entry = cache.hskLexicon().get(tok);
+                if (entry == null) {
+                    continue;
+                }
+                hskWordCount++;
+                if (!knownIds.contains(entry.id())) {
+                    unknownHsk.putIfAbsent(entry.id(), entry);
+                }
+            }
+            if (hskWordCount < 3) {
+                continue;
+            }
+            if (unknownHsk.size() == 1) {
+                HskLexiconEntry target = unknownHsk.values().iterator().next();
+                iPlusOne.add(new IPlusOneSentenceDto(
+                        row.chineseText(),
+                        row.englishTranslation(),
+                        target.simplified(),
+                        target.id(),
+                        Math.clamp(target.hskLevel(), 1, 7),
+                        target.primaryPinyin(),
+                        target.primaryDefinition(),
+                        row.audioClipKey(),
+                        1));
+            } else if (unknownHsk.size() == 2 && iPlusTwoFallback.size() < safeLimit) {
+                HskLexiconEntry target = unknownHsk.values().iterator().next();
+                iPlusTwoFallback.add(new IPlusOneSentenceDto(
+                        row.chineseText(),
+                        row.englishTranslation(),
+                        target.simplified(),
+                        target.id(),
+                        Math.clamp(target.hskLevel(), 1, 7),
+                        target.primaryPinyin(),
+                        target.primaryDefinition(),
+                        row.audioClipKey(),
+                        2));
+            }
+        }
+
+        List<IPlusOneSentenceDto> combined = new ArrayList<>(iPlusOne);
+        if (combined.size() < safeLimit) {
+            for (IPlusOneSentenceDto fb : iPlusTwoFallback) {
+                if (combined.size() >= safeLimit) {
+                    break;
+                }
+                combined.add(fb);
+            }
+        }
+        return new IPlusOneFeedResponse(safeLevel, combined.size(), List.copyOf(combined));
+    }
+
+    /**
+     * Partitions segmented reader tokens on sentence boundaries ({@code 。！？\n}) and returns
+     * sentences containing at least 3 HSK word tokens and exactly 1 unseen HSK word.
+     *
+     * @param tokens ordered segmented reader tokens
+     * @return list of {@code i+1} sentence DTOs
+     */
+    private List<IPlusOneSentenceDto> extractIPlusOneSentences(List<ReaderTokenDto> tokens) {
+        List<IPlusOneSentenceDto> results = new ArrayList<>();
+        StringBuilder sentenceBuf = new StringBuilder();
+        int hskWordCount = 0;
+        Map<Long, ReaderTokenDto> unknownHsk = new LinkedHashMap<>();
+
+        for (ReaderTokenDto tok : tokens) {
+            String text = tok.text() == null ? "" : tok.text();
+            if (!tok.cjk()) {
+                int start = 0;
+                for (int i = 0; i < text.length(); i++) {
+                    char ch = text.charAt(i);
+                    if (ch == '。' || ch == '！' || ch == '？' || ch == '\n') {
+                        if (ch != '\n') {
+                            sentenceBuf.append(text, start, i + 1);
+                        } else {
+                            sentenceBuf.append(text, start, i);
+                        }
+                        flushIPlusOneSentence(sentenceBuf, hskWordCount, unknownHsk, results);
+                        sentenceBuf.setLength(0);
+                        hskWordCount = 0;
+                        unknownHsk.clear();
+                        start = i + 1;
+                    }
+                }
+                if (start < text.length()) {
+                    sentenceBuf.append(text, start, text.length());
+                }
+                continue;
+            }
+            sentenceBuf.append(text);
+            if (tok.entryId() != null) {
+                hskWordCount++;
+                if ("unseen".equals(tok.srsStatus())) {
+                    unknownHsk.putIfAbsent(tok.entryId(), tok);
+                }
+            }
+        }
+        flushIPlusOneSentence(sentenceBuf, hskWordCount, unknownHsk, results);
+        return List.copyOf(results);
+    }
+
+    /**
+     * Evaluates a completed sentence buffer and appends it to {@code results} when it qualifies as
+     * an {@code i+1} sentence ({@code hskWordCount >= 3} and {@code unknownHsk.size() == 1}).
+     *
+     * @param buf accumulated sentence text
+     * @param hskWordCount count of HSK word tokens in the sentence
+     * @param unknownHsk distinct unseen HSK tokens keyed by {@code entryId}
+     * @param results output list updated in place
+     */
+    private void flushIPlusOneSentence(
+            StringBuilder buf,
+            int hskWordCount,
+            Map<Long, ReaderTokenDto> unknownHsk,
+            List<IPlusOneSentenceDto> results) {
+        if (hskWordCount < 3 || unknownHsk.size() != 1) {
+            return;
+        }
+        String sentence = buf.toString().trim();
+        if (sentence.isEmpty()) {
+            return;
+        }
+        ReaderTokenDto target = unknownHsk.values().iterator().next();
+        results.add(new IPlusOneSentenceDto(
+                sentence,
+                "",
+                target.text(),
+                target.entryId(),
+                target.hskLevel() == null ? 1 : target.hskLevel(),
+                target.primaryPinyin(),
+                target.primaryDefinition(),
+                null,
+                1));
+    }
+
+    /**
+     * Builds a ranked list of unseen HSK vocabulary mining candidates, placing {@code i+1} target
+     * words first, then ordering by frequency descending and HSK level ascending.
+     *
+     * @param tokens ordered segmented reader tokens
+     * @param iPlusOneSentences extracted {@code i+1} sentences from the same passage
+     * @return ranked mining candidate list
+     */
+    private List<MiningCandidateDto> buildMiningCandidates(
+            List<ReaderTokenDto> tokens,
+            List<IPlusOneSentenceDto> iPlusOneSentences) {
+        Set<Long> iPlusOneIds = new LinkedHashSet<>();
+        for (IPlusOneSentenceDto s : iPlusOneSentences) {
+            iPlusOneIds.add(s.targetEntryId());
+        }
+        Map<Long, ReaderTokenDto> firstToken = new LinkedHashMap<>();
+        Map<Long, Integer> freq = new LinkedHashMap<>();
+        for (ReaderTokenDto tok : tokens) {
+            if (!tok.cjk() || tok.entryId() == null || !"unseen".equals(tok.srsStatus())) {
+                continue;
+            }
+            firstToken.putIfAbsent(tok.entryId(), tok);
+            freq.merge(tok.entryId(), 1, Integer::sum);
+        }
+        List<MiningCandidateDto> candidates = new ArrayList<>(firstToken.size());
+        for (Map.Entry<Long, ReaderTokenDto> e : firstToken.entrySet()) {
+            ReaderTokenDto t = e.getValue();
+            long entryId = e.getKey();
+            candidates.add(new MiningCandidateDto(
+                    entryId,
+                    t.text(),
+                    t.hskLevel() == null ? 1 : t.hskLevel(),
+                    t.primaryPinyin(),
+                    t.primaryDefinition(),
+                    freq.getOrDefault(entryId, 1),
+                    iPlusOneIds.contains(entryId)));
+        }
+        candidates.sort(Comparator
+                .comparing(MiningCandidateDto::inIPlusOne).reversed()
+                .thenComparing(Comparator.comparingInt(MiningCandidateDto::frequency).reversed())
+                .thenComparingInt(MiningCandidateDto::hskLevel));
+        return List.copyOf(candidates);
+    }
+
+    /**
+     * Safely parses a stored {@code example_phrases.tokens_json} string into a token list.
+     *
+     * @param tokensJson raw JSON array string
+     * @return parsed token list, or empty list on malformed input
+     */
+    private List<String> parsePhraseTokens(String tokensJson) {
+        if (tokensJson == null || tokensJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<String> parsed = TOKEN_MAPPER.readValue(tokensJson, new TypeReference<>() {
+            });
+            return parsed == null ? List.of() : parsed;
+        } catch (RuntimeException ex) {
+            return List.of();
+        }
+    }
+
+    /**
+     * Returns {@code true} if the string contains at least one CJK Han code point.
+     *
+     * @param text input text
+     * @return {@code true} when any code point is Han script
+     */
+    private boolean containsHan(String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); ) {
+            int cp = text.codePointAt(i);
+            if (isHanCodePoint(cp)) {
+                return true;
+            }
+            i += Character.charCount(cp);
+        }
+        return false;
     }
 
     /**

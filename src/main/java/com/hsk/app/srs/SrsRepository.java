@@ -10,16 +10,19 @@ import com.hsk.app.srs.SrsModels.ManagedCardDto;
 import com.hsk.app.srs.SrsScheduler.CardSchedule;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -51,6 +54,11 @@ public class SrsRepository {
     public static final int DEFAULT_LEECH_THRESHOLD = 6;
 
     /**
+     * Default setting for automatically burying sibling card modes after review.
+     */
+    public static final boolean DEFAULT_BURY_SIBLINGS = true;
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
@@ -79,13 +87,14 @@ public class SrsRepository {
     public UserSettingsRow findUserSettings() {
         long profileId = ProfileContext.currentProfileId();
         List<UserSettingsRow> rows = jdbcTemplate.query(
-                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, updated_at "
-                        + "FROM user_settings WHERE profile_id = ?",
+                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
+                        + "bury_siblings, updated_at FROM user_settings WHERE profile_id = ?",
                 (rs, rowNum) -> new UserSettingsRow(
                         rs.getInt("daily_new_limit"),
                         rs.getInt("daily_review_limit"),
                         rs.getString("preferred_scheduler"),
                         rs.getInt("leech_threshold"),
+                        rs.getInt("bury_siblings") != 0,
                         rs.getString("updated_at")),
                 profileId);
         if (rows.isEmpty()) {
@@ -94,13 +103,14 @@ public class SrsRepository {
                     DEFAULT_DAILY_REVIEW_LIMIT,
                     DEFAULT_SCHEDULER,
                     DEFAULT_LEECH_THRESHOLD,
+                    DEFAULT_BURY_SIBLINGS,
                     null);
         }
         return rows.get(0);
     }
 
     /**
-     * Inserts or updates SRS settings for the active profile.
+     * Inserts or updates SRS settings for the active profile using default sibling burying.
      *
      * @param dailyNewLimit daily new-card cap
      * @param dailyReviewLimit daily review cap
@@ -115,26 +125,51 @@ public class SrsRepository {
             String preferredScheduler,
             int leechThreshold,
             Instant now) {
+        return upsertUserSettings(
+                dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, DEFAULT_BURY_SIBLINGS, now);
+    }
+
+    /**
+     * Inserts or updates SRS settings for the active profile.
+     *
+     * @param dailyNewLimit daily new-card cap
+     * @param dailyReviewLimit daily review cap
+     * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
+     * @param leechThreshold lapse threshold flagging leeches
+     * @param burySiblings whether reviewing a card automatically buries its sibling modes
+     * @param now current UTC timestamp
+     * @return persisted {@link UserSettingsRow}
+     */
+    public UserSettingsRow upsertUserSettings(
+            int dailyNewLimit,
+            int dailyReviewLimit,
+            String preferredScheduler,
+            int leechThreshold,
+            boolean burySiblings,
+            Instant now) {
         long profileId = ProfileContext.currentProfileId();
         String updatedAt = now.toString();
         jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
-                        + "leech_threshold, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?) "
+                        + "leech_threshold, bury_siblings, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
                         + "preferred_scheduler = excluded.preferred_scheduler, "
                         + "leech_threshold = excluded.leech_threshold, "
+                        + "bury_siblings = excluded.bury_siblings, "
                         + "updated_at = excluded.updated_at",
                 profileId,
                 dailyNewLimit,
                 dailyReviewLimit,
                 preferredScheduler,
                 leechThreshold,
+                burySiblings ? 1 : 0,
                 updatedAt);
-        return new UserSettingsRow(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, updatedAt);
+        return new UserSettingsRow(
+                dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, burySiblings, updatedAt);
     }
 
     /**
@@ -349,11 +384,15 @@ public class SrsRepository {
      * @return count of due active cards
      */
     public long countDueNow(int level, String cardType, Long listId, Instant now, String todayUtc) {
+        Instant learnAhead = now.plus(java.time.Duration.ofMinutes(20));
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
-                        + "WHERE c.profile_id = ? AND c.state != 'new' AND c.due_at <= ? ");
+                        + "WHERE c.profile_id = ? AND ("
+                        + "(c.state IN ('learning', 'relearning') AND c.due_at <= ?) "
+                        + "OR (c.state = 'review' AND c.due_at <= ?)) ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
+        params.add(learnAhead.toString());
         params.add(now.toString());
         appendActivePredicate(sql, params, todayUtc);
         appendScopeFilters(sql, params, level, cardType, listId);
@@ -500,18 +539,104 @@ public class SrsRepository {
             int newLimit,
             Instant now,
             String todayUtc) {
+        return findStudyQueue(
+                level, cardType, listId, leechesOnly, leechThreshold, dueLimit, newLimit, false, now, todayUtc);
+    }
+
+    /**
+     * Fetches active study queue cards supporting custom word list filtering, leech-only drills,
+     * bury/suspend exclusions, 20-minute learn-ahead relearning, optional sibling deduplication,
+     * and daily cap limits.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param leechesOnly whether to select active leech cards only
+     * @param leechThreshold active profile's leech lapse threshold
+     * @param dueLimit max due cards
+     * @param newLimit max new cards
+     * @param dedupeSiblings whether to include at most one card mode per vocabulary entry
+     * @param now current UTC timestamp
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return ordered list of hydrated flashcards
+     */
+    public List<FlashcardItem> findStudyQueue(
+            int level,
+            String cardType,
+            Long listId,
+            boolean leechesOnly,
+            int leechThreshold,
+            int dueLimit,
+            int newLimit,
+            boolean dedupeSiblings,
+            Instant now,
+            String todayUtc) {
         if (leechesOnly) {
             int maxCards = Math.min(Math.max(0, dueLimit) + Math.max(0, newLimit), 500);
             List<CardRow> leechRows = queryLeechCardRows(
                     level, cardType, listId, leechThreshold, maxCards, todayUtc);
             return hydrateCards(leechRows, leechThreshold);
         }
-        List<CardRow> dueRows = queryCardRows(level, cardType, listId, false, dueLimit, now, todayUtc);
-        List<CardRow> newRows = queryCardRows(level, cardType, listId, true, newLimit, now, todayUtc);
+        Set<Long> seenEntryIds = dedupeSiblings ? new HashSet<>() : null;
+        List<CardRow> dueRows = queryCardRows(
+                level, cardType, listId, false, dueLimit, seenEntryIds, now, todayUtc);
+        List<CardRow> newRows = queryCardRows(
+                level, cardType, listId, true, newLimit, seenEntryIds, now, todayUtc);
         List<CardRow> combined = new ArrayList<>(dueRows.size() + newRows.size());
         combined.addAll(dueRows);
         combined.addAll(newRows);
         return hydrateCards(combined, leechThreshold);
+    }
+
+    /**
+     * Fetches active {@code learning} or {@code relearning} cards due within the 20-minute
+     * learn-ahead window so learners can finish in-progress relearning even after reaching their
+     * daily review limit.
+     *
+     * @param level HSK level filter ({@code 0} for all)
+     * @param cardType card type filter
+     * @param listId optional custom word list ID
+     * @param leechThreshold active profile's leech lapse threshold
+     * @param limit max learn-ahead cards to return
+     * @param dedupeSiblings whether to include at most one card mode per vocabulary entry
+     * @param now current UTC timestamp
+     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @return hydrated learn-ahead flashcards
+     */
+    public List<FlashcardItem> findLearnAheadQueue(
+            int level,
+            String cardType,
+            Long listId,
+            int leechThreshold,
+            int limit,
+            boolean dedupeSiblings,
+            Instant now,
+            String todayUtc) {
+        if (limit <= 0) {
+            return List.of();
+        }
+        Instant learnAhead = now.plus(Duration.ofMinutes(20));
+        int fetchLimit = dedupeSiblings ? Math.min(limit * 4, 200) : limit;
+        StringBuilder sql = new StringBuilder(
+                "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
+                        + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
+                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
+                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "WHERE c.profile_id = ? AND c.state IN ('learning', 'relearning') "
+                        + "AND c.due_at <= ? ");
+        List<Object> params = new ArrayList<>();
+        params.add(ProfileContext.currentProfileId());
+        params.add(learnAhead.toString());
+        appendActivePredicate(sql, params, todayUtc);
+        appendScopeFilters(sql, params, level, cardType, listId);
+        sql.append(" ORDER BY c.due_at ASC LIMIT ?");
+        params.add(fetchLimit);
+
+        List<CardRow> rawRows = jdbcTemplate.query(sql.toString(), this::mapCardRow, params.toArray());
+        List<CardRow> rows = dedupeSiblings
+                ? dedupeByEntryId(rawRows, new HashSet<>(), limit)
+                : rawRows;
+        return hydrateCards(rows, leechThreshold);
     }
 
     /**
@@ -531,19 +656,20 @@ public class SrsRepository {
     }
 
     /**
-     * Loads a card's full persisted scheduling state (including FSRS stability, difficulty, and
-     * last review timestamp) scoped to the active profile.
+     * Loads a card's full persisted scheduling state (including entry ID, FSRS stability, difficulty,
+     * and last review timestamp) scoped to the active profile.
      *
      * @param cardId card primary key
      * @return optional stored scheduling snapshot
      */
     public Optional<StoredCardSchedule> findStoredCardSchedule(long cardId) {
         List<StoredCardSchedule> rows = jdbcTemplate.query(
-                "SELECT id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
+                "SELECT id, entry_id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
                         + "last_reviewed_at, fsrs_stability, fsrs_difficulty "
                         + "FROM srs_cards WHERE id = ? AND profile_id = ?",
                 (rs, rowNum) -> new StoredCardSchedule(
                         rs.getLong("id"),
+                        rs.getLong("entry_id"),
                         rs.getString("state"),
                         rs.getDouble("ease_factor"),
                         rs.getInt("interval_days"),
@@ -643,6 +769,28 @@ public class SrsRepository {
             return Optional.empty();
         }
         return findCardStatus(cardId, leechThreshold);
+    }
+
+    /**
+     * Automatically buries all non-suspended sibling card modes sharing {@code entryId} (excluding
+     * {@code cardId}) until {@code buriedUntil} for the active profile.
+     *
+     * @param cardId card primary key that was just reviewed
+     * @param entryId vocabulary entry ID shared by sibling cards
+     * @param buriedUntil UTC date string ({@code YYYY-MM-DD}) until which siblings are buried
+     * @return number of sibling cards newly buried
+     */
+    public int burySiblingCards(long cardId, long entryId, String buriedUntil) {
+        long profileId = ProfileContext.currentProfileId();
+        return jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = ? "
+                        + "WHERE profile_id = ? AND entry_id = ? AND id != ? AND suspended = 0 "
+                        + "AND (buried_until IS NULL OR buried_until < ?)",
+                buriedUntil,
+                profileId,
+                entryId,
+                cardId,
+                buriedUntil);
     }
 
     /**
@@ -799,13 +947,16 @@ public class SrsRepository {
     }
 
     /**
-     * Queries either due non-new cards or unseen new cards matching filters, excluding suspended and buried cards.
+     * Queries either due non-new cards (including 20-minute learn-ahead for {@code learning} and
+     * {@code relearning} cards) or unseen new cards matching filters, excluding suspended and buried
+     * cards and optionally deduplicating sibling cards sharing the same {@code entry_id}.
      *
      * @param level HSK level filter
      * @param cardType card type filter
      * @param listId optional custom word list ID
      * @param selectNew {@code true} to select {@code new} cards, {@code false} for due cards
      * @param limit max rows
+     * @param seenEntryIds optional mutable set of entry IDs to deduplicate siblings across queries
      * @param now current UTC timestamp
      * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
      * @return base card rows
@@ -816,11 +967,13 @@ public class SrsRepository {
             Long listId,
             boolean selectNew,
             int limit,
+            Set<Long> seenEntryIds,
             Instant now,
             String todayUtc) {
         if (limit <= 0) {
             return List.of();
         }
+        int fetchLimit = seenEntryIds != null ? Math.min(limit * 4, 500) : limit;
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
@@ -832,7 +985,10 @@ public class SrsRepository {
         if (selectNew) {
             sql.append("c.state = 'new' ");
         } else {
-            sql.append("c.state != 'new' AND c.due_at <= ? ");
+            Instant learnAhead = now.plus(Duration.ofMinutes(20));
+            sql.append("((c.state IN ('learning', 'relearning') AND c.due_at <= ?) "
+                    + "OR (c.state = 'review' AND c.due_at <= ?)) ");
+            params.add(learnAhead.toString());
             params.add(now.toString());
         }
         appendActivePredicate(sql, params, todayUtc);
@@ -840,11 +996,38 @@ public class SrsRepository {
         if (selectNew) {
             sql.append(" ORDER BY e.hsk_level ASC, e.source_order ASC LIMIT ?");
         } else {
-            sql.append(" ORDER BY c.due_at ASC LIMIT ?");
+            sql.append(" ORDER BY CASE WHEN c.state IN ('learning', 'relearning') THEN 0 ELSE 1 END ASC, "
+                    + "c.due_at ASC LIMIT ?");
         }
-        params.add(limit);
+        params.add(fetchLimit);
 
-        return jdbcTemplate.query(sql.toString(), this::mapCardRow, params.toArray());
+        List<CardRow> rawRows = jdbcTemplate.query(sql.toString(), this::mapCardRow, params.toArray());
+        if (seenEntryIds == null) {
+            return rawRows;
+        }
+        return dedupeByEntryId(rawRows, seenEntryIds, limit);
+    }
+
+    /**
+     * Filters card rows in order so at most one card mode per vocabulary {@code entry_id} is kept,
+     * stopping once {@code limit} rows have been selected.
+     *
+     * @param rows candidate card rows in priority order
+     * @param seenEntryIds mutable set tracking already-selected entry IDs
+     * @param limit maximum rows to return
+     * @return deduplicated card rows
+     */
+    private List<CardRow> dedupeByEntryId(List<CardRow> rows, Set<Long> seenEntryIds, int limit) {
+        List<CardRow> result = new ArrayList<>(Math.min(rows.size(), limit));
+        for (CardRow row : rows) {
+            if (seenEntryIds.add(row.entryId())) {
+                result.add(row);
+                if (result.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return result;
     }
 
     /**
@@ -1170,6 +1353,7 @@ public class SrsRepository {
      * @param dailyReviewLimit daily review cap
      * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
      * @param leechThreshold lapse threshold flagging leeches
+     * @param burySiblings whether reviewing a card automatically buries its sibling modes
      * @param updatedAt ISO-8601 UTC update timestamp, or {@code null} if default
      */
     public record UserSettingsRow(
@@ -1177,13 +1361,34 @@ public class SrsRepository {
             int dailyReviewLimit,
             String preferredScheduler,
             int leechThreshold,
+            boolean burySiblings,
             String updatedAt) {
+
+        /**
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduler
+         * @param leechThreshold lapse threshold flagging leeches
+         * @param updatedAt ISO-8601 UTC update timestamp
+         */
+        public UserSettingsRow(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                String updatedAt) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    DEFAULT_BURY_SIBLINGS, updatedAt);
+        }
     }
 
     /**
-     * Persisted scheduling state of an SRS card including optional FSRS columns.
+     * Persisted scheduling state of an SRS card including entry ID and optional FSRS columns.
      *
      * @param cardId card primary key
+     * @param entryId vocabulary entry ID
      * @param state lifecycle state
      * @param easeFactor SM-2 ease factor
      * @param intervalDays current scheduled interval in days
@@ -1196,6 +1401,7 @@ public class SrsRepository {
      */
     public record StoredCardSchedule(
             long cardId,
+            long entryId,
             String state,
             double easeFactor,
             int intervalDays,
@@ -1205,6 +1411,35 @@ public class SrsRepository {
             Instant lastReviewedAt,
             Double fsrsStability,
             Double fsrsDifficulty) {
+
+        /**
+         * Backward-compatible constructor omitting {@code entryId}.
+         *
+         * @param cardId card primary key
+         * @param state lifecycle state
+         * @param easeFactor SM-2 ease factor
+         * @param intervalDays current scheduled interval in days
+         * @param repetitions consecutive successful review count
+         * @param lapses historical lapse count
+         * @param dueAt next scheduled due timestamp
+         * @param lastReviewedAt timestamp of most recent review, or {@code null}
+         * @param fsrsStability persisted FSRS stability in days, or {@code null}
+         * @param fsrsDifficulty persisted FSRS difficulty, or {@code null}
+         */
+        public StoredCardSchedule(
+                long cardId,
+                String state,
+                double easeFactor,
+                int intervalDays,
+                int repetitions,
+                int lapses,
+                Instant dueAt,
+                Instant lastReviewedAt,
+                Double fsrsStability,
+                Double fsrsDifficulty) {
+            this(cardId, 0L, state, easeFactor, intervalDays, repetitions, lapses,
+                    dueAt, lastReviewedAt, fsrsStability, fsrsDifficulty);
+        }
     }
 
     /**

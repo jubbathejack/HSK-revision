@@ -461,7 +461,9 @@ public class HandwritingRepository {
     public Optional<CharacterPracticeDto> findCharacter(String character) {
         List<CharacterPracticeDto> rows = jdbcTemplate.query(
                 "SELECT char_utf8, first_hsk_level, stroke_count, radical, decomposition, "
-                        + "pinyin_json, svg_paths_json, medians_json "
+                        + "pinyin_json, svg_paths_json, medians_json, "
+                        + "etymology_type, etymology_hint, etymology_phonetic, etymology_semantic, "
+                        + "stroke_matches_json "
                         + "FROM hanzi_characters WHERE char_utf8 = ?",
                 (rs, rowNum) -> {
                     int lvl = rs.getInt("first_hsk_level");
@@ -475,6 +477,14 @@ public class HandwritingRepository {
                     List<List<List<Double>>> rawMedians = objectMapper.readValue(
                             rs.getString("medians_json"), new TypeReference<>() {
                             });
+                    String etyType = rs.getString("etymology_type");
+                    String etyHint = rs.getString("etymology_hint");
+                    String etyPhonetic = rs.getString("etymology_phonetic");
+                    String etySemantic = rs.getString("etymology_semantic");
+                    HandwritingModels.EtymologyDto etymology = hasAnyNonBlank(etyType, etyHint, etyPhonetic, etySemantic)
+                            ? new HandwritingModels.EtymologyDto(etyType, etyHint, etyPhonetic, etySemantic)
+                            : null;
+                    List<Integer> strokeComponents = parseStrokeComponents(rs.getString("stroke_matches_json"));
                     return new CharacterPracticeDto(
                             rs.getString("char_utf8"),
                             firstLevel,
@@ -484,7 +494,9 @@ public class HandwritingRepository {
                             pinyin,
                             svgPaths,
                             convertMediansToCanvasSpace(rawMedians),
-                            null);
+                            null,
+                            etymology,
+                            strokeComponents);
                 },
                 character);
         if (rows.isEmpty()) {
@@ -501,7 +513,51 @@ public class HandwritingRepository {
                 base.pinyin(),
                 base.svgPaths(),
                 base.medians(),
-                audioClipKey));
+                audioClipKey,
+                base.etymology(),
+                base.strokeComponents()));
+    }
+
+    /**
+     * Checks whether at least one string argument is non-null and non-blank.
+     *
+     * @param values candidate string values
+     * @return {@code true} if any value contains non-whitespace text
+     */
+    private boolean hasAnyNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Parses Make Me a Hanzi {@code stroke_matches_json} into a flat list of top-level component
+     * indices per stroke ({@code -1} when unmatched or absent).
+     *
+     * @param matchesJson raw JSON array of per-stroke IDS path arrays
+     * @return immutable list of top-level component indices
+     */
+    private List<Integer> parseStrokeComponents(String matchesJson) {
+        if (matchesJson == null || matchesJson.isBlank()) {
+            return List.of();
+        }
+        List<List<Integer>> raw = objectMapper.readValue(matchesJson, new TypeReference<>() {
+        });
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        List<Integer> components = new ArrayList<>(raw.size());
+        for (List<Integer> path : raw) {
+            if (path != null && !path.isEmpty() && path.get(0) != null) {
+                components.add(path.get(0));
+            } else {
+                components.add(-1);
+            }
+        }
+        return List.copyOf(components);
     }
 
     /**

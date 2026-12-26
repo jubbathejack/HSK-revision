@@ -1,6 +1,6 @@
 import { apiRequest } from './api.js';
 import { HanziCanvas } from './canvas.js';
-import { renderIdsDecomposition } from './components.js';
+import { buildEtymologyCard, renderIdsDecomposition } from './components.js';
 import {
   createAutoAdvanceToggle,
   createMultiCharWriter,
@@ -1110,6 +1110,21 @@ export function createLessonsController(deps) {
     });
     state.hwCanvas = canvas;
 
+    const etymologyPanel = el('div', { className: 'hw-etymology-panel' });
+    let colorByComponent = false;
+    const colorCompBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary hw-action-util',
+      'aria-pressed': 'false',
+    }, ['Color Parts: Off']);
+    colorCompBtn.addEventListener('click', () => {
+      colorByComponent = !colorByComponent;
+      colorCompBtn.textContent = colorByComponent ? 'Color Parts: On' : 'Color Parts: Off';
+      colorCompBtn.classList.toggle('is-on', colorByComponent);
+      colorCompBtn.setAttribute('aria-pressed', colorByComponent ? 'true' : 'false');
+      canvas.setColorByComponent(colorByComponent);
+    });
+
     const selectLessonChar = async (ch) => {
       if (!ch) return;
       clearHwAutoAdvance();
@@ -1129,7 +1144,13 @@ export function createLessonsController(deps) {
         clearNode(metaEl);
         metaEl.appendChild(document.createTextNode(`Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · `));
         metaEl.appendChild(renderIdsDecomposition(data.decomposition, { prefix: 'Decomposition: ' }));
+        clearNode(etymologyPanel);
+        const etyCard = buildEtymologyCard(el, data);
+        if (etyCard) {
+          etymologyPanel.appendChild(etyCard);
+        }
         canvas.setShowGuide(state.hwMode === 'guided');
+        canvas.setColorByComponent(colorByComponent);
         canvas.setCharacter(data);
         setFeedback(
           'info',
@@ -1239,6 +1260,7 @@ export function createLessonsController(deps) {
           },
         }, ['Clear']),
         gridBtn,
+        colorCompBtn,
         autoAdvanceBtn,
         el('button', {
           type: 'button',
@@ -1251,6 +1273,7 @@ export function createLessonsController(deps) {
         nextUnpassedBtn,
       ]),
       feedbackEl,
+      etymologyPanel,
     ]);
 
     updateHwStatsAndTile(null, false);
