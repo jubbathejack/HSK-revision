@@ -198,10 +198,12 @@
               <button id="hw-undo-btn" type="button" class="btn secondary hw-action-util">Undo</button>
               <button id="hw-clear-btn" type="button" class="btn secondary hw-action-util">Clear</button>
               <button id="hw-grid-btn" type="button" class="btn secondary hw-action-util" lang="zh-Hans">Grid: 米</button>
+              <button id="hw-color-comp-btn" type="button" class="btn secondary hw-action-util" aria-pressed="false">Color Parts: Off</button>
               <button id="hw-auto-advance-btn" type="button" class="btn secondary auto-advance-toggle hw-action-auto">Auto-advance: Off</button>
               <button id="hw-submit-btn" type="button" class="btn primary hw-action-primary"><span class="label-full">Check Strict Order</span><span class="label-short">Check Order</span></button>
             </div>
             <div id="hw-feedback" class="feedback-banner" aria-live="polite"></div>
+            <div id="hw-etymology-panel" class="hw-etymology-panel"></div>
             <div id="hw-confusables-panel" class="hw-confusables-panel"></div>
           </div>
         </div>
@@ -310,6 +312,7 @@
             <option value="speaking">Speaking &amp; Tones</option>
             <option value="confusable_choice">Confusable &amp; Homophone Choice</option>
             <option value="confusable_handwriting">Confusable Handwriting Drill</option>
+            <option value="sentence_reorder">Sentence Reordering (连词成句)</option>
           </select>
           <select id="quiz-count" aria-label="Question count">
             <option value="5">5 Questions</option>

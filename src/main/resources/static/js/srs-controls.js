@@ -286,6 +286,12 @@ export function createSrsControlsController({
       value: String(settings.leechThreshold),
     });
 
+    const burySiblingsInput = el('input', {
+      id: 'srs-setting-bury-siblings',
+      type: 'checkbox',
+    });
+    burySiblingsInput.checked = settings.burySiblings !== false;
+
     const saveBtn = el('button', { type: 'submit', className: 'btn primary' }, ['Save Settings']);
     const form = el('form', {
       className: 'card srs-settings-form',
@@ -296,6 +302,7 @@ export function createSrsControlsController({
           dailyReviewLimit: Number(reviewLimitInput.value),
           preferredScheduler: schedulerSelect.value,
           leechThreshold: Number(leechThresholdInput.value),
+          burySiblings: burySiblingsInput.checked,
         };
         saveBtn.disabled = true;
         try {
@@ -332,6 +339,15 @@ export function createSrsControlsController({
       el('div', { className: 'srs-settings-field' }, [
         el('label', { for: 'srs-setting-leech-threshold' }, ['Leech lapse threshold (2–30)']),
         leechThresholdInput,
+      ]),
+      el('div', { className: 'srs-settings-field' }, [
+        el('label', { className: 'checkbox-label', for: 'srs-setting-bury-siblings' }, [
+          burySiblingsInput,
+          'Bury sibling cards until tomorrow',
+        ]),
+        el('p', { className: 'muted srs-setting-help' }, [
+          'When enabled, reviewing one card mode (e.g. recognition) hides other modes for the same word until tomorrow UTC.',
+        ]),
       ]),
       el('div', { className: 'toolbar-actions srs-settings-actions' }, [
         saveBtn,

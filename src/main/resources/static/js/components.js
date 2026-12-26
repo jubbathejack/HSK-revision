@@ -178,6 +178,80 @@ export function extractIdsComponents(decomposition, radical = '') {
   return [...seen];
 }
 
+const ETYMOLOGY_LABELS = {
+  pictophonetic: 'Pictophonetic 形声',
+  ideographic: 'Ideographic 会意',
+  pictographic: 'Pictographic 象形',
+};
+
+/**
+ * Builds a reusable etymology & mnemonic card showing character formation type, phonetic and
+ * semantic component chips, mnemonic hint, and optional component color legend swatches.
+ * @param {Function} el
+ * @param {{ etymology?: { type?: string, hint?: string, phonetic?: string, semantic?: string } | null, strokeComponents?: Array<number|null> }} charData
+ * @param {{ onComponentClick?: (comp: string) => void }} [options]
+ * @returns {HTMLElement | null}
+ */
+export function buildEtymologyCard(el, charData, { onComponentClick } = {}) {
+  const ety = charData?.etymology;
+  const strokeComps = Array.isArray(charData?.strokeComponents)
+    ? charData.strokeComponents.filter((v) => Number.isInteger(v) && v >= 0)
+    : [];
+  const distinctComps = [...new Set(strokeComps)].sort((a, b) => a - b);
+  const hasEty = Boolean(ety && (ety.type || ety.hint || ety.phonetic || ety.semantic));
+  if (!hasEty && distinctComps.length < 2) {
+    return null;
+  }
+
+  const card = el('div', { className: 'etymology-card' });
+
+  if (hasEty) {
+    const headerRow = el('div', { className: 'etymology-chip-row' });
+    if (ety.type) {
+      const label = ETYMOLOGY_LABELS[ety.type.toLowerCase()] || ety.type;
+      headerRow.appendChild(el('span', { className: 'pill etymology-type-pill', lang: 'zh-Hans' }, [label]));
+    }
+    if (ety.phonetic) {
+      const phonText = `🔊 Sound: ${ety.phonetic}`;
+      headerRow.appendChild(onComponentClick
+        ? el('button', {
+          type: 'button',
+          className: 'component-pill etymology-phonetic-pill',
+          lang: 'zh-Hans',
+          onClick: () => onComponentClick(ety.phonetic),
+        }, [phonText])
+        : el('span', { className: 'component-pill etymology-phonetic-pill', lang: 'zh-Hans' }, [phonText]));
+    }
+    if (ety.semantic) {
+      const semText = `💡 Meaning: ${ety.semantic}`;
+      headerRow.appendChild(onComponentClick
+        ? el('button', {
+          type: 'button',
+          className: 'component-pill etymology-semantic-pill',
+          lang: 'zh-Hans',
+          onClick: () => onComponentClick(ety.semantic),
+        }, [semText])
+        : el('span', { className: 'component-pill etymology-semantic-pill', lang: 'zh-Hans' }, [semText]));
+    }
+    card.appendChild(headerRow);
+    if (ety.hint) {
+      card.appendChild(el('p', { className: 'etymology-hint' }, [ety.hint]));
+    }
+  }
+
+  if (distinctComps.length >= 2) {
+    const legendRow = el('div', { className: 'etymology-legend-row' }, [
+      el('span', { className: 'muted' }, ['Stroke components:']),
+      ...distinctComps.slice(0, 4).map((idx) => el('span', {
+        className: `etymology-comp-swatch comp-${idx % 4}`,
+      }, [`Part ${idx + 1}`])),
+    ]);
+    card.appendChild(legendRow);
+  }
+
+  return card;
+}
+
 /**
  * Controller for interactive radical, IDS component, and confusable-character exploration.
  */

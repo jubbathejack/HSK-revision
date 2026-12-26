@@ -38,11 +38,13 @@ import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Service generating HSK 3.0 practice questions (multiple choice, sentence cloze,
  * tone identification, listening comprehension, audio dictation, speaking pronunciation,
- * and multi-character strict stroke-order handwriting) and grading answers server-side.
+ * sentence reordering, and multi-character strict stroke-order handwriting) and grading answers server-side.
  */
 @Service
 public class PracticeService {
@@ -55,7 +57,29 @@ public class PracticeService {
             "meaning_to_hanzi",
             "cloze",
             "tone",
+            "handwriting",
+            "sentence_reorder");
+
+    /**
+     * Ordered question types cycled in lesson checkpoint quizzes (unchanged from core curriculum flow).
+     */
+    private static final List<String> LESSON_CHECKPOINT_TYPES = List.of(
+            "hanzi_to_meaning",
+            "meaning_to_hanzi",
+            "cloze",
+            "tone",
             "handwriting");
+
+    /**
+     * Regex stripping Chinese/ASCII punctuation and whitespace when grading {@code sentence_reorder}.
+     */
+    private static final java.util.regex.Pattern PUNCT_STRIP =
+            java.util.regex.Pattern.compile("[\\s\\p{P}，。！？；：、“”‘’（）《》【】—…·]+");
+
+    /**
+     * Thread-safe Jackson 3 mapper for parsing {@code example_phrases.tokens_json}.
+     */
+    private static final ObjectMapper TOKEN_MAPPER = new ObjectMapper();
 
     /**
      * Repository for quiz candidate queries and session persistence.
@@ -109,6 +133,32 @@ public class PracticeService {
             }
         }
 
+        int effectiveLevelFilter = listScoped ? 0 : request.level();
+        List<QuizQuestionDto> questions = new ArrayList<>(count);
+        List<String> expectedAnswers = new ArrayList<>(count);
+
+        if (!listScoped && "sentence_reorder".equals(request.mode())) {
+            List<PracticeRepository.ReorderPhrase> phrases =
+                    repository.findReorderPhrasesByLevel(request.level(), count * 5);
+            Set<String> seenSentences = new HashSet<>();
+            for (PracticeRepository.ReorderPhrase phrase : phrases) {
+                if (questions.size() >= count) {
+                    break;
+                }
+                if (phrase.chineseText() == null || !seenSentences.add(phrase.chineseText())) {
+                    continue;
+                }
+                BuiltQuizItem item = buildReorderFromPhrase(phrase);
+                if (item != null) {
+                    questions.add(item.question());
+                    expectedAnswers.add(item.expectedAnswer());
+                }
+            }
+            long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
+            repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
+            return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
+        }
+
         List<QuizCandidate> candidates;
         if (listScoped) {
             candidates = loadWordListCandidates(listId, request.mode(), request.focusWeak(), count);
@@ -133,9 +183,8 @@ public class PracticeService {
                     request.level(), request.focusWeak(), requireAudio, count * 2);
         }
 
-        int effectiveLevelFilter = listScoped ? 0 : request.level();
-        List<QuizQuestionDto> questions = new ArrayList<>(count);
         int idx = 0;
+        Set<String> seenReorderSentences = new HashSet<>();
         for (QuizCandidate candidate : candidates) {
             if (questions.size() >= count) {
                 break;
@@ -144,15 +193,17 @@ public class PracticeService {
                     ? MIXED_TYPES.get(idx % MIXED_TYPES.size())
                     : request.mode();
             int distractorLevel = listScoped ? candidate.hskLevel() : request.level();
-            QuizQuestionDto q = buildQuestion(candidate, qType, distractorLevel);
-            if (q != null) {
-                questions.add(q);
+            BuiltQuizItem item = buildQuizItem(
+                    candidate, qType, distractorLevel, listScoped, seenReorderSentences);
+            if (item != null) {
+                questions.add(item.question());
+                expectedAnswers.add(item.expectedAnswer());
                 idx++;
             }
         }
 
         long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
-        repository.saveSessionQuestions(sessionId, questions);
+        repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
         return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
     }
 
@@ -214,7 +265,7 @@ public class PracticeService {
             if (questions.size() >= boundedCount) {
                 break;
             }
-            String qType = MIXED_TYPES.get(idx % MIXED_TYPES.size());
+            String qType = LESSON_CHECKPOINT_TYPES.get(idx % LESSON_CHECKPOINT_TYPES.size());
             QuizQuestionDto q = buildQuestion(candidate, qType, hskLevel);
             if (q != null) {
                 questions.add(q);
@@ -429,7 +480,7 @@ public class PracticeService {
                             submitted.speechAttemptId(),
                             submitted.characterStrokes());
                     GradedAnswer graded = gradeSingleAnswerWithMetadata(
-                            authoritativeSub, meta.startedAt(), usedSpeechAttemptIds);
+                            authoritativeSub, meta.startedAt(), usedSpeechAttemptIds, sq.expectedAnswer());
                     result = graded.result();
                     verifiedSpeechAttemptId = graded.verifiedSpeechAttemptId();
                 }
@@ -459,7 +510,7 @@ public class PracticeService {
         // Legacy fallback for pre-V11 in-progress sessions without quiz_session_questions rows.
         for (QuizAnswerSubmission sub : request.answers()) {
             boolean entryExists = repository.findCandidateById(sub.entryId()).isPresent();
-            GradedAnswer graded = gradeSingleAnswerWithMetadata(sub, meta.startedAt(), usedSpeechAttemptIds);
+            GradedAnswer graded = gradeSingleAnswerWithMetadata(sub, meta.startedAt(), usedSpeechAttemptIds, null);
             QuizAnswerResult result = graded.result();
             results.add(result);
             if (result.correct()) {
@@ -486,7 +537,8 @@ public class PracticeService {
 
     /**
      * Matches an authoritative stored question against at most one submitted answer, preferring an
-     * exact {@code (entryId, questionType)} match before falling back to {@code entryId}.
+     * exact {@code (entryId, questionType, promptText)} match, then {@code (entryId, questionType)},
+     * before falling back to {@code entryId}.
      *
      * @param sq stored authoritative question
      * @param submissions client-submitted answer list
@@ -497,6 +549,17 @@ public class PracticeService {
             StoredQuizQuestion sq,
             List<QuizAnswerSubmission> submissions,
             boolean[] matched) {
+        for (int i = 0; i < submissions.size(); i++) {
+            if (matched[i]) {
+                continue;
+            }
+            QuizAnswerSubmission sub = submissions.get(i);
+            if (sub.entryId() == sq.entryId()
+                    && sq.questionType().equals(sub.questionType())
+                    && sq.promptText().equals(sub.promptText())) {
+                return i;
+            }
+        }
         for (int i = 0; i < submissions.size(); i++) {
             if (matched[i]) {
                 continue;
@@ -532,6 +595,9 @@ public class PracticeService {
         }
         QuizCandidate target = maybeCandidate.get();
         String expected = switch (sq.questionType()) {
+            case "sentence_reorder" -> sq.expectedAnswer() != null && !sq.expectedAnswer().isBlank()
+                    ? sq.expectedAnswer()
+                    : target.simplified();
             case "meaning_to_hanzi", "cloze", "confusable_choice", "handwriting", "dictation",
                     "confusable_handwriting", "speaking" -> target.simplified();
             case "tone" -> target.pinyinTone();
@@ -541,6 +607,53 @@ public class PracticeService {
                 + " | No answer submitted.";
         return new QuizAnswerResult(
                 sq.entryId(), sq.questionType(), false, expected, "(no answer submitted)", explanation, List.of());
+    }
+
+    /**
+     * Builds one concrete question paired with an optional authoritative expected answer
+     * (populated for {@code sentence_reorder} items).
+     *
+     * @param target target vocabulary entry
+     * @param qType requested question type
+     * @param levelFilter HSK level filter used for distractors
+     * @param listScoped whether the session is strictly scoped to a custom word list
+     * @param seenReorderSentences sentences already selected for {@code sentence_reorder} in this session
+     * @return built quiz item pairing client DTO and optional stored expected answer
+     */
+    private BuiltQuizItem buildQuizItem(
+            QuizCandidate target,
+            String qType,
+            int levelFilter,
+            boolean listScoped,
+            Set<String> seenReorderSentences) {
+        if ("sentence_reorder".equals(qType)) {
+            for (PracticeRepository.ReorderPhrase phrase
+                    : repository.findReorderPhrasesForEntry(target.id(), 10)) {
+                if (phrase.chineseText() == null || seenReorderSentences.contains(phrase.chineseText())) {
+                    continue;
+                }
+                BuiltQuizItem item = buildReorderFromPhrase(phrase);
+                if (item != null) {
+                    seenReorderSentences.add(phrase.chineseText());
+                    return item;
+                }
+            }
+            if (!listScoped) {
+                for (PracticeRepository.ReorderPhrase phrase
+                        : repository.findReorderPhrasesByLevel(levelFilter, 15)) {
+                    if (phrase.chineseText() == null || seenReorderSentences.contains(phrase.chineseText())) {
+                        continue;
+                    }
+                    BuiltQuizItem item = buildReorderFromPhrase(phrase);
+                    if (item != null) {
+                        seenReorderSentences.add(phrase.chineseText());
+                        return item;
+                    }
+                }
+            }
+            return new BuiltQuizItem(buildQuestion(target, "hanzi_to_meaning", levelFilter), null);
+        }
+        return new BuiltQuizItem(buildQuestion(target, qType, levelFilter), null);
     }
 
     /**
@@ -724,18 +837,20 @@ public class PracticeService {
     }
 
     /**
-     * Grades a single answer server-side against the canonical vocabulary entry, stroke engine,
-     * or verified single-use speech attempt.
+     * Grades a single answer server-side against the canonical vocabulary entry, stored expected
+     * answer, stroke engine, or verified single-use speech attempt.
      *
      * @param sub submitted answer
      * @param sessionStartedAt UTC timestamp when the quiz session began, or {@code null}
      * @param usedSpeechAttemptIds set of speech attempt IDs already consumed within this submission
+     * @param storedExpectedAnswer optional authoritative expected answer from {@code quiz_session_questions}
      * @return graded answer paired with the verified speech attempt ID to persist, if any
      */
     private GradedAnswer gradeSingleAnswerWithMetadata(
             QuizAnswerSubmission sub,
             Instant sessionStartedAt,
-            Set<Long> usedSpeechAttemptIds) {
+            Set<Long> usedSpeechAttemptIds,
+            String storedExpectedAnswer) {
         Optional<QuizCandidate> maybeCandidate = repository.findCandidateById(sub.entryId());
         if (maybeCandidate.isEmpty()) {
             return new GradedAnswer(new QuizAnswerResult(
@@ -744,6 +859,19 @@ public class PracticeService {
         }
         QuizCandidate target = maybeCandidate.get();
         String explanation = target.simplified() + " (" + target.pinyinTone() + ") — " + target.definition();
+
+        if ("sentence_reorder".equals(sub.questionType())) {
+            String expected = storedExpectedAnswer != null && !storedExpectedAnswer.isBlank()
+                    ? storedExpectedAnswer
+                    : target.simplified();
+            String submitted = safeText(sub.submittedAnswer());
+            String normExpected = stripPunctuationAndWhitespace(expected);
+            String normSubmitted = stripPunctuationAndWhitespace(submitted);
+            boolean correct = !normExpected.isEmpty() && normExpected.equals(normSubmitted);
+            String detail = expected + " | " + explanation;
+            return new GradedAnswer(new QuizAnswerResult(
+                    sub.entryId(), "sentence_reorder", correct, expected, submitted, detail, List.of()), null);
+        }
 
         if ("handwriting".equals(sub.questionType())
                 || "dictation".equals(sub.questionType())
@@ -1303,6 +1431,97 @@ public class PracticeService {
         }
         sanitized = sanitized.replaceAll("\\s{2,}", " ").trim();
         return sanitized.isBlank() ? "Write the dictated word" : sanitized;
+    }
+
+    /**
+     * Parses a tokenized example phrase into a shuffled {@code sentence_reorder} question containing
+     * 4–8 non-punctuation word tokens, guaranteeing the shuffled sequence differs from canonical order.
+     *
+     * @param phrase candidate tokenized example phrase
+     * @return built quiz item pairing client DTO and canonical expected sentence, or {@code null} if unsuitable
+     */
+    private BuiltQuizItem buildReorderFromPhrase(PracticeRepository.ReorderPhrase phrase) {
+        if (phrase == null || phrase.tokensJson() == null || phrase.tokensJson().isBlank()) {
+            return null;
+        }
+        if (phrase.englishTranslation() == null || phrase.englishTranslation().isBlank()) {
+            return null;
+        }
+        List<String> rawTokens;
+        try {
+            rawTokens = TOKEN_MAPPER.readValue(phrase.tokensJson(), new TypeReference<>() {
+            });
+        } catch (RuntimeException ex) {
+            return null;
+        }
+        if (rawTokens == null || rawTokens.isEmpty()) {
+            return null;
+        }
+        List<String> wordTokens = new ArrayList<>();
+        for (String token : rawTokens) {
+            if (token == null) {
+                continue;
+            }
+            String cleaned = stripPunctuationAndWhitespace(token);
+            if (!cleaned.isEmpty() && cleaned.codePoints().anyMatch(
+                    cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN)) {
+                wordTokens.add(cleaned);
+            }
+        }
+        if (wordTokens.size() < 4 || wordTokens.size() > 8) {
+            return null;
+        }
+        Set<String> uniqueTokens = new HashSet<>(wordTokens);
+        if (uniqueTokens.size() < 2) {
+            return null;
+        }
+
+        List<String> shuffled = new ArrayList<>(wordTokens);
+        for (int attempt = 0; attempt < 12; attempt++) {
+            Collections.shuffle(shuffled, ThreadLocalRandom.current());
+            if (!shuffled.equals(wordTokens)) {
+                break;
+            }
+        }
+        if (shuffled.equals(wordTokens)) {
+            Collections.rotate(shuffled, 1);
+        }
+
+        String expectedSentence = String.join("", wordTokens);
+        QuizQuestionDto dto = new QuizQuestionDto(
+                phrase.entryId(),
+                "sentence_reorder",
+                phrase.englishTranslation().trim(),
+                "Tap words in order (" + wordTokens.size() + " words)",
+                List.copyOf(shuffled),
+                null,
+                List.of(),
+                wordTokens.size(),
+                phrase.audioClipKey());
+        return new BuiltQuizItem(dto, expectedSentence);
+    }
+
+    /**
+     * Strips whitespace and Chinese/ASCII punctuation from text for normalized sentence grading.
+     *
+     * @param text raw text
+     * @return stripped text, or empty string when input is null
+     */
+    private String stripPunctuationAndWhitespace(String text) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        return PUNCT_STRIP.matcher(text).replaceAll("");
+    }
+
+    /**
+     * Internal wrapper pairing a generated quiz question DTO with an optional authoritative
+     * expected answer stored in {@code quiz_session_questions}.
+     *
+     * @param question client-facing quiz question DTO
+     * @param expectedAnswer authoritative expected answer (used by {@code sentence_reorder}), or {@code null}
+     */
+    private record BuiltQuizItem(QuizQuestionDto question, String expectedAnswer) {
     }
 
     /**

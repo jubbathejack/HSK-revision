@@ -80,11 +80,13 @@ public class SrsService {
     public SrsSettingsDto updateSettings(UpdateSrsSettingsRequest request) {
         Instant now = Instant.now();
         String preferredScheduler = normalizeScheduler(request.preferredScheduler());
+        boolean burySiblings = !Boolean.FALSE.equals(request.burySiblings());
         UserSettingsRow saved = repository.upsertUserSettings(
                 request.dailyNewLimit(),
                 request.dailyReviewLimit(),
                 preferredScheduler,
                 request.leechThreshold(),
+                burySiblings,
                 now);
         return buildSettingsDto(saved, now);
     }
@@ -209,6 +211,7 @@ public class SrsService {
         long suspendedCount = repository.countSuspended(level, safeType, listId);
         long buriedCount = repository.countBuried(level, safeType, listId, todayUtc);
 
+        boolean dedupeSiblings = settings.burySiblings() && "all".equals(safeType);
         List<FlashcardItem> cards = repository.findStudyQueue(
                 level,
                 safeType,
@@ -217,8 +220,27 @@ public class SrsService {
                 settings.leechThreshold(),
                 effectiveDueLimit,
                 effectiveNewLimit,
+                dedupeSiblings,
                 now,
                 todayUtc);
+        if (!leechesOnly && dueLimit == null && effectiveDueLimit == 0 && dueNow > 0) {
+            List<FlashcardItem> learnAhead = repository.findLearnAheadQueue(
+                    level,
+                    safeType,
+                    listId,
+                    settings.leechThreshold(),
+                    20,
+                    dedupeSiblings,
+                    now,
+                    todayUtc);
+            if (!learnAhead.isEmpty()) {
+                java.util.ArrayList<FlashcardItem> merged = new java.util.ArrayList<>(
+                        learnAhead.size() + cards.size());
+                merged.addAll(learnAhead);
+                merged.addAll(cards);
+                cards = merged;
+            }
+        }
 
         return new StudySessionResponse(
                 dueNow,
@@ -294,6 +316,12 @@ public class SrsService {
                 request.responseTimeMs(),
                 now);
 
+        int siblingsBuried = 0;
+        if (settings.burySiblings()) {
+            String tomorrowUtc = LocalDate.ofInstant(now, ZoneOffset.UTC).plusDays(1).toString();
+            siblingsBuried = repository.burySiblingCards(request.cardId(), existing.entryId(), tomorrowUtc);
+        }
+
         boolean isLeech = updated.lapses() >= settings.leechThreshold();
         return Optional.of(new ReviewResponse(
                 request.cardId(),
@@ -306,7 +334,8 @@ public class SrsService {
                 isLeech,
                 nextStability,
                 nextDifficulty,
-                activeScheduler));
+                activeScheduler,
+                siblingsBuried));
     }
 
     /**
@@ -397,7 +426,8 @@ public class SrsService {
                 newStudiedToday,
                 suspendedCount,
                 buriedCount,
-                leechCount);
+                leechCount,
+                settings.burySiblings());
     }
 
     /**

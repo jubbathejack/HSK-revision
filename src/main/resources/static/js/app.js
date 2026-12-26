@@ -2,7 +2,11 @@ import { createAnalyticsController } from './analytics.js';
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
 import { HanziCanvas } from './canvas.js';
-import { createComponentExplorerController, renderIdsDecomposition } from './components.js';
+import {
+  buildEtymologyCard,
+  createComponentExplorerController,
+  renderIdsDecomposition,
+} from './components.js';
 import { createLessonsController } from './lessons.js';
 import { createMockExamController } from './mock-exam.js';
 import {
@@ -873,6 +877,16 @@ async function selectHandwritingChar(ch) {
       clearNode(hwComponentsSlot);
       hwComponentsSlot.appendChild(componentExplorer.renderComponentPills(data));
     }
+    const hwEtymologySlot = document.getElementById('hw-etymology-panel');
+    if (hwEtymologySlot) {
+      clearNode(hwEtymologySlot);
+      const etyCard = buildEtymologyCard(el, data, {
+        onComponentClick: (comp) => componentExplorer.openComponentModal(comp),
+      });
+      if (etyCard) {
+        hwEtymologySlot.appendChild(etyCard);
+      }
+    }
     componentExplorer.renderWorkspaceConfusables(
       document.getElementById('hw-confusables-panel'),
       data.character,
@@ -887,6 +901,7 @@ async function selectHandwritingChar(ch) {
     });
 
     hwState.canvas.setShowGuide(hwState.mode === 'guided');
+    hwState.canvas.setColorByComponent(Boolean(hwState.colorByComponent));
     hwState.canvas.setCharacter(data);
     setHwFeedback('info', hwState.mode === 'guided'
       ? `Guided strict order: draw stroke 1 of ${data.strokeCount}.`
@@ -1029,6 +1044,16 @@ document.getElementById('hw-grid-btn').addEventListener('click', (ev) => {
   const label = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
   ev.target.textContent = label;
 });
+const hwColorCompBtn = document.getElementById('hw-color-comp-btn');
+if (hwColorCompBtn) {
+  hwColorCompBtn.addEventListener('click', () => {
+    hwState.colorByComponent = !hwState.colorByComponent;
+    hwColorCompBtn.textContent = hwState.colorByComponent ? 'Color Parts: On' : 'Color Parts: Off';
+    hwColorCompBtn.classList.toggle('is-on', hwState.colorByComponent);
+    hwColorCompBtn.setAttribute('aria-pressed', hwState.colorByComponent ? 'true' : 'false');
+    hwState.canvas.setColorByComponent(hwState.colorByComponent);
+  });
+}
 const hwAutoAdvanceBtn = document.getElementById('hw-auto-advance-btn');
 if (hwAutoAdvanceBtn) {
   const syncHwAutoAdvanceBtn = () => {
@@ -1053,6 +1078,7 @@ document.getElementById('hw-submit-btn').addEventListener('click', evaluateFullH
 const srsState = {
   loadedOnce: false,
   queue: [],
+  relearnQueue: [],
   index: 0,
   revealed: false,
   cardStartedAt: Date.now(),
@@ -1137,6 +1163,7 @@ async function loadFlashcardSession() {
   }
 
   srsState.queue = session.cards || [];
+  srsState.relearnQueue = [];
   srsState.index = 0;
   srsState.revealed = false;
   srsState.activeCard = null;
@@ -1163,6 +1190,37 @@ async function renderCurrentFlashcard() {
     srsState.activeCard = null;
     srsState.activeAudioClipKey = null;
     srsState.revealCurrentCard = null;
+    if (srsState.relearnQueue.length > 0) {
+      const relearnCount = srsState.relearnQueue.length;
+      stage.appendChild(el('div', { className: 'card flashcard' }, [
+        el('div', { className: 'pill-row' }, [
+          el('span', { className: 'pill relearn-pill' }, [`Relearning (${relearnCount})`]),
+        ]),
+        el('h2', {}, ['Finish Your Relearning Cards']),
+        el('p', { className: 'muted' }, [
+          `You have ${relearnCount} missed card${relearnCount === 1 ? '' : 's'} queued for same-session relearning.`,
+        ]),
+        el('div', { className: 'toolbar-actions' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn primary',
+            onClick: () => {
+              const dueAgain = srsState.relearnQueue.splice(0);
+              srsState.queue = dueAgain;
+              srsState.index = 0;
+              srsState.revealed = false;
+              renderCurrentFlashcard();
+            },
+          }, [`Review Relearning Cards Now (${relearnCount})`]),
+          el('button', {
+            type: 'button',
+            className: 'btn secondary',
+            onClick: loadFlashcardSession,
+          }, ['Load More Cards']),
+        ]),
+      ]));
+      return;
+    }
     stage.appendChild(el('div', { className: 'card flashcard' }, [
       el('h2', {}, ['Session Complete!']),
       el('p', { className: 'muted' }, ['All queued cards for this session are finished.']),
@@ -1183,6 +1241,9 @@ async function renderCurrentFlashcard() {
     hskBadge(card.hskLevel),
     card.leech
       ? el('span', { className: 'pill leech-pill' }, [`Leech · ${card.lapses} lapses`])
+      : null,
+    srsState.relearnQueue.length > 0
+      ? el('span', { className: 'pill relearn-pill' }, [`Relearning (${srsState.relearnQueue.length})`])
       : null,
   ]);
 
@@ -1470,11 +1531,36 @@ async function submitCardReview(cardId, rating) {
       srsState.activeNotesWidget.dispose();
       srsState.activeNotesWidget = null;
     }
+    const reviewedCard = srsState.queue[srsState.index];
     const responseTimeMs = Math.min(600000, Math.max(0, Date.now() - srsState.cardStartedAt));
-    await apiRequest('/api/flashcards/review', {
+    const reviewRes = await apiRequest('/api/flashcards/review', {
       method: 'POST',
       body: JSON.stringify({ cardId, rating, responseTimeMs }),
     });
+
+    if (reviewRes && reviewRes.siblingsBuried > 0 && reviewedCard) {
+      const targetEntryId = reviewedCard.entryId;
+      const head = srsState.queue.slice(0, srsState.index + 1);
+      const tail = srsState.queue
+        .slice(srsState.index + 1)
+        .filter((c) => c.entryId !== targetEntryId || c.cardId === cardId);
+      srsState.queue = head.concat(tail);
+      srsState.relearnQueue = srsState.relearnQueue
+        .filter((c) => c.entryId !== targetEntryId || c.cardId === cardId);
+    }
+
+    if (rating === 1 && reviewedCard) {
+      const remaining = srsState.queue.length - (srsState.index + 1);
+      const relearnCard = { ...reviewedCard, state: 'relearning' };
+      if (remaining >= 3) {
+        const insertAt = Math.min(srsState.queue.length, srsState.index + 4);
+        srsState.queue.splice(insertAt, 0, relearnCard);
+      } else {
+        srsState.relearnQueue.push(relearnCard);
+      }
+      showToast('Queued for relearning in this session.', 'info');
+    }
+
     srsState.index += 1;
     srsState.revealed = false;
     renderCurrentFlashcard();
@@ -1879,11 +1965,12 @@ function renderQuizQuestion() {
     && q.questionType !== 'listening'
     && q.questionType !== 'meaning_to_hanzi'
     && q.questionType !== 'confusable_choice'
-    && q.questionType !== 'confusable_handwriting') {
+    && q.questionType !== 'confusable_handwriting'
+    && q.questionType !== 'sentence_reorder') {
     promptAttrs.lang = 'zh-Hans';
   }
   stage.appendChild(el('h2', promptAttrs, [q.promptText]));
-  if (q.audioClipKey) {
+  if (q.audioClipKey && q.questionType !== 'sentence_reorder') {
     const qAudio = createAudioControls(el, q.audioClipKey, {
       label: 'Play question audio',
     });
@@ -1897,7 +1984,106 @@ function renderQuizQuestion() {
     stage.appendChild(el('div', { className: 'muted' }, [`Meaning: ${q.hintText}`]));
   }
 
-  if (q.questionType === 'handwriting'
+  if (q.questionType === 'sentence_reorder') {
+    const tiles = Array.isArray(q.options) ? q.options : [];
+    const placedIndices = [];
+
+    const trayEl = el('div', { className: 'reorder-tray', 'aria-label': 'Assembled sentence' });
+    const bankEl = el('div', { className: 'reorder-bank', 'aria-label': 'Available word tiles' });
+    const submitBtn = el('button', {
+      type: 'button',
+      className: 'btn primary',
+      disabled: true,
+      onClick: () => {
+        const assembled = placedIndices.map((idx) => tiles[idx]).join('');
+        quizState.answers.push({
+          entryId: q.entryId,
+          questionType: q.questionType,
+          promptText: q.promptText,
+          submittedAnswer: assembled,
+          strokes: null,
+          targetCharacter: null,
+          speechAttemptId: null,
+          characterStrokes: null,
+        });
+        quizState.currentIndex += 1;
+        renderQuizQuestion();
+      },
+    }, ['Submit Sentence']);
+
+    const undoBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      disabled: true,
+      onClick: () => {
+        if (placedIndices.length > 0) {
+          placedIndices.pop();
+          renderReorderState();
+        }
+      },
+    }, ['Undo']);
+
+    const clearBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      disabled: true,
+      onClick: () => {
+        placedIndices.length = 0;
+        renderReorderState();
+      },
+    }, ['Clear']);
+
+    const renderReorderState = () => {
+      clearNode(trayEl);
+      clearNode(bankEl);
+      const used = new Set(placedIndices);
+
+      if (placedIndices.length === 0) {
+        trayEl.appendChild(el('span', { className: 'muted reorder-tray-placeholder' }, [
+          'Tap tiles below in order to build the sentence…',
+        ]));
+      } else {
+        placedIndices.forEach((tileIdx, pos) => {
+          trayEl.appendChild(el('button', {
+            type: 'button',
+            className: 'btn reorder-tile reorder-tile-placed',
+            lang: 'zh-Hans',
+            onClick: () => {
+              placedIndices.splice(pos, 1);
+              renderReorderState();
+            },
+          }, [tiles[tileIdx]]));
+        });
+      }
+
+      tiles.forEach((tok, tileIdx) => {
+        if (used.has(tileIdx)) {
+          return;
+        }
+        bankEl.appendChild(el('button', {
+          type: 'button',
+          className: 'btn secondary reorder-tile',
+          lang: 'zh-Hans',
+          onClick: () => {
+            placedIndices.push(tileIdx);
+            renderReorderState();
+          },
+        }, [tok]));
+      });
+
+      const hasPlaced = placedIndices.length > 0;
+      undoBtn.disabled = !hasPlaced;
+      clearBtn.disabled = !hasPlaced;
+      submitBtn.disabled = placedIndices.length !== tiles.length || tiles.length === 0;
+    };
+
+    renderReorderState();
+    stage.appendChild(el('div', { className: 'reorder-box' }, [
+      trayEl,
+      bankEl,
+      el('div', { className: 'hw-actions reorder-actions' }, [undoBtn, clearBtn, submitBtn]),
+    ]));
+  } else if (q.questionType === 'handwriting'
     || q.questionType === 'dictation'
     || q.questionType === 'confusable_handwriting') {
     const isMasked = q.questionType === 'dictation' || q.questionType === 'confusable_handwriting';

@@ -9,6 +9,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Hanzi Etymology & Component-Colored Strokes** (`V12__hanzi_etymology_and_srs_pedagogy.sql`, `build_offline_datasets.py`, `OfflineDataSeeder`, `HandwritingModels`, `HandwritingRepository`, `canvas.js`, `components.js`, `lessons.js`, `app.js`, `styles.css`): Persists Make Me a Hanzi etymology metadata (`type`, `hint`, `phonetic`, `semantic`) and per-stroke component indices (`matches`) with idempotent startup backfill; adds a reusable mnemonic etymology card and a theme-aware `"Color Parts"` stroke-group toggle in Handwriting Studio and Lesson Step 4.
+- **SRS Learn-Ahead Relearning & Automatic Sibling Burying** (`SrsModels`, `SrsRepository`, `SrsService`, `srs-controls.js`, `app.js`): Adds a 20-minute learn-ahead window for `learning`/`relearning` cards (playable even when the daily review cap is reached), an in-session relearning queue with `"Relearning (N)"` pill and `"Review Relearning Cards Now"` action, and configurable automatic sibling burying until tomorrow UTC (`user_settings.bury_siblings`, enabled by default) with live client queue pruning.
+- **Sentence Reordering Practice Mode (`连词成句`)** (`PracticeModels`, `PracticeRepository`, `PracticeService`, `index.html`, `app.js`, `styles.css`): Adds `sentence_reorder` to both standalone Practice mode and `mixed` mode (keeping Lesson Checkpoint quizzes unchanged), persisting authoritative `expected_answer` values in `quiz_session_questions`, rendering an index-tracked tap-to-assemble word-tile UI, and grading punctuation-stripped Chinese output server-side.
+- **Offline Reader `i+1` Mining & Corpus Feed** (`ReaderModels`, `ReaderRepository`, `ReaderService`, `ReaderController`, `reader.js`, `styles.css`): Extracts `i+1` sentences and ranked unseen HSK mining candidates during `POST /api/reader/analyze` with batch flashcard enrollment (`POST /api/flashcards/enroll-batch`), and adds `GET /api/reader/i-plus-one` with a level-filtered corpus reading feed (with `i+2` fallback) and one-click mining/open-in-reader actions.
+
+### Changed
+- **Mock Exam Validity & Timer Integrity** (`MockExamModels`, `MockExamRepository`, `MockExamService`, `mock-exam.js`): Matches real HSK exam conventions by keeping Reading pinyin hints on HSK 1–2 and hiding them on HSK 3–9, stripping `audioClipKey` on all Reading questions, keeping character-shown stroke-order Writing on HSK 1–2 while switching HSK 3–9 to recall-from-memory (with `targetWord` preserved server-side only), replacing all occurrences and preferring same-length distractors in Cloze, varying tones across multiple syllables on multi-syllable words, redacting target Hanzi from hints/prompts, and enforcing server-side elapsed timing with a `timedOut` result badge.
+- Bumped offline PWA Service Worker cache version to `hsk-pwa-v8` (`sw.js`).
+
 ## [0.4.1] - 2026-12-26
 
 ### Added

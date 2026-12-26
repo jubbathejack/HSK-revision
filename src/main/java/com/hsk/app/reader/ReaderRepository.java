@@ -189,6 +189,54 @@ public class ReaderRepository {
     }
 
     /**
+     * Loads the set of HSK entry IDs for which the active profile has an active non-new SRS card
+     * ({@code state != 'new'}) so the corpus {@code i+1} feed can distinguish known vs unseen words.
+     *
+     * @return set of known/enrolled HSK entry IDs
+     */
+    public Set<Long> findKnownSrsEntryIds() {
+        long profileId = ProfileContext.currentProfileId();
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT DISTINCT entry_id FROM srs_cards WHERE profile_id = ? AND state != 'new'",
+                Long.class,
+                profileId);
+        return new HashSet<>(ids);
+    }
+
+    /**
+     * Loads candidate example sentences from {@code example_phrases} for the offline {@code i+1}
+     * corpus reading feed, optionally filtered by HSK level.
+     *
+     * @param level HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param limit maximum candidate phrases to sample
+     * @return list of candidate corpus phrases
+     */
+    public List<CorpusPhraseRow> findCorpusPhrasesForIPlusOne(int level, int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, hsk_level, chinese_text, english_translation, tokens_json, audio_clip_key "
+                        + "FROM example_phrases "
+                        + "WHERE chinese_text IS NOT NULL AND TRIM(chinese_text) != '' "
+                        + "AND tokens_json IS NOT NULL AND TRIM(tokens_json) != ''");
+        List<Object> params = new ArrayList<>();
+        if (level > 0) {
+            sql.append(" AND hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" ORDER BY RANDOM() LIMIT ?");
+        params.add(Math.max(1, limit));
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new CorpusPhraseRow(
+                        rs.getLong("id"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("chinese_text"),
+                        safeString(rs.getString("english_translation")),
+                        rs.getString("tokens_json"),
+                        rs.getString("audio_clip_key")),
+                params.toArray());
+    }
+
+    /**
      * Extracts the first semicolon- or slash-delimited gloss from a CC-CEDICT definition string.
      *
      * @param definitions raw CC-CEDICT definitions string
@@ -240,5 +288,24 @@ public class ReaderRepository {
      * @param primaryDefinition concise primary definition
      */
     public record CedictGloss(String primaryPinyin, String primaryDefinition) {
+    }
+
+    /**
+     * Example corpus sentence row projected for {@code i+1} reading feed matching.
+     *
+     * @param id phrase primary key
+     * @param hskLevel assigned HSK level
+     * @param chineseText full Simplified Chinese sentence
+     * @param englishTranslation English translation
+     * @param tokensJson JSON array of pre-segmented tokens
+     * @param audioClipKey optional offline phrase audio clip key
+     */
+    public record CorpusPhraseRow(
+            long id,
+            int hskLevel,
+            String chineseText,
+            String englishTranslation,
+            String tokensJson,
+            String audioClipKey) {
     }
 }

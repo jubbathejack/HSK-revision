@@ -143,6 +143,33 @@ public class MockExamRepository {
     }
 
     /**
+     * Loads random distractor entries at the target HSK level matching the target word's character
+     * length first so cloze options do not leak length cues, falling back to same-level entries if
+     * insufficient matches exist.
+     *
+     * @param excludeId entry ID to exclude
+     * @param level HSK level ({@code 1..7})
+     * @param charLength target simplified character length
+     * @param limit maximum distractors to return
+     * @return distractor candidates ordered with same-length matches first
+     */
+    public List<ExamCandidate> findSameLengthDistractors(long excludeId, int level, int charLength, int limit) {
+        return jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.pinyin_numbered, "
+                        + "r.definition, r.audio_clip_key "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE e.id != ? AND e.hsk_level = ? "
+                        + "ORDER BY CASE WHEN LENGTH(e.simplified) = ? THEN 0 ELSE 1 END ASC, "
+                        + "RANDOM() LIMIT ?",
+                this::mapCandidate,
+                excludeId,
+                level,
+                Math.max(1, charLength),
+                Math.max(1, limit));
+    }
+
+    /**
      * Finds one example phrase linked to {@code entryId} whose Chinese text contains the entry's
      * simplified form.
      *
@@ -266,7 +293,7 @@ public class MockExamRepository {
      */
     public Optional<MockExamSessionHeader> findMockExamSession(long sessionId) {
         List<MockExamSessionHeader> rows = jdbcTemplate.query(
-                "SELECT id, hsk_level_filter, total_questions, time_limit_seconds, completed_at "
+                "SELECT id, hsk_level_filter, total_questions, time_limit_seconds, started_at, completed_at "
                         + "FROM quiz_sessions "
                         + "WHERE id = ? AND profile_id = ? AND quiz_mode LIKE 'mock_exam_hsk%'",
                 (rs, rowNum) -> {
@@ -277,6 +304,7 @@ public class MockExamRepository {
                             rs.getInt("hsk_level_filter"),
                             rs.getInt("total_questions"),
                             limit,
+                            rs.getString("started_at"),
                             rs.getString("completed_at"));
                 },
                 sessionId,
@@ -427,6 +455,7 @@ public class MockExamRepository {
      * @param hskLevel HSK level tested
      * @param totalQuestions total generated questions
      * @param timeLimitSeconds configured countdown limit in seconds
+     * @param startedAt ISO-8601 UTC start timestamp
      * @param completedAt completion timestamp if already submitted, otherwise {@code null}
      */
     public record MockExamSessionHeader(
@@ -434,7 +463,26 @@ public class MockExamRepository {
             int hskLevel,
             int totalQuestions,
             int timeLimitSeconds,
+            String startedAt,
             String completedAt) {
+
+        /**
+         * Backward-compatible constructor omitting {@code startedAt}.
+         *
+         * @param sessionId {@code quiz_sessions.id}
+         * @param hskLevel HSK level tested
+         * @param totalQuestions total generated questions
+         * @param timeLimitSeconds configured countdown limit in seconds
+         * @param completedAt completion timestamp if already submitted, otherwise {@code null}
+         */
+        public MockExamSessionHeader(
+                long sessionId,
+                int hskLevel,
+                int totalQuestions,
+                int timeLimitSeconds,
+                String completedAt) {
+            this(sessionId, hskLevel, totalQuestions, timeLimitSeconds, null, completedAt);
+        }
     }
 
     /**
