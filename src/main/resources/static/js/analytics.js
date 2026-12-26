@@ -27,10 +27,10 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (typeof child === 'string' || typeof child === 'number') {
-      node.appendChild(document.createTextNode(String(child)));
-    } else {
+    if (child instanceof Node) {
       node.appendChild(child);
+    } else {
+      node.appendChild(document.createTextNode(String(child)));
     }
   }
   return node;
@@ -443,10 +443,11 @@ export function createAnalyticsController(options = {}) {
       return data;
     } catch (err) {
       clearNode(container);
-      container.appendChild(el('div', { className: 'card feedback-banner bad' }, [
-        err.message || 'Could not load extended progress analytics.',
-      ]));
-      notify(err.message || 'Could not load progress analytics.', 'error');
+      const errBanner = document.createElement('div');
+      errBanner.className = 'card feedback-banner bad';
+      errBanner.textContent = err?.message || 'Could not load extended progress analytics.';
+      container.appendChild(errBanner);
+      notify(err?.message || 'Could not load progress analytics.', 'error');
       return null;
     }
   }
