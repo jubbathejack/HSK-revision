@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-26
+
 ### Added
 - **Hanzi Etymology & Component-Colored Strokes** (`V12__hanzi_etymology_and_srs_pedagogy.sql`, `build_offline_datasets.py`, `OfflineDataSeeder`, `HandwritingModels`, `HandwritingRepository`, `canvas.js`, `components.js`, `lessons.js`, `app.js`, `styles.css`): Persists Make Me a Hanzi etymology metadata (`type`, `hint`, `phonetic`, `semantic`) and per-stroke component indices (`matches`) with idempotent startup backfill; adds a reusable mnemonic etymology card and a theme-aware `"Color Parts"` stroke-group toggle in Handwriting Studio and Lesson Step 4.
 - **SRS Learn-Ahead Relearning & Automatic Sibling Burying** (`SrsModels`, `SrsRepository`, `SrsService`, `srs-controls.js`, `app.js`): Adds a 20-minute learn-ahead window for `learning`/`relearning` cards (playable even when the daily review cap is reached), an in-session relearning queue with `"Relearning (N)"` pill and `"Review Relearning Cards Now"` action, and configurable automatic sibling burying until tomorrow UTC (`user_settings.bury_siblings`, enabled by default) with live client queue pruning.
