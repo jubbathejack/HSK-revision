@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-26
+
+### Added
+- **Unraid Docker Template & Community Applications Metadata** (`templates/hsk-revision.xml`, `ca_profile.xml`, `templates/img/hsk-revision.png`, `docs/deployment-and-configuration.md`, `README.md`): Added a Docker Template v2 XML targeting `ghcr.io/jubbathejack/hsk-revision:latest` (with a `develop` branch tag option, `--user 99:100` Unraid appdata ownership, optional read-only `/app/audio` mount, and full `HSK_*` configuration fields), a root `ca_profile.xml` maintainer profile, a 256×256 PNG app icon matching `icon.svg`, and an Unraid deployment guide.
+
 ## [0.4.0] - 2026-12-25
 
 ### Security

@@ -47,6 +47,8 @@ docker run -d --name hsk-revision \
 
 The image bundles all 11,000 HSK 3.0 vocabulary entries, 386 lessons, stroke-order data, CC-CEDICT, Tatoeba phrases, the LXGW WenKai GB font, and the offline SenseVoice Mandarin ASR model. Offline MP3 pronunciation audio remains an optional read-only volume mount at `/app/audio` (`-v ./data/audio:/app/audio:ro`).
 
+**Unraid:** Use the included Docker template at [`templates/hsk-revision.xml`](templates/hsk-revision.xml) — see [Unraid Deployment](docs/deployment-and-configuration.md#unraid-deployment) for setup instructions.
+
 ### Fresh-Clone Data Preparation
 
 Generated offline datasets (`src/main/resources/data/`), synthesized audio clips (`data/audio/`), and the ASR model (`data/models/asr/`) are excluded from git, and source HSK vocabulary PDFs are not redistributed in this repository. On a fresh clone, prepare them before running `mvn clean verify` or `docker compose up -d --build`:
