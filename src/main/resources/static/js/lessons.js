@@ -42,7 +42,8 @@ const LEVEL_PILL_OPTIONS = [
  *   audioPlayer: { stop: Function },
  *   createAudioControls: Function,
  *   createSpeakToggle: Function,
- *   disposeSpeechWidgets: Function
+ *   disposeSpeechWidgets: Function,
+ *   onDailyPlanAction?: Function
  * }} deps
  * @returns {{ init: Function, onTabActivated: Function, openLesson: Function, stopAnimations: Function }}
  */
@@ -62,6 +63,7 @@ export function createLessonsController(deps) {
     createAudioControls,
     createSpeakToggle,
     disposeSpeechWidgets,
+    onDailyPlanAction,
   } = deps;
 
   const formatHskLevel = formatLevelDep || ((lvl) => (Number(lvl) === 7 ? '7–9' : String(lvl)));
@@ -74,6 +76,7 @@ export function createLessonsController(deps) {
     page: 0,
     pageSize: 24,
     directoryData: null,
+    dailyPlan: null,
     activeLesson: null,
     activeStep: 0,
     hwFilter: 'new',
@@ -153,8 +156,12 @@ export function createLessonsController(deps) {
 
   async function loadDirectory() {
     state.loadedOnce = true;
-    const data = await apiRequest(`/api/lessons?level=${encodeURIComponent(state.levelFilter)}`);
+    const [data, dailyPlan] = await Promise.all([
+      apiRequest(`/api/lessons?level=${encodeURIComponent(state.levelFilter)}`),
+      apiRequest('/api/progress/daily-plan').catch(() => null),
+    ]);
     state.directoryData = data;
+    state.dailyPlan = dailyPlan;
     if (!state.activeLesson) {
       renderDirectory();
     }
@@ -436,6 +443,109 @@ export function createLessonsController(deps) {
         ]),
       ]),
     ]);
+
+    if (state.dailyPlan && Array.isArray(state.dailyPlan.steps) && state.dailyPlan.steps.length > 0) {
+      const plan = state.dailyPlan;
+      const firstIncompleteId = (plan.steps.find((s) => !s.completed) || {}).id || null;
+      const stepRows = plan.steps.map((step, idx) => {
+        const isNext = !step.completed && step.id === firstIncompleteId;
+        const btnCls = isNext ? 'btn primary small daily-plan-step-btn' : 'btn secondary small daily-plan-step-btn';
+        return el('div', { className: `daily-plan-step${step.completed ? ' is-done' : ''}` }, [
+          el('span', { className: 'daily-plan-step-index', 'aria-hidden': 'true' }, [
+            step.completed ? '✓' : String(idx + 1),
+          ]),
+          el('div', { className: 'daily-plan-step-body' }, [
+            el('div', { className: 'daily-plan-step-title' }, [step.title]),
+            el('div', { className: 'daily-plan-step-sub muted' }, [step.subtitle]),
+            el('div', { className: 'daily-plan-step-progress' }, [
+              step.completed ? `${step.progressText} · Done` : `${step.progressText} · ~${step.estimatedMinutes} min`,
+            ]),
+          ]),
+          el('button', {
+            type: 'button',
+            className: btnCls,
+            onClick: () => {
+              if (step.actionType === 'open_lesson' && step.lessonId) {
+                openLesson(step.lessonId);
+              } else if (typeof onDailyPlanAction === 'function') {
+                onDailyPlanAction(step);
+              }
+            },
+          }, [step.actionLabel]),
+        ]);
+      });
+
+      const recLevel = Number(plan.recommendedLevel || 0);
+      const dailyCard = el('section', {
+        className: 'card daily-plan-card',
+        'aria-label': "Today's Study Plan",
+      }, [
+        el('div', { className: 'daily-plan-header' }, [
+          el('div', { className: 'daily-plan-heading-group' }, [
+            el('span', { className: 'lesson-hero-eyebrow' }, ["Today's Study Plan"]),
+            el('h2', { className: 'daily-plan-title' }, [
+              plan.completedSteps >= plan.totalSteps
+                ? 'Daily study plan complete!'
+                : `${plan.totalSteps - plan.completedSteps} step(s) left today`,
+            ]),
+          ]),
+          el('div', { className: 'daily-plan-badges' }, [
+            el('span', { className: 'pill' }, [`Streak: ${plan.streakDays}d`]),
+            el('span', { className: `pill${plan.completedSteps >= plan.totalSteps ? ' status-completed' : ''}` }, [
+              `${plan.completedSteps} / ${plan.totalSteps} done`,
+            ]),
+            el('span', { className: 'pill' }, [
+              plan.estimatedMinutesRemaining > 0
+                ? `~${plan.estimatedMinutesRemaining} min left`
+                : 'All done today!',
+            ]),
+          ]),
+        ]),
+        el('progress', {
+          className: 'curriculum-progress daily-plan-progress',
+          value: String(plan.completedSteps),
+          max: String(Math.max(1, plan.totalSteps)),
+          'aria-label': "Today's Study Plan progress",
+        }),
+        el('div', { className: 'daily-plan-steps' }, stepRows),
+        el('div', { className: 'daily-plan-quick-drills' }, [
+          el('span', { className: 'muted' }, ['Intermediate Drills:']),
+          el('button', {
+            type: 'button',
+            className: 'btn secondary small',
+            lang: 'zh-Hans',
+            onClick: () => {
+              if (typeof onDailyPlanAction === 'function') {
+                onDailyPlanAction({
+                  actionType: 'start_quiz',
+                  targetTab: 'practice',
+                  level: recLevel,
+                  quizMode: 'measure_word',
+                  focusWeak: false,
+                });
+              }
+            },
+          }, ['量词 Measure Words']),
+          el('button', {
+            type: 'button',
+            className: 'btn secondary small',
+            lang: 'zh-Hans',
+            onClick: () => {
+              if (typeof onDailyPlanAction === 'function') {
+                onDailyPlanAction({
+                  actionType: 'start_quiz',
+                  targetTab: 'practice',
+                  level: recLevel,
+                  quizMode: 'polyphone',
+                  focusWeak: false,
+                });
+              }
+            },
+          }, ['多音字 Polyphones']),
+        ]),
+      ]);
+      stack.appendChild(dailyCard);
+    }
 
     if (data.nextRecommendedLessonId) {
       const recLesson = (data.lessons || []).find((l) => l.id === data.nextRecommendedLessonId);

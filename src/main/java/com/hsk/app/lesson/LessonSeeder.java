@@ -80,7 +80,7 @@ public class LessonSeeder implements ApplicationRunner {
     @Override
     @Transactional
     public void run(ApplicationArguments args) throws IOException {
-        Map<String, Long> existingBySlug = loadExistingLessonsBySlug();
+        Map<String, ExistingLessonMeta> existingMetaBySlug = loadExistingLessonMeta();
 
         JsonNode root;
         try (InputStream in = new ClassPathResource("data/lessons-1-9.json").getInputStream()) {
@@ -88,18 +88,25 @@ public class LessonSeeder implements ApplicationRunner {
         }
 
         JsonNode lessonsNode = root.get("lessons");
+        int refreshedCount = refreshChangedLessons(lessonsNode, existingMetaBySlug);
         List<JsonNode> missingLessons = new ArrayList<>();
         for (JsonNode lessonNode : lessonsNode) {
             String slug = lessonNode.get("slug").asString();
-            if (!existingBySlug.containsKey(slug)) {
+            if (!existingMetaBySlug.containsKey(slug)) {
                 missingLessons.add(lessonNode);
             }
         }
         if (missingLessons.isEmpty()) {
-            LOG.info("Lessons already up to date ({} lessons).", existingBySlug.size());
+            if (refreshedCount > 0) {
+                LOG.info("Refreshed grammar/metadata for {} existing lessons ({} total).",
+                        refreshedCount, existingMetaBySlug.size());
+            } else {
+                LOG.info("Lessons already up to date ({} lessons).", existingMetaBySlug.size());
+            }
             return;
         }
 
+        Set<String> existingSlugs = existingMetaBySlug.keySet();
         long startMs = System.currentTimeMillis();
         Map<String, Long> entryKeyToId = loadEntryLookup();
         Set<String> availableHanzi = loadAvailableHanzi();
@@ -142,7 +149,7 @@ public class LessonSeeder implements ApplicationRunner {
 
         for (JsonNode lessonNode : lessonsNode) {
             String slug = lessonNode.get("slug").asString();
-            boolean shouldSeedLinks = !existingBySlug.containsKey(slug);
+            boolean shouldSeedLinks = !existingSlugs.contains(slug);
             Long lessonId = slugToId.get(slug);
 
             List<Long> lessonEntryIds = new ArrayList<>();
@@ -189,8 +196,9 @@ public class LessonSeeder implements ApplicationRunner {
         batchInsertCharLinks(charLinks);
         batchInsertPhraseLinks(phraseLinks);
 
-        LOG.info("Seeded {} lessons ({} entry links, total lessons: {}) in {} ms.",
-                missingLessons.size(), entryLinks.size(), slugToId.size(), System.currentTimeMillis() - startMs);
+        LOG.info("Seeded {} lessons ({} entry links, refreshed {}, total lessons: {}) in {} ms.",
+                missingLessons.size(), entryLinks.size(), refreshedCount,
+                slugToId.size(), System.currentTimeMillis() - startMs);
     }
 
     /**
@@ -204,6 +212,91 @@ public class LessonSeeder implements ApplicationRunner {
             map.put(rs.getString("slug"), rs.getLong("id"));
         });
         return map;
+    }
+
+    /**
+     * Loads existing lesson metadata keyed by stable {@code slug} so curriculum upgrades can
+     * refresh authored grammar notes without touching {@code lesson_progress}.
+     *
+     * @return map from lesson slug to existing metadata snapshot
+     */
+    private Map<String, ExistingLessonMeta> loadExistingLessonMeta() {
+        Map<String, ExistingLessonMeta> map = new HashMap<>();
+        jdbcTemplate.query(
+                "SELECT id, slug, title, summary, objectives_json, grammar_notes_json, estimated_minutes FROM lessons",
+                rs -> {
+                    map.put(rs.getString("slug"), new ExistingLessonMeta(
+                            rs.getLong("id"),
+                            rs.getString("title"),
+                            rs.getString("summary"),
+                            rs.getString("objectives_json"),
+                            rs.getString("grammar_notes_json"),
+                            rs.getInt("estimated_minutes")));
+                });
+        return map;
+    }
+
+    /**
+     * Updates title, summary, objectives, grammar notes, and estimated duration for existing
+     * lessons whose serialized curriculum payload differs from {@code data/lessons-1-9.json}.
+     *
+     * @param lessonsNode JSON array of lesson definitions
+     * @param existingMetaBySlug existing lesson metadata keyed by slug
+     * @return number of updated lessons
+     */
+    private int refreshChangedLessons(
+            JsonNode lessonsNode,
+            Map<String, ExistingLessonMeta> existingMetaBySlug) {
+        if (existingMetaBySlug.isEmpty() || lessonsNode == null) {
+            return 0;
+        }
+        List<LessonMetaUpdate> updates = new ArrayList<>();
+        for (JsonNode n : lessonsNode) {
+            String slug = n.get("slug").asString();
+            ExistingLessonMeta existing = existingMetaBySlug.get(slug);
+            if (existing == null) {
+                continue;
+            }
+            String title = n.get("title").asString();
+            String summary = n.get("summary").asString();
+            String objectivesJson = objectMapper.writeValueAsString(n.get("objectives"));
+            String grammarJson = objectMapper.writeValueAsString(n.get("grammarNotes"));
+            int estMinutes = n.get("estimatedMinutes").asInt();
+
+            boolean changed = !title.equals(existing.title())
+                    || !summary.equals(existing.summary())
+                    || !objectivesJson.equals(existing.objectivesJson())
+                    || !grammarJson.equals(existing.grammarNotesJson())
+                    || estMinutes != existing.estimatedMinutes();
+            if (changed) {
+                updates.add(new LessonMetaUpdate(
+                        existing.id(), title, summary, objectivesJson, grammarJson, estMinutes));
+            }
+        }
+        for (int start = 0; start < updates.size(); start += BATCH_SIZE) {
+            List<LessonMetaUpdate> chunk = updates.subList(start, Math.min(updates.size(), start + BATCH_SIZE));
+            jdbcTemplate.batchUpdate(
+                    "UPDATE lessons SET title = ?, summary = ?, objectives_json = ?, "
+                            + "grammar_notes_json = ?, estimated_minutes = ? WHERE id = ?",
+                    new BatchPreparedStatementSetter() {
+                        @Override
+                        public void setValues(PreparedStatement ps, int i) throws SQLException {
+                            LessonMetaUpdate u = chunk.get(i);
+                            ps.setString(1, u.title());
+                            ps.setString(2, u.summary());
+                            ps.setString(3, u.objectivesJson());
+                            ps.setString(4, u.grammarNotesJson());
+                            ps.setInt(5, u.estimatedMinutes());
+                            ps.setLong(6, u.id());
+                        }
+
+                        @Override
+                        public int getBatchSize() {
+                            return chunk.size();
+                        }
+                    });
+        }
+        return updates.size();
     }
 
     /**
@@ -444,5 +537,43 @@ public class LessonSeeder implements ApplicationRunner {
      * @param displayOrder 1-based position within lesson
      */
     private record LessonPhraseLink(long lessonId, long phraseId, int displayOrder) {
+    }
+
+    /**
+     * Snapshot of an existing {@code lessons} row used to detect curriculum content updates.
+     *
+     * @param id lesson primary key
+     * @param title lesson title
+     * @param summary lesson summary
+     * @param objectivesJson serialized JSON objectives array
+     * @param grammarNotesJson serialized JSON grammar notes array
+     * @param estimatedMinutes estimated lesson duration in minutes
+     */
+    private record ExistingLessonMeta(
+            long id,
+            String title,
+            String summary,
+            String objectivesJson,
+            String grammarNotesJson,
+            int estimatedMinutes) {
+    }
+
+    /**
+     * Pending metadata update payload for an existing {@code lessons} row.
+     *
+     * @param id lesson primary key
+     * @param title updated lesson title
+     * @param summary updated lesson summary
+     * @param objectivesJson updated serialized JSON objectives array
+     * @param grammarNotesJson updated serialized JSON grammar notes array
+     * @param estimatedMinutes updated estimated lesson duration in minutes
+     */
+    private record LessonMetaUpdate(
+            long id,
+            String title,
+            String summary,
+            String objectivesJson,
+            String grammarNotesJson,
+            int estimatedMinutes) {
     }
 }

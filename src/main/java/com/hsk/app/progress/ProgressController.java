@@ -1,5 +1,6 @@
 package com.hsk.app.progress;
 
+import com.hsk.app.progress.ProgressModels.DailyPlanResponse;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
 import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
@@ -43,6 +44,16 @@ public class ProgressController {
     @GetMapping("/summary")
     public ProgressSummaryResponse summary() {
         return progressService.getSummary();
+    }
+
+    /**
+     * Returns the personalized daily study plan checklist for the active learner profile.
+     *
+     * @return daily study plan response
+     */
+    @GetMapping("/daily-plan")
+    public DailyPlanResponse dailyPlan() {
+        return progressService.getDailyPlan();
     }
 
     /**

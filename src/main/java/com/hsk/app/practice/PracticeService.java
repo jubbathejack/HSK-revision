@@ -17,6 +17,8 @@ import com.hsk.app.practice.PracticeModels.StartTonePairDrillRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizRequest;
 import com.hsk.app.practice.PracticeModels.SubmitQuizResponse;
 import com.hsk.app.practice.PracticeRepository.ClozePhrase;
+import com.hsk.app.practice.PracticeRepository.MeasureWordCandidate;
+import com.hsk.app.practice.PracticeRepository.PolyphoneWordRow;
 import com.hsk.app.practice.PracticeRepository.QuizCandidate;
 import com.hsk.app.practice.PracticeRepository.QuizSessionMeta;
 import com.hsk.app.practice.PracticeRepository.StoredQuizQuestion;
@@ -28,14 +30,17 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.regex.Matcher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import tools.jackson.core.type.TypeReference;
@@ -44,7 +49,8 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * Service generating HSK 3.0 practice questions (multiple choice, sentence cloze,
  * tone identification, listening comprehension, audio dictation, speaking pronunciation,
- * sentence reordering, and multi-character strict stroke-order handwriting) and grading answers server-side.
+ * sentence reordering, measure-word collocations, polyphone readings, and multi-character
+ * strict stroke-order handwriting) and grading answers server-side.
  */
 @Service
 public class PracticeService {
@@ -77,6 +83,43 @@ public class PracticeService {
             java.util.regex.Pattern.compile("[\\s\\p{P}，。！？；：、“”‘’（）《》【】—…·]+");
 
     /**
+     * Regex matching CC-CEDICT classifier annotation lists ({@code CL:...}).
+     */
+    private static final java.util.regex.Pattern CL_SECTION_PATTERN =
+            java.util.regex.Pattern.compile("CL:([^/;\\]\\)]+)");
+
+    /**
+     * Regex matching bracketed pinyin annotations inside CC-CEDICT classifier items.
+     */
+    private static final java.util.regex.Pattern BRACKET_PINYIN_PATTERN =
+            java.util.regex.Pattern.compile("\\[[^\\]]*\\]");
+
+    /**
+     * Regex extracting contiguous CJK Unified Ideograph sequences.
+     */
+    private static final java.util.regex.Pattern CJK_RUN_PATTERN =
+            java.util.regex.Pattern.compile("[\\u4E00-\\u9FFF]+");
+
+    /**
+     * Curated pool of 40 common HSK classifiers used as unambiguous distractors.
+     */
+    private static final List<String> COMMON_CLASSIFIERS = List.of(
+            "个", "本", "张", "条", "只", "位", "把", "件", "块", "辆",
+            "间", "台", "支", "根", "片", "颗", "座", "场", "份", "道",
+            "门", "部", "顿", "套", "项", "笔", "名", "封", "朵", "双",
+            "瓶", "杯", "碗", "盘", "棵", "匹", "头", "艘", "架", "栋");
+
+    /**
+     * Characters excluded from polyphone drills because their alternating readings are tone sandhi.
+     */
+    private static final Set<String> SANDHI_ONLY_CHARS = Set.of("不", "一");
+
+    /**
+     * Toned pinyin vowels used to exclude neutral-tone syllables from polyphone drills.
+     */
+    private static final String TONED_VOWELS = "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜ";
+
+    /**
      * Thread-safe Jackson 3 mapper for parsing {@code example_phrases.tokens_json}.
      */
     private static final ObjectMapper TOKEN_MAPPER = new ObjectMapper();
@@ -95,6 +138,11 @@ public class PracticeService {
      * Speech repository used to verify persisted speaking quiz attempts server-side.
      */
     private final SpeechRepository speechRepository;
+
+    /**
+     * Lazily constructed read-only index of true non-neutral polyphone characters across HSK 1–9.
+     */
+    private volatile PolyphoneIndex polyphoneIndex;
 
     /**
      * Constructs the practice service.
@@ -153,6 +201,30 @@ public class PracticeService {
                     questions.add(item.question());
                     expectedAnswers.add(item.expectedAnswer());
                 }
+            }
+            long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
+            repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
+            return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
+        }
+
+        if ("measure_word".equals(request.mode())) {
+            List<BuiltQuizItem> items = buildMeasureWordQuestions(
+                    request.level(), listId, request.focusWeak(), count);
+            for (BuiltQuizItem item : items) {
+                questions.add(item.question());
+                expectedAnswers.add(item.expectedAnswer());
+            }
+            long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
+            repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
+            return new QuizSessionDto(sessionId, effectiveLevelFilter, request.mode(), questions);
+        }
+
+        if ("polyphone".equals(request.mode())) {
+            List<BuiltQuizItem> items = buildPolyphoneQuestions(
+                    request.level(), listId, request.focusWeak(), count);
+            for (BuiltQuizItem item : items) {
+                questions.add(item.question());
+                expectedAnswers.add(item.expectedAnswer());
             }
             long sessionId = repository.createSession(effectiveLevelFilter, request.mode(), questions.size());
             repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
@@ -595,9 +667,10 @@ public class PracticeService {
         }
         QuizCandidate target = maybeCandidate.get();
         String expected = switch (sq.questionType()) {
-            case "sentence_reorder" -> sq.expectedAnswer() != null && !sq.expectedAnswer().isBlank()
-                    ? sq.expectedAnswer()
-                    : target.simplified();
+            case "sentence_reorder", "measure_word", "polyphone" ->
+                    sq.expectedAnswer() != null && !sq.expectedAnswer().isBlank()
+                            ? sq.expectedAnswer()
+                            : target.simplified();
             case "meaning_to_hanzi", "cloze", "confusable_choice", "handwriting", "dictation",
                     "confusable_handwriting", "speaking" -> target.simplified();
             case "tone" -> target.pinyinTone();
@@ -871,6 +944,35 @@ public class PracticeService {
             String detail = expected + " | " + explanation;
             return new GradedAnswer(new QuizAnswerResult(
                     sub.entryId(), "sentence_reorder", correct, expected, submitted, detail, List.of()), null);
+        }
+
+        if ("measure_word".equals(sub.questionType())) {
+            Set<String> allValid = extractClassifiers(
+                    repository.findAllCedictDefinitionsForSimplified(target.simplified()));
+            String expected = storedExpectedAnswer != null && !storedExpectedAnswer.isBlank()
+                    ? storedExpectedAnswer.trim()
+                    : allValid.stream().findFirst().orElse("个");
+            String submitted = safeText(sub.submittedAnswer());
+            boolean correct = !submitted.isEmpty()
+                    && (submitted.equals(expected) || allValid.contains(submitted));
+            String validNote = allValid.isEmpty()
+                    ? ""
+                    : " | Valid CL: " + String.join("、", allValid);
+            String detail = "一" + expected + target.simplified() + " — " + explanation + validNote;
+            return new GradedAnswer(new QuizAnswerResult(
+                    sub.entryId(), "measure_word", correct, expected, submitted, detail, List.of()), null);
+        }
+
+        if ("polyphone".equals(sub.questionType())) {
+            String expected = storedExpectedAnswer != null && !storedExpectedAnswer.isBlank()
+                    ? storedExpectedAnswer.trim()
+                    : target.pinyinTone();
+            String submitted = safeText(sub.submittedAnswer());
+            boolean correct = !expected.isEmpty() && expected.equalsIgnoreCase(submitted);
+            String contrastNote = buildPolyphoneContrastNote(sub.targetCharacter(), expected);
+            String detail = explanation + contrastNote;
+            return new GradedAnswer(new QuizAnswerResult(
+                    sub.entryId(), "polyphone", correct, expected, submitted, detail, List.of()), null);
         }
 
         if ("handwriting".equals(sub.questionType())
@@ -1515,11 +1617,456 @@ public class PracticeService {
     }
 
     /**
+     * Generates unambiguous measure-word collocation ({@code 量词}) questions from HSK nouns with
+     * CC-CEDICT {@code CL:} annotations, preferring specific non-{@code 个} classifiers first.
+     *
+     * @param level HSK level filter ({@code 0} for all levels)
+     * @param listId optional custom word list ID
+     * @param focusWeak whether to prioritize weak items with SRS lapses
+     * @param count requested number of questions
+     * @return generated quiz items with authoritative primary classifier answers
+     */
+    private List<BuiltQuizItem> buildMeasureWordQuestions(
+            int level,
+            Long listId,
+            boolean focusWeak,
+            int count) {
+        List<MeasureWordCandidate> rawCandidates = repository.findMeasureWordCandidates(
+                level, listId, focusWeak, Math.max(count * 6, 30));
+        List<BuiltQuizItem> specificItems = new ArrayList<>();
+        List<BuiltQuizItem> generalItems = new ArrayList<>();
+        Set<String> seenSimplified = new HashSet<>();
+
+        for (MeasureWordCandidate cand : rawCandidates) {
+            if (specificItems.size() >= count) {
+                break;
+            }
+            if (cand.simplified() == null || !seenSimplified.add(cand.simplified())) {
+                continue;
+            }
+            Set<String> validClassifiers = extractClassifiers(cand.cedictDefinitions());
+            if (validClassifiers.isEmpty()) {
+                continue;
+            }
+            String primarySpecific = null;
+            for (String cl : validClassifiers) {
+                if (!"个".equals(cl)) {
+                    primarySpecific = cl;
+                    break;
+                }
+            }
+            String expected = primarySpecific != null
+                    ? primarySpecific
+                    : validClassifiers.iterator().next();
+            List<String> options = buildClassifierOptions(expected, validClassifiers);
+            if (options.size() < 2) {
+                continue;
+            }
+            QuizQuestionDto dto = new QuizQuestionDto(
+                    cand.entryId(),
+                    "measure_word",
+                    "一 ___ " + cand.simplified(),
+                    cand.pinyinTone() + " — " + cand.definition(),
+                    options,
+                    null,
+                    List.of(),
+                    0,
+                    cand.audioClipKey());
+            BuiltQuizItem item = new BuiltQuizItem(dto, expected);
+            if (primarySpecific != null) {
+                specificItems.add(item);
+            } else {
+                generalItems.add(item);
+            }
+        }
+
+        List<BuiltQuizItem> result = new ArrayList<>(count);
+        for (BuiltQuizItem item : specificItems) {
+            if (result.size() >= count) {
+                break;
+            }
+            result.add(item);
+        }
+        if (result.size() < count) {
+            for (BuiltQuizItem item : generalItems) {
+                if (result.size() >= count) {
+                    break;
+                }
+                result.add(item);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * Builds up to four shuffled classifier options containing {@code expected} and distractors
+     * strictly excluding every documented valid classifier for the noun.
+     *
+     * @param expected canonical expected classifier
+     * @param allValid all valid classifiers documented for the noun
+     * @return shuffled option list
+     */
+    private List<String> buildClassifierOptions(String expected, Set<String> allValid) {
+        List<String> distractors = new ArrayList<>();
+        for (String cl : COMMON_CLASSIFIERS) {
+            if (!cl.equals(expected) && !allValid.contains(cl)) {
+                distractors.add(cl);
+            }
+        }
+        Collections.shuffle(distractors, ThreadLocalRandom.current());
+        List<String> options = new ArrayList<>(4);
+        options.add(expected);
+        for (int i = 0; i < distractors.size() && options.size() < 4; i++) {
+            options.add(distractors.get(i));
+        }
+        Collections.shuffle(options, ThreadLocalRandom.current());
+        return options;
+    }
+
+    /**
+     * Parses all simplified Chinese classifiers (1–2 CJK characters) listed inside CC-CEDICT
+     * {@code CL:...} annotations.
+     *
+     * @param cedictDefinitions raw or concatenated CC-CEDICT definition strings
+     * @return ordered set of valid simplified classifiers
+     */
+    private Set<String> extractClassifiers(String cedictDefinitions) {
+        Set<String> classifiers = new LinkedHashSet<>();
+        if (cedictDefinitions == null || cedictDefinitions.isBlank()) {
+            return classifiers;
+        }
+        Matcher sectionMatcher = CL_SECTION_PATTERN.matcher(cedictDefinitions);
+        while (sectionMatcher.find()) {
+            String section = sectionMatcher.group(1);
+            for (String piece : section.split(",")) {
+                String cleaned = BRACKET_PINYIN_PATTERN.matcher(piece).replaceAll("").trim();
+                int pipeIdx = cleaned.indexOf('|');
+                if (pipeIdx >= 0 && pipeIdx + 1 < cleaned.length()) {
+                    cleaned = cleaned.substring(pipeIdx + 1).trim();
+                }
+                Matcher cjkMatcher = CJK_RUN_PATTERN.matcher(cleaned);
+                if (cjkMatcher.find()) {
+                    String cl = cjkMatcher.group();
+                    if (cl.length() >= 1 && cl.length() <= 2) {
+                        classifiers.add(cl);
+                    }
+                }
+            }
+        }
+        return classifiers;
+    }
+
+    /**
+     * Generates polyphone reading ({@code 多音字}) questions for multi-character HSK words
+     * containing characters with two or more distinct non-neutral readings.
+     *
+     * @param level HSK level filter ({@code 0} for all levels)
+     * @param listId optional custom word list ID
+     * @param focusWeak whether to prioritize entries with SRS lapses
+     * @param count requested number of questions
+     * @return generated quiz items with authoritative target-character syllable readings
+     */
+    private List<BuiltQuizItem> buildPolyphoneQuestions(
+            int level,
+            Long listId,
+            boolean focusWeak,
+            int count) {
+        PolyphoneIndex index = getPolyphoneIndex();
+        if (index.allOccurrences().isEmpty()) {
+            return List.of();
+        }
+
+        List<PolyphoneOccurrence> pool = new ArrayList<>();
+        if (listId != null) {
+            Set<Long> allowedEntryIds = new HashSet<>(repository.findWordListEntryIds(listId));
+            for (PolyphoneOccurrence occ : index.allOccurrences()) {
+                if (allowedEntryIds.contains(occ.entryId())) {
+                    pool.add(occ);
+                }
+            }
+        } else if (level > 0) {
+            for (PolyphoneOccurrence occ : index.allOccurrences()) {
+                if (occ.hskLevel() == level) {
+                    pool.add(occ);
+                }
+            }
+            if (pool.isEmpty()) {
+                pool.addAll(index.allOccurrences());
+            }
+        } else {
+            pool.addAll(index.allOccurrences());
+        }
+
+        Collections.shuffle(pool, ThreadLocalRandom.current());
+        if (focusWeak) {
+            Set<Long> weakIds = new HashSet<>(repository.findWeakEntryIds(200));
+            if (!weakIds.isEmpty()) {
+                List<PolyphoneOccurrence> weakFirst = new ArrayList<>(pool.size());
+                List<PolyphoneOccurrence> rest = new ArrayList<>(pool.size());
+                for (PolyphoneOccurrence occ : pool) {
+                    if (weakIds.contains(occ.entryId())) {
+                        weakFirst.add(occ);
+                    } else {
+                        rest.add(occ);
+                    }
+                }
+                weakFirst.addAll(rest);
+                pool = weakFirst;
+            }
+        }
+
+        List<BuiltQuizItem> items = new ArrayList<>(count);
+        Set<String> seenChars = new HashSet<>();
+        Set<Long> seenEntries = new HashSet<>();
+        List<PolyphoneOccurrence> overflow = new ArrayList<>();
+
+        for (PolyphoneOccurrence occ : pool) {
+            if (items.size() >= count) {
+                break;
+            }
+            if (seenEntries.contains(occ.entryId())) {
+                continue;
+            }
+            if (seenChars.contains(occ.character())) {
+                overflow.add(occ);
+                continue;
+            }
+            BuiltQuizItem item = buildPolyphoneItem(occ, index);
+            if (item != null) {
+                items.add(item);
+                seenChars.add(occ.character());
+                seenEntries.add(occ.entryId());
+            }
+        }
+
+        if (items.size() < count) {
+            for (PolyphoneOccurrence occ : overflow) {
+                if (items.size() >= count) {
+                    break;
+                }
+                if (seenEntries.contains(occ.entryId())) {
+                    continue;
+                }
+                BuiltQuizItem item = buildPolyphoneItem(occ, index);
+                if (item != null) {
+                    items.add(item);
+                    seenEntries.add(occ.entryId());
+                }
+            }
+        }
+        return items;
+    }
+
+    /**
+     * Constructs a single polyphone question with contrasting character readings padded with
+     * tone variants up to four options and audio suppressed to avoid leaking the answer.
+     *
+     * @param occ target polyphone occurrence
+     * @param index cached polyphone index
+     * @return built quiz item, or {@code null} if fewer than two distinct readings exist
+     */
+    private BuiltQuizItem buildPolyphoneItem(PolyphoneOccurrence occ, PolyphoneIndex index) {
+        Map<String, List<PolyphoneOccurrence>> readings = index.byChar().get(occ.character());
+        if (readings == null || readings.size() < 2) {
+            return null;
+        }
+        Set<String> optionSet = new LinkedHashSet<>();
+        optionSet.add(occ.reading());
+        for (String altReading : readings.keySet()) {
+            if (!altReading.equals(occ.reading())) {
+                optionSet.add(altReading);
+                if (optionSet.size() >= 4) {
+                    break;
+                }
+            }
+        }
+        if (optionSet.size() < 4) {
+            String basePlain = PinyinNormalizer.toPlainPinyin(occ.reading())
+                    .replace("v", "u:")
+                    .trim();
+            if (!basePlain.isEmpty() && !basePlain.contains(" ")) {
+                String normalizedBase = basePlain.replace("u:", "v");
+                for (int tone = 1; tone <= 4 && optionSet.size() < 4; tone++) {
+                    String variant = PinyinNormalizer.toToneMarkedPinyin(normalizedBase + tone);
+                    if (variant != null && !variant.isBlank() && hasToneMark(variant)) {
+                        optionSet.add(variant.toLowerCase(Locale.ROOT));
+                    }
+                }
+            }
+        }
+        if (optionSet.size() < 2) {
+            return null;
+        }
+        List<String> options = new ArrayList<>(optionSet);
+        Collections.shuffle(options, ThreadLocalRandom.current());
+        QuizQuestionDto dto = new QuizQuestionDto(
+                occ.entryId(),
+                "polyphone",
+                occ.simplified() + " · Reading of 【" + occ.character() + "】",
+                occ.definition(),
+                options,
+                occ.character(),
+                List.of(occ.character()),
+                1,
+                null);
+        return new BuiltQuizItem(dto, occ.reading());
+    }
+
+    /**
+     * Formats a concise contrasting word example showing another reading of a polyphone character
+     * for post-answer grading explanations.
+     *
+     * @param targetCharacter single polyphone character
+     * @param expectedReading expected syllable reading in the quiz prompt
+     * @return contrast explanation suffix, or empty string if unavailable
+     */
+    private String buildPolyphoneContrastNote(String targetCharacter, String expectedReading) {
+        if (targetCharacter == null || targetCharacter.isBlank()) {
+            return "";
+        }
+        PolyphoneIndex index = getPolyphoneIndex();
+        Map<String, List<PolyphoneOccurrence>> readings = index.byChar().get(targetCharacter.trim());
+        if (readings == null || readings.size() < 2) {
+            return "";
+        }
+        for (Map.Entry<String, List<PolyphoneOccurrence>> entry : readings.entrySet()) {
+            if (!entry.getKey().equalsIgnoreCase(expectedReading) && !entry.getValue().isEmpty()) {
+                PolyphoneOccurrence contrast = entry.getValue().get(0);
+                return " | Contrast: " + contrast.simplified() + " (" + contrast.pinyinTone() + ")";
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Lazily constructs and caches the read-only polyphone reading index from HSK 1–9 compounds.
+     *
+     * @return populated {@link PolyphoneIndex}
+     */
+    private PolyphoneIndex getPolyphoneIndex() {
+        PolyphoneIndex cached = polyphoneIndex;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            if (polyphoneIndex != null) {
+                return polyphoneIndex;
+            }
+            List<PolyphoneWordRow> rows = repository.findAllCompoundWordsForPolyphones();
+            Map<String, Map<String, List<PolyphoneOccurrence>>> rawByChar = new HashMap<>();
+            for (PolyphoneWordRow row : rows) {
+                if (row.simplified() == null || row.pinyinTone() == null || row.pinyinTone().isBlank()) {
+                    continue;
+                }
+                List<String> chars = extractHanziCharacters(row.simplified());
+                String[] syllables = row.pinyinTone().trim().split("\\s+");
+                if (chars.size() < 2 || chars.size() != syllables.length) {
+                    continue;
+                }
+                for (int i = 0; i < chars.size(); i++) {
+                    String ch = chars.get(i);
+                    if (SANDHI_ONLY_CHARS.contains(ch)) {
+                        continue;
+                    }
+                    String reading = syllables[i].trim().toLowerCase(Locale.ROOT);
+                    if (!hasToneMark(reading)) {
+                        continue;
+                    }
+                    PolyphoneOccurrence occ = new PolyphoneOccurrence(
+                            row.entryId(),
+                            row.simplified(),
+                            row.hskLevel(),
+                            row.pinyinTone(),
+                            row.definition(),
+                            ch,
+                            reading);
+                    rawByChar
+                            .computeIfAbsent(ch, k -> new LinkedHashMap<>())
+                            .computeIfAbsent(reading, k -> new ArrayList<>())
+                            .add(occ);
+                }
+            }
+
+            Map<String, Map<String, List<PolyphoneOccurrence>>> filtered = new LinkedHashMap<>();
+            List<PolyphoneOccurrence> allOccurrences = new ArrayList<>();
+            for (Map.Entry<String, Map<String, List<PolyphoneOccurrence>>> entry : rawByChar.entrySet()) {
+                if (entry.getValue().size() >= 2) {
+                    Map<String, List<PolyphoneOccurrence>> immutableReadings = new LinkedHashMap<>();
+                    for (Map.Entry<String, List<PolyphoneOccurrence>> rEntry : entry.getValue().entrySet()) {
+                        List<PolyphoneOccurrence> list = List.copyOf(rEntry.getValue());
+                        immutableReadings.put(rEntry.getKey(), list);
+                        allOccurrences.addAll(list);
+                    }
+                    filtered.put(entry.getKey(), Collections.unmodifiableMap(immutableReadings));
+                }
+            }
+            PolyphoneIndex built = new PolyphoneIndex(
+                    Collections.unmodifiableMap(filtered),
+                    List.copyOf(allOccurrences));
+            if (!filtered.isEmpty()) {
+                polyphoneIndex = built;
+            }
+            return built;
+        }
+    }
+
+    /**
+     * Checks whether a pinyin syllable contains a Mandarin lexical tone diacritic.
+     *
+     * @param syllable lowercase tone-marked pinyin syllable
+     * @return {@code true} if the syllable carries tone 1–4 marking
+     */
+    private boolean hasToneMark(String syllable) {
+        if (syllable == null || syllable.isEmpty()) {
+            return false;
+        }
+        for (int i = 0; i < syllable.length(); i++) {
+            if (TONED_VOWELS.indexOf(syllable.charAt(i)) >= 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Single occurrence of a polyphone character inside an HSK compound word.
+     *
+     * @param entryId HSK entry primary key
+     * @param simplified simplified Chinese compound word
+     * @param hskLevel HSK level
+     * @param pinyinTone full tone-marked pinyin of the compound word
+     * @param definition primary English definition
+     * @param character single polyphone character
+     * @param reading lowercase tone-marked reading of {@code character} in this word
+     */
+    private record PolyphoneOccurrence(
+            long entryId,
+            String simplified,
+            int hskLevel,
+            String pinyinTone,
+            String definition,
+            String character,
+            String reading) {
+    }
+
+    /**
+     * Read-only cached lookup index of true non-neutral polyphone characters across HSK 1–9.
+     *
+     * @param byChar map from polyphone character to map of distinct readings and occurrences
+     * @param allOccurrences flat list of all qualifying compound word occurrences
+     */
+    private record PolyphoneIndex(
+            Map<String, Map<String, List<PolyphoneOccurrence>>> byChar,
+            List<PolyphoneOccurrence> allOccurrences) {
+    }
+
+    /**
      * Internal wrapper pairing a generated quiz question DTO with an optional authoritative
      * expected answer stored in {@code quiz_session_questions}.
      *
      * @param question client-facing quiz question DTO
-     * @param expectedAnswer authoritative expected answer (used by {@code sentence_reorder}), or {@code null}
+     * @param expectedAnswer authoritative expected answer (used by {@code sentence_reorder},
+     *                       {@code measure_word}, and {@code polyphone}), or {@code null}
      */
     private record BuiltQuizItem(QuizQuestionDto question, String expectedAnswer) {
     }
