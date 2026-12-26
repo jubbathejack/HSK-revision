@@ -1,0 +1,35 @@
+name: Maven Dependency Submission
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  submit-maven:
+    name: Submit Maven Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Generate and submit Maven dependency snapshot
+        uses: advanced-security/maven-dependency-submission-action@v6.0.1
+        with:
+          maven-args: -ntp
