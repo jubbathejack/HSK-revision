@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>
+    Maintainer of HSK 3.0 Offline Practice, a self-hosted offline-first Mandarin Chinese study application for local networks. Support and issue tracking are handled on GitHub.
+  </Profile>
+  <Icon>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/templates/img/hsk-revision.png</Icon>
+  <WebPage>https://github.com/jubbathejack/HSK-revision</WebPage>
+</CommunityApplications>

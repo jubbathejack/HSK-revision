@@ -34,6 +34,40 @@ ENABLE_BASIC_AUTH=true docker compose -f compose.test-nginx.yaml up -d --force-r
 
 ---
 
+## Unraid Deployment
+
+A ready-to-use Unraid Docker template lives at [`templates/hsk-revision.xml`](../templates/hsk-revision.xml) alongside the Community Applications maintainer profile ([`ca_profile.xml`](../ca_profile.xml)) and icon ([`templates/img/hsk-revision.png`](../templates/img/hsk-revision.png)). It pulls the pre-built multi-arch image `ghcr.io/jubbathejack/hsk-revision:latest` (with a `develop` branch tag option).
+
+### Quick Install via User Templates
+1. Download the template to Unraid's user templates directory via the Unraid WebTerminal or SSH:
+   ```bash
+   # Stable release (once merged to main):
+   curl -fsSL https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/templates/hsk-revision.xml \
+     -o /boot/config/plugins/dockerMan/templates-user/my-hsk-revision.xml
+
+   # Or before the next release to main (from develop):
+   curl -fsSL https://raw.githubusercontent.com/jubbathejack/HSK-revision/develop/templates/hsk-revision.xml \
+     -o /boot/config/plugins/dockerMan/templates-user/my-hsk-revision.xml
+   ```
+2. Open **Docker → Add Container**, select **`hsk-revision`** from the **Template** dropdown, adjust the host port or appdata path if needed, and click **Apply**.
+
+### Permissions & Appdata
+The template sets `--user 99:100` in **Extra Parameters** to match Unraid's standard `nobody:users` appdata ownership. If you pre-create the persistent directory manually (or migrate an existing database), ensure it is writable by `99:100`:
+
+```bash
+mkdir -p /mnt/user/appdata/hsk-revision/data /mnt/user/appdata/hsk-revision/audio
+chown -R 99:100 /mnt/user/appdata/hsk-revision/data
+```
+
+### Optional Offline Audio Pack & Reverse Proxy
+- **Audio pack:** Place `audio-manifest.json` and generated MP3 clips under `/mnt/user/appdata/hsk-revision/audio` (mounted read-only at `/app/audio`). Leave empty if you do not need offline audio clips.
+- **HTTPS reverse proxy:** Place the container behind SWAG, Nginx Proxy Manager, or Caddy with HTTPS enabled so iPad/iPhone browsers allow microphone access (Speaking & Tone Calibration) and PWA installation. Set `client_max_body_size 2m;` and strip the `Authorization` header if using proxy Basic Auth.
+
+### Community Applications Submission
+To list the app in the public Unraid Community Applications catalog, submit the repository via [`https://ca.unraid.net/submit/new`](https://ca.unraid.net/submit/new) (**Validate → Scan → Preview → Submit**) after releasing to `main` and confirming the GHCR package is **Public**. Note that Unraid recommends a dedicated templates repository (based on `unraid/unraid-community-apps-starter`) if you host multiple apps or want to avoid scanning non-template XML files such as `pom.xml`.
+
+---
+
 ## NGINX HTTPS Reverse Proxy
 
 Use `nginx.conf.example` as a starting point when placing the container behind your own LAN NGINX proxy:

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Container version="2">
+  <Name>hsk-revision</Name>
+  <Repository>ghcr.io/jubbathejack/hsk-revision:latest</Repository>
+  <Registry>https://ghcr.io/jubbathejack/hsk-revision</Registry>
+  <Network>bridge</Network>
+  <Shell>bash</Shell>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/jubbathejack/HSK-revision/issues</Support>
+  <Project>https://github.com/jubbathejack/HSK-revision</Project>
+  <ReadMe>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/docs/deployment-and-configuration.md</ReadMe>
+  <License>MIT</License>
+  <Overview>Offline-first HSK 3.0 (Levels 1-9) Mandarin Chinese study and practice web application designed for iPad (touch and Apple Pencil), iPhone, and desktop browsers. Includes all 11,000 HSK 3.0 vocabulary entries across 386 guided 5-step lessons, strict stroke-order handwriting practice covering 100% of all 3,088 HSK characters, FSRS-5 and SM-2 spaced-repetition flashcards, an offline CC-CEDICT dictionary and Paste and Read reader, timed mock HSK exams, multi-user profiles, Prometheus metrics, and an integrated offline SenseVoice Mandarin ASR and tone evaluation engine. Optional pre-generated MP3 pronunciation audio clips can be mounted read-only at /app/audio. Place behind an HTTPS reverse proxy (such as SWAG, Nginx Proxy Manager, or Caddy) to enable browser microphone access for speaking and tone calibration features.</Overview>
+  <Requires>Ensure /mnt/user/appdata/hsk-revision/data is writable by UID/GID 99:100 (standard Unraid appdata ownership). For browser microphone access (Speaking and Tone Calibration) and PWA installation on iPad/iPhone, serve the app behind an HTTPS reverse proxy with client_max_body_size 2m and strip the Authorization header if using proxy Basic Auth.</Requires>
+  <Category>Productivity: Tools:Utilities</Category>
+  <ExtraSearchTerms>hsk chinese mandarin flashcards srs handwriting stroke order study language learning pinyin</ExtraSearchTerms>
+  <WebUI>http://[IP]:[PORT:8080]</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/templates/hsk-revision.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/templates/img/hsk-revision.png</Icon>
+  <Screenshot>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/docs/screenshots/lessons-overview.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/docs/screenshots/handwriting.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/docs/screenshots/flashcards.png</Screenshot>
+  <Screenshot>https://raw.githubusercontent.com/jubbathejack/HSK-revision/main/docs/screenshots/progress-dashboard.png</Screenshot>
+  <ExtraParams>--user 99:100</ExtraParams>
+  <DefaultTagDescription>Latest stable release from main (recommended)</DefaultTagDescription>
+  <Branch>
+    <Tag>develop</Tag>
+    <TagDescription>Development snapshot builds from the develop branch. May contain untested changes.</TagDescription>
+  </Branch>
+  <Config Name="WebUI Port" Target="8080" Default="8080" Mode="tcp" Description="Host port mapped to container port 8080 for the web interface." Type="Port" Display="always" Required="true" Mask="false"/>
+  <Config Name="Data Directory" Target="/data" Default="/mnt/user/appdata/hsk-revision/data" Mode="rw" Description="Persistent directory for the SQLite database (must be writable by UID/GID 99:100)." Type="Path" Display="always" Required="true" Mask="false"/>
+  <Config Name="Offline Audio Pack (Optional)" Target="/app/audio" Default="/mnt/user/appdata/hsk-revision/audio" Mode="ro" Description="Optional read-only directory containing audio-manifest.json and pre-generated MP3 pronunciation clips." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Speech Evaluation Enabled" Target="HSK_SPEECH_ENABLED" Default="true" Mode="" Description="Enables the integrated offline sherpa-onnx Mandarin ASR and tone evaluation engine." Type="Variable" Display="always" Required="false" Mask="false"/>
+  <Config Name="Offline Audio Enabled" Target="HSK_AUDIO_ENABLED" Default="true" Mode="" Description="Enables indexing and streaming offline MP3 audio clips when present in /app/audio." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="SQLite Database Path" Target="HSK_DB_PATH" Default="/data/hsk.db" Mode="" Description="Path to the SQLite database file inside the container." Type="Variable" Display="advanced" Required="true" Mask="false"/>
+  <Config Name="Speech Inference Threads" Target="HSK_SPEECH_THREADS" Default="2" Mode="" Description="Number of worker threads used by sherpa-onnx speech inference." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Max Concurrent Speech Evaluations" Target="HSK_SPEECH_MAX_CONCURRENT" Default="2" Mode="" Description="Maximum number of concurrent speech evaluation requests allowed." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Speech Pass Threshold" Target="HSK_SPEECH_PASS_THRESHOLD" Default="0.75" Mode="" Description="Combined score threshold (0.0-1.0) required to pass speaking evaluations." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Prometheus Metrics Enabled" Target="HSK_METRICS_ENABLED" Default="true" Mode="" Description="Enables Prometheus metrics endpoints at /metrics and /actuator/prometheus." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+  <Config Name="Prometheus Metrics Bearer Token" Target="HSK_METRICS_TOKEN" Default="" Mode="" Description="Optional bearer token required on Authorization: Bearer &lt;token&gt; for metrics scrapes." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="JVM Options" Target="JAVA_OPTS" Default="-XX:+UseContainerSupport -XX:MaxRAMPercentage=50.0" Mode="" Description="JVM flags passed to java when starting the application." Type="Variable" Display="advanced" Required="false" Mask="false"/>
+</Container>
