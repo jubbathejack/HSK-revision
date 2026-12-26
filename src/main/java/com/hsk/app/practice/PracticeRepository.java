@@ -872,6 +872,135 @@ public class PracticeRepository {
     }
 
     /**
+     * Loads HSK entries that have at least one CC-CEDICT classifier ({@code CL:}) annotation,
+     * aggregating all matching CC-CEDICT definition strings for unambiguous grading.
+     *
+     * @param level HSK level filter ({@code 0} for all levels, ignored when {@code listId} is set)
+     * @param listId optional custom word list ID owned by the active learner profile
+     * @param focusWeak whether to sort entries with SRS lapses first
+     * @param limit maximum candidate rows to return
+     * @return candidate measure-word noun projections
+     */
+    public List<MeasureWordCandidate> findMeasureWordCandidates(
+            int level,
+            Long listId,
+            boolean focusWeak,
+            int limit) {
+        long profileId = ProfileContext.currentProfileId();
+        StringBuilder sql = new StringBuilder(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition, r.audio_clip_key, "
+                        + "GROUP_CONCAT(c.definitions, ' || ') AS cedict_defs "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "INNER JOIN cedict_entries c ON c.simplified = e.simplified ");
+        List<Object> params = new ArrayList<>();
+        if (listId != null) {
+            sql.append("INNER JOIN word_list_items wli ON wli.entry_id = e.id "
+                    + "INNER JOIN word_lists wl ON wl.id = wli.list_id AND wl.id = ? AND wl.profile_id = ? ");
+            params.add(listId);
+            params.add(profileId);
+        }
+        sql.append("LEFT JOIN srs_cards s ON s.entry_id = e.id AND s.profile_id = ? ");
+        params.add(profileId);
+        sql.append("WHERE c.definitions LIKE '%CL:%'");
+        if (listId == null && level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        sql.append(" GROUP BY e.id ");
+        if (focusWeak) {
+            sql.append("ORDER BY COALESCE(SUM(s.lapses), 0) DESC, RANDOM() LIMIT ?");
+        } else {
+            sql.append("ORDER BY RANDOM() LIMIT ?");
+        }
+        params.add(Math.max(1, limit));
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new MeasureWordCandidate(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("definition"),
+                        rs.getString("audio_clip_key"),
+                        rs.getString("cedict_defs")),
+                params.toArray());
+    }
+
+    /**
+     * Concatenates all CC-CEDICT definition strings for a simplified Chinese headword so grading
+     * recognizes every documented valid classifier.
+     *
+     * @param simplified simplified Chinese headword
+     * @return concatenated definitions string, or empty string when absent
+     */
+    public String findAllCedictDefinitionsForSimplified(String simplified) {
+        if (simplified == null || simplified.isBlank()) {
+            return "";
+        }
+        String defs = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(GROUP_CONCAT(definitions, ' || '), '') FROM cedict_entries WHERE simplified = ?",
+                String.class,
+                simplified.trim());
+        return defs == null ? "" : defs;
+    }
+
+    /**
+     * Loads all multi-character HSK compound words with primary tone-marked pinyin for building
+     * the in-memory polyphone index.
+     *
+     * @return ordered list of compound word rows
+     */
+    public List<PolyphoneWordRow> findAllCompoundWordsForPolyphones() {
+        return jdbcTemplate.query(
+                "SELECT e.id, e.simplified, e.hsk_level, r.pinyin_tone, r.definition "
+                        + "FROM hsk_entries e "
+                        + "INNER JOIN hsk_entry_readings r ON r.entry_id = e.id AND r.is_primary = 1 "
+                        + "WHERE LENGTH(e.simplified) >= 2 "
+                        + "ORDER BY e.hsk_level ASC, e.source_order ASC",
+                (rs, rowNum) -> new PolyphoneWordRow(
+                        rs.getLong("id"),
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        rs.getString("pinyin_tone"),
+                        rs.getString("definition")));
+    }
+
+    /**
+     * Loads all entry IDs belonging to a custom word list owned by the active learner profile.
+     *
+     * @param listId custom word list primary key
+     * @return list of entry IDs in the word list
+     */
+    public List<Long> findWordListEntryIds(long listId) {
+        return jdbcTemplate.queryForList(
+                "SELECT wli.entry_id FROM word_list_items wli "
+                        + "INNER JOIN word_lists wl ON wl.id = wli.list_id "
+                        + "WHERE wl.id = ? AND wl.profile_id = ?",
+                Long.class,
+                listId,
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Loads entry IDs with recorded SRS lapses for the active learner profile ordered by lapse count.
+     *
+     * @param limit maximum entry IDs to return
+     * @return list of weak entry IDs
+     */
+    public List<Long> findWeakEntryIds(int limit) {
+        return jdbcTemplate.queryForList(
+                "SELECT entry_id FROM srs_cards "
+                        + "WHERE profile_id = ? AND lapses > 0 "
+                        + "GROUP BY entry_id "
+                        + "ORDER BY SUM(lapses) DESC LIMIT ?",
+                Long.class,
+                ProfileContext.currentProfileId(),
+                Math.max(1, limit));
+    }
+
+    /**
      * Tokenized example sentence projection used for {@code sentence_reorder} questions.
      *
      * @param entryId linked HSK entry ID
@@ -886,5 +1015,43 @@ public class PracticeRepository {
             String englishTranslation,
             String tokensJson,
             String audioClipKey) {
+    }
+
+    /**
+     * HSK noun candidate carrying aggregated CC-CEDICT definition text containing {@code CL:} tags.
+     *
+     * @param entryId HSK entry primary key
+     * @param simplified simplified Chinese noun
+     * @param hskLevel HSK level
+     * @param pinyinTone primary tone-marked pinyin
+     * @param definition primary English definition
+     * @param audioClipKey deterministic offline audio clip key, or {@code null}
+     * @param cedictDefinitions concatenated CC-CEDICT definitions containing {@code CL:} entries
+     */
+    public record MeasureWordCandidate(
+            long entryId,
+            String simplified,
+            int hskLevel,
+            String pinyinTone,
+            String definition,
+            String audioClipKey,
+            String cedictDefinitions) {
+    }
+
+    /**
+     * Compound word projection used to construct the polyphone reading index.
+     *
+     * @param entryId HSK entry primary key
+     * @param simplified simplified Chinese compound word
+     * @param hskLevel HSK level
+     * @param pinyinTone primary tone-marked pinyin
+     * @param definition primary English definition
+     */
+    public record PolyphoneWordRow(
+            long entryId,
+            String simplified,
+            int hskLevel,
+            String pinyinTone,
+            String definition) {
     }
 }

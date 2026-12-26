@@ -1970,7 +1970,7 @@ function renderQuizQuestion() {
     promptAttrs.lang = 'zh-Hans';
   }
   stage.appendChild(el('h2', promptAttrs, [q.promptText]));
-  if (q.audioClipKey && q.questionType !== 'sentence_reorder') {
+  if (q.audioClipKey && q.questionType !== 'sentence_reorder' && q.questionType !== 'polyphone') {
     const qAudio = createAudioControls(el, q.audioClipKey, {
       label: 'Play question audio',
     });
@@ -2179,9 +2179,13 @@ function renderQuizQuestion() {
       ]),
     ]));
   } else {
+    const isPinyinOpt = q.questionType === 'polyphone' || q.questionType === 'tone';
+    const useZhLang = !isPinyinOpt
+      && q.questionType !== 'hanzi_to_meaning'
+      && q.questionType !== 'listening';
     const optGrid = el('div', { className: 'quiz-options' }, q.options.map((opt) => el('button', {
-      className: 'btn quiz-opt',
-      lang: 'zh-Hans',
+      className: `btn quiz-opt${isPinyinOpt ? ' pinyin-opt' : ''}`,
+      lang: useZhLang ? 'zh-Hans' : null,
       onClick: () => {
         quizState.answers.push({
           entryId: q.entryId,
@@ -2632,6 +2636,39 @@ const lessonsController = createLessonsController({
   createAudioControls,
   createSpeakToggle,
   disposeSpeechWidgets,
+  onDailyPlanAction: (step) => {
+    if (!step) return;
+    if (step.actionType === 'open_flashcards') {
+      switchTab('flashcards');
+      loadFlashcardSession().catch(() => {});
+    } else if (step.actionType === 'open_lesson' && step.lessonId) {
+      switchTab('lessons');
+      lessonsController.openLesson(step.lessonId);
+    } else if (step.actionType === 'open_lessons') {
+      switchTab('lessons');
+    } else if (step.actionType === 'open_handwriting') {
+      const hwLevel = document.getElementById('hw-level');
+      if (hwLevel && step.level >= 0 && step.level <= 7) {
+        hwLevel.value = String(step.level);
+      }
+      switchTab('handwriting');
+      loadHandwritingCharacters(0);
+    } else if (step.actionType === 'start_quiz') {
+      const quizLevel = document.getElementById('quiz-level');
+      const quizList = document.getElementById('quiz-list-filter');
+      const quizMode = document.getElementById('quiz-mode');
+      const quizWeak = document.getElementById('quiz-weak');
+      const quizCount = document.getElementById('quiz-count');
+      if (quizLevel) quizLevel.value = String(step.level ?? 0);
+      if (quizList) quizList.value = '';
+      if (quizMode) quizMode.value = step.quizMode || 'mixed';
+      if (quizWeak) quizWeak.checked = Boolean(step.focusWeak);
+      if (quizCount) quizCount.value = '10';
+      switchTab('practice');
+      setPracticeSubView('standard');
+      startQuiz();
+    }
+  },
 });
 
 // =========================================================================

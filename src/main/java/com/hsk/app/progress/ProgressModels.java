@@ -131,6 +131,68 @@ public final class ProgressModels {
     }
 
     /**
+     * Single actionable step inside the learner's Today's Study Plan checklist.
+     *
+     * @param id stable step identifier ({@code srs_review}, {@code next_lesson},
+     *           {@code plateau_drill}, or {@code handwriting_practice})
+     * @param title concise human-readable step heading
+     * @param subtitle secondary description with contextual counts or unit details
+     * @param actionLabel button label launching the step
+     * @param targetTab frontend tab identifier to activate
+     * @param actionType action dispatch hint ({@code open_flashcards}, {@code open_lesson},
+     *                   {@code open_lessons}, {@code start_quiz}, or {@code open_handwriting})
+     * @param level recommended HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param lessonId optional target lesson primary key when {@code actionType} is {@code open_lesson}
+     * @param quizMode optional practice quiz mode when {@code actionType} is {@code start_quiz}
+     * @param focusWeak whether to enable weak-item focus when launching a quiz
+     * @param completed {@code true} if today's goal for this step has been satisfied
+     * @param estimatedMinutes estimated remaining minutes to finish this step ({@code 0} when completed)
+     * @param progressText compact progress indicator label (e.g., {@code "12/100 today"})
+     */
+    public record DailyPlanStepDto(
+            String id,
+            String title,
+            String subtitle,
+            String actionLabel,
+            String targetTab,
+            String actionType,
+            int level,
+            Long lessonId,
+            String quizMode,
+            boolean focusWeak,
+            boolean completed,
+            int estimatedMinutes,
+            String progressText) {
+    }
+
+    /**
+     * Personalized daily study plan summary computed dynamically for the active learner profile.
+     *
+     * @param dateUtc current UTC date in {@code YYYY-MM-DD} format
+     * @param streakDays consecutive UTC study streak length in days
+     * @param reviewsToday flashcard reviews logged on {@code dateUtc}
+     * @param dailyReviewLimit profile's configured daily SRS review limit
+     * @param dueNowCount active SRS cards currently due for review
+     * @param completedSteps number of completed steps in {@code steps}
+     * @param totalSteps total number of steps in {@code steps}
+     * @param estimatedMinutesRemaining total estimated minutes across incomplete steps
+     * @param recommendedLevel recommended HSK level derived from the active or next lesson
+     * @param steps ordered list of daily study plan steps
+     */
+    public record DailyPlanResponse(
+            String dateUtc,
+            int streakDays,
+            long reviewsToday,
+            int dailyReviewLimit,
+            long dueNowCount,
+            int completedSteps,
+            int totalSteps,
+            int estimatedMinutesRemaining,
+            int recommendedLevel,
+            List<DailyPlanStepDto> steps) {
+    }
+
+    /**
      * Portable SRS card record for JSON progress backups.
      *
      * @param simplified simplified Chinese word
