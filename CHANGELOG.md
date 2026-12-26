@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-26
+
+### Security
+- **Read-Only Flashcard Session (CWE-352)** (`SrsService`, `SrsController`, `app.js`): `GET /api/flashcards/session` no longer auto-enrolls cards; enrollment happens only via CSRF-protected `POST /api/flashcards/enroll`, which the frontend now calls automatically on first use.
+- **Backup Import / Weak-Items DoS Hardening (CWE-407)** (`V13__progress_dedup_and_analytics_indexes.sql`, `ProgressRepository`): Adds composite unique dedup indexes for speech attempts and quiz sessions (`INSERT OR IGNORE` on import, so duplicate sessions no longer duplicate answers), partial analytics indexes, and a CTE pre-aggregated `findWeakItems` query with a 5-second timeout.
+- **Private Data-Prep Caches (CWE-59, CWE-377)** (`data-prep/secure_cache.py`, `build_font.py`, `fetch_open_datasets.py`, `build_offline_datasets.py`): Caches moved from shared `/tmp` to private `0700` per-user directories under `~/.cache/hsk-revision` (overrides `HSK_DATA_CACHE`, `HSK_FONT_CACHE`) with symlink/ownership checks and exclusive atomic writes.
+- **DOM-append XSS** (`app.js`, `sw.js`): Resolves CodeQL `js/xss-through-dom` and `js/xss-through-exception` on `el()`; Service Worker cache bumped to `hsk-pwa-v12`.
+
 ## [0.5.1] - 2026-12-26
 
 ### Security
