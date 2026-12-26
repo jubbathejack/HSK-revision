@@ -46,11 +46,6 @@ public class PronunciationEvaluator {
     private static final Pattern HANZI_OPTION_PATTERN = Pattern.compile("\\p{IsHan}(?:/\\p{IsHan})+");
 
     /**
-     * Regex stripping leading and trailing punctuation around individual pinyin alternative tokens.
-     */
-    private static final Pattern EDGE_PUNCTUATION = Pattern.compile("^[^\\p{L}0-9]+|[^\\p{L}0-9]+$");
-
-    /**
      * Common Mandarin consonant initial confusion pairs awarded partial credit and specific tips.
      */
     private static final Map<String, String> INITIAL_CONFUSION_TIPS = Map.ofEntries(
@@ -638,7 +633,7 @@ public class PronunciationEvaluator {
         if (trimmed.isEmpty()) {
             return List.of("");
         }
-        String normalized = trimmed.replaceAll("\\s*/\\s*", "/");
+        String normalized = normalizeSpacesAroundSlashes(trimmed);
         String[] rawTokens = normalized.split("\\s+");
         List<List<String>> tokenOptions = new ArrayList<>();
         for (String rawTok : rawTokens) {
@@ -647,7 +642,7 @@ public class PronunciationEvaluator {
             }
             Set<String> alts = new LinkedHashSet<>();
             for (String part : rawTok.split("/")) {
-                String cleaned = EDGE_PUNCTUATION.matcher(part).replaceAll("");
+                String cleaned = stripEdgePunctuation(part);
                 if (!cleaned.isEmpty() && cleaned.codePoints().anyMatch(Character::isLetter)) {
                     alts.add(cleaned);
                 }
@@ -678,6 +673,73 @@ public class PronunciationEvaluator {
             combinations = next;
         }
         return combinations.isEmpty() ? List.of(trimmed) : combinations;
+    }
+
+    /**
+     * Removes whitespace immediately preceding or following {@code '/'} delimiters in linear time,
+     * avoiding polynomial regular expression backtracking on whitespace-heavy inputs.
+     *
+     * @param text input pinyin text
+     * @return normalized text with spaces around slashes removed
+     */
+    private static String normalizeSpacesAroundSlashes(String text) {
+        StringBuilder sb = new StringBuilder(text.length());
+        int i = 0;
+        int len = text.length();
+        while (i < len) {
+            char ch = text.charAt(i);
+            if (ch == '/') {
+                while (!sb.isEmpty() && Character.isWhitespace(sb.charAt(sb.length() - 1))) {
+                    sb.deleteCharAt(sb.length() - 1);
+                }
+                sb.append('/');
+                i++;
+                while (i < len && Character.isWhitespace(text.charAt(i))) {
+                    i++;
+                }
+            } else {
+                sb.append(ch);
+                i++;
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Strips leading and trailing non-letter, non-ASCII-digit code points in linear time using
+     * two-pointer Unicode code-point scanning.
+     *
+     * @param text raw token text
+     * @return trimmed token without edge punctuation
+     */
+    private static String stripEdgePunctuation(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end) {
+            int cp = text.codePointAt(start);
+            if (isLetterOrAsciiDigit(cp)) {
+                break;
+            }
+            start += Character.charCount(cp);
+        }
+        while (end > start) {
+            int cp = text.codePointBefore(end);
+            if (isLetterOrAsciiDigit(cp)) {
+                break;
+            }
+            end -= Character.charCount(cp);
+        }
+        return (start == 0 && end == text.length()) ? text : text.substring(start, end);
+    }
+
+    /**
+     * Checks whether a Unicode code point is a letter or an ASCII digit ({@code '0'..'9'}).
+     *
+     * @param codePoint Unicode code point to classify
+     * @return {@code true} if the code point matches {@code \p{L}} or {@code [0-9]}
+     */
+    private static boolean isLetterOrAsciiDigit(int codePoint) {
+        return Character.isLetter(codePoint) || (codePoint >= '0' && codePoint <= '9');
     }
 
     /**

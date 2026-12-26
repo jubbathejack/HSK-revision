@@ -9,6 +9,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Security
+- **Linear-Time Pinyin Parsing (`java/polynomial-redos`, CWE-1333)** (`PronunciationEvaluator`, `PronunciationEvaluatorTest`): Replaced backtracking regexes (`\s*/\s*` and `EDGE_PUNCTUATION`) in `expandPinyinOptions()` with linear-time character and Unicode code-point scans (`normalizeSpacesAroundSlashes`, `stripEdgePunctuation`) plus regression tests against adversarial whitespace and punctuation inputs.
+- **Exception-to-DOM Hardening (`js/xss-through-exception`, CWE-79)** (`app.js`, `lessons.js`, `tone-calibration.js`, `analytics.js`, `mock-exam.js`, `notes.js`, `profiles.js`, `srs-controls.js`, `wordlists.js`, `sw.js`): Hardened `el()` across all 7 frontend modules to require `child instanceof Node` before `appendChild()` (coercing all other values to text nodes), routed caught exception messages directly through `.textContent` via `textEl()`/`makeTextEl()`, and bumped the offline PWA Service Worker cache version to `hsk-pwa-v10`.
+
 ## [0.5.0] - 2026-12-26
 
 ### Added

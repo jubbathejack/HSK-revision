@@ -102,6 +102,15 @@ export function createLessonsController(deps) {
     return document.getElementById('lessons-root');
   }
 
+  function makeTextEl(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) {
+      node.className = className;
+    }
+    node.textContent = String(text ?? '');
+    return node;
+  }
+
   function isLessonsTabActive() {
     const panel = document.getElementById('tab-lessons');
     return Boolean(panel && panel.classList.contains('active'));
@@ -854,7 +863,10 @@ export function createLessonsController(deps) {
       className: state.enrollFeedbackText
         ? `feedback-banner ${state.enrollFeedbackOk ? 'ok' : 'bad'}`
         : 'feedback-banner',
-    }, state.enrollFeedbackText ? [state.enrollFeedbackText] : []);
+    }, []);
+    if (state.enrollFeedbackText) {
+      enrollFeedback.textContent = state.enrollFeedbackText;
+    }
 
     const enrollBox = el('details', { className: 'card lesson-enroll-box' }, [
       el('summary', { className: 'lesson-enroll-summary' }, [
@@ -1425,7 +1437,7 @@ export function createLessonsController(deps) {
       });
       renderPlayer();
     } catch (err) {
-      openModal('Quiz Error', el('p', { className: 'muted' }, [err.message]));
+      openModal('Quiz Error', makeTextEl('p', 'muted', err?.message || 'Could not start checkpoint quiz.'));
     }
   }
 
@@ -1446,7 +1458,7 @@ export function createLessonsController(deps) {
       }
       renderPlayer();
     } catch (err) {
-      openModal('Quiz Submission Error', el('p', { className: 'muted' }, [err.message]));
+      openModal('Quiz Submission Error', makeTextEl('p', 'muted', err?.message || 'Could not submit quiz.'));
     }
   }
 
@@ -1656,7 +1668,7 @@ export function createLessonsController(deps) {
       const root = getRoot();
       if (root) {
         clearNode(root);
-        root.appendChild(el('p', { className: 'muted' }, [err.message]));
+        root.appendChild(makeTextEl('p', 'muted', err?.message || 'Could not load lessons.'));
       }
     }),
     onTabActivated: () => {
@@ -1674,7 +1686,7 @@ export function createLessonsController(deps) {
       const root = getRoot();
       if (root) {
         clearNode(root);
-        root.appendChild(el('p', { className: 'muted' }, [err.message]));
+        root.appendChild(makeTextEl('p', 'muted', err?.message || 'Could not load lessons.'));
       }
     }),
   };

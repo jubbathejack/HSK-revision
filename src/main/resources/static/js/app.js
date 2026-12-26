@@ -121,12 +121,28 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (typeof child === 'string' || typeof child === 'number') {
-      node.appendChild(document.createTextNode(String(child)));
-    } else {
+    if (child instanceof Node) {
       node.appendChild(child);
+    } else {
+      node.appendChild(document.createTextNode(String(child)));
     }
   }
+  return node;
+}
+
+/**
+ * Builds a DOM element whose text is assigned strictly via textContent.
+ * @param {string} tag
+ * @param {string} className
+ * @param {unknown} text
+ * @returns {HTMLElement}
+ */
+function textEl(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  node.textContent = String(text ?? '');
   return node;
 }
 
@@ -342,7 +358,7 @@ function switchTab(tabName) {
       loadFlashcardSession().catch((err) => {
         const stage = document.getElementById('srs-stage');
         clearNode(stage);
-        stage.appendChild(el('p', { className: 'muted' }, [err.message]));
+        stage.appendChild(textEl('p', 'muted', err?.message || 'Could not load flashcards.'));
       });
     }
   } else if (tabName === 'handwriting' && !hwState.loadedOnce) {
@@ -475,7 +491,7 @@ async function showWordLookupModal(word) {
 
     openModal(`Lookup: ${word}`, container);
   } catch (err) {
-    openModal('Lookup Error', el('p', { className: 'muted' }, [err.message]));
+    openModal('Lookup Error', textEl('p', 'muted', err?.message || 'Lookup failed.'));
   }
 }
 
@@ -616,7 +632,7 @@ async function openEntryDetailModal(entryId) {
 
     openModal(detail.simplified, container);
   } catch (err) {
-    openModal('Error', el('p', { className: 'muted' }, [err.message]));
+    openModal('Error', textEl('p', 'muted', err?.message || 'Could not load entry.'));
   }
 }
 
@@ -1923,9 +1939,7 @@ async function startQuiz() {
     const stage = document.getElementById('quiz-stage');
     if (stage) {
       clearNode(stage);
-      stage.appendChild(el('div', { className: 'feedback-banner bad' }, [
-        err.message || 'Could not start quiz.',
-      ]));
+      stage.appendChild(textEl('div', 'feedback-banner bad', err?.message || 'Could not start quiz.'));
     }
     showToast(err.message || 'Could not start quiz.', 'error');
   }
@@ -2429,7 +2443,7 @@ async function loadProgress() {
       openModal('Backup Restored', el('p', {}, [restoreMsg]));
     } catch (err) {
       showToast(err.message || 'Backup import failed.', 'error');
-      openModal('Import Failed', el('p', { className: 'muted' }, [err.message]));
+      openModal('Import Failed', textEl('p', 'muted', err?.message || 'Backup import failed.'));
     }
   });
 
