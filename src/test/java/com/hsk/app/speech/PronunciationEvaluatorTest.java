@@ -133,6 +133,37 @@ class PronunciationEvaluatorTest {
     }
 
     @Test
+    void handlesAdversarialWhitespaceAndPunctuationInExpectedPinyin() {
+        when(repository.findWordPinyinNumbered("谁")).thenReturn(Optional.of("shei2 shui2"));
+        when(repository.findWordPinyinNumbered("水")).thenReturn(Optional.of("shui3"));
+
+        float[] singleRising = buildSingleTone(16_000, t -> 155.0 + 95.0 * t);
+        ValidatedAudio singleAudio = new ValidatedAudio(singleRising, 16_000, 1.0, 0.25, false, List.of());
+        RecognitionResult shuiRec = new RecognitionResult("水", List.of(new RecognitionToken("水", 0.0f, 0.5f)));
+
+        String adversarialSlashes = " ".repeat(20_000) + "shéi" + " / ".repeat(100) + "shuí" + "？".repeat(20_000);
+        long startNanos = System.nanoTime();
+        SpeechEvaluateResponse slashRes = evaluator.evaluate(
+                "entry", 99L, null, "谁", adversarialSlashes, singleAudio, shuiRec);
+        long slashElapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertTrue(slashRes.passed(), "Expected pass for adversarial slash input");
+        assertEquals("shuí", slashRes.expectedPinyin());
+        assertTrue(slashElapsedMs < 2_000L, "Slash normalization should run in linear time, took "
+                + slashElapsedMs + " ms");
+
+        String adversarialPunct = "！".repeat(20_000) + "shéi" + "？".repeat(20_000);
+        RecognitionResult sheiRec = new RecognitionResult("谁", List.of(new RecognitionToken("谁", 0.0f, 0.5f)));
+        startNanos = System.nanoTime();
+        SpeechEvaluateResponse punctRes = evaluator.evaluate(
+                "entry", 99L, null, "谁", adversarialPunct, singleAudio, sheiRec);
+        long punctElapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertTrue(punctRes.passed(), "Expected pass for adversarial punctuation input");
+        assertEquals("shéi", punctRes.expectedPinyin());
+        assertTrue(punctElapsedMs < 2_000L, "Edge punctuation stripping should run in linear time, took "
+                + punctElapsedMs + " ms");
+    }
+
+    @Test
     void appliesPhraseAndProfileCalibrationFromExtractedNativeReference() {
         when(repository.findWordPinyinNumbered("你好")).thenReturn(Optional.of("ni3 hao3"));
         when(repository.findWordPinyinNumbered("没有")).thenReturn(Optional.of("mei2 you3"));

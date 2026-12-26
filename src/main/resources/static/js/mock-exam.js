@@ -42,10 +42,10 @@ function el(tag, attrs = {}, children = []) {
     if (child === undefined || child === null) {
       continue;
     }
-    if (typeof child === 'string' || typeof child === 'number') {
-      node.appendChild(document.createTextNode(String(child)));
-    } else {
+    if (child instanceof Node) {
       node.appendChild(child);
+    } else {
+      node.appendChild(document.createTextNode(String(child)));
     }
   }
   return node;
