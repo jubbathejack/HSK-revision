@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v12';
+const CACHE_VERSION = 'hsk-pwa-v13';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -43,6 +43,9 @@ const APP_SHELL_ASSETS = [
   '/styles.css',
   '/manifest.webmanifest',
   '/icon.svg',
+  '/apple-touch-icon.png',
+  '/icon-192.png',
+  '/icon-512.png',
   '/fonts/LXGWWenKaiGB-Regular.woff2',
   '/js/analytics.js',
   '/js/api.js',
