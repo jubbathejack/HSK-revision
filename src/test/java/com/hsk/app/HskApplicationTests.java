@@ -160,13 +160,41 @@ class HskApplicationTests {
                 .andExpect(status().isOk())
                 .andExpect(header().string("ETag", appJsEtag));
 
-        for (String path : List.of("/styles.css", "/index.html", "/sw.js")) {
+        for (String path : List.of(
+                "/styles.css",
+                "/index.html",
+                "/sw.js",
+                "/manifest.webmanifest",
+                "/apple-touch-icon.png",
+                "/icon-192.png",
+                "/icon-512.png")) {
             mockMvc.perform(get(path))
                     .andExpect(status().isOk())
                     .andExpect(header().exists("ETag"))
                     .andExpect(header().string("Cache-Control", org.hamcrest.Matchers.containsString("no-cache")))
                     .andExpect(header().doesNotExist("Last-Modified"));
         }
+
+        byte[] pngMagic = new byte[]{(byte) 0x89, 'P', 'N', 'G'};
+        for (String iconPath : List.of("/apple-touch-icon.png", "/icon-192.png", "/icon-512.png")) {
+            byte[] pngBytes = mockMvc.perform(get(iconPath))
+                    .andExpect(status().isOk())
+                    .andExpect(header().string("Content-Type", org.hamcrest.Matchers.containsString("image/png")))
+                    .andReturn()
+                    .getResponse()
+                    .getContentAsByteArray();
+            assertArrayEquals(pngMagic, Arrays.copyOf(pngBytes, 4));
+        }
+
+        mockMvc.perform(get("/index.html"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("rel=\"apple-touch-icon\"")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/apple-touch-icon.png")));
+
+        mockMvc.perform(get("/manifest.webmanifest"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/icon-192.png")))
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("/icon-512.png")));
     }
 
     @Test
