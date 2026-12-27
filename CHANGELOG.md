@@ -9,6 +9,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-27
+
+### Fixed
+- **iOS/iPadOS Home Screen App Icon** (`apple-touch-icon.png`, `icon-192.png`, `icon-512.png`, `data-prep/build_icons.py`, `index.html`, `manifest.webmanifest`, `sw.js`, `StaticAssetCacheConfig`, `nginx.conf.example`): Added opaque raster PNG icons rendered with the bundled `LXGW WenKai GB` font (`180×180`, `192×192`, `512×512`) and linked `apple-touch-icon` and `apple-mobile-web-app-title` so iOS Home Screen installs display the `汉` seal icon instead of a generic "H" monogram; added PNG ETag caching, bumped the offline PWA Service Worker cache to `hsk-pwa-v13`, and documented the optional NGINX Basic Auth icon/manifest exemption.
+
 ## [0.5.2] - 2026-12-26
 
 ### Security

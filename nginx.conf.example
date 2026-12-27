@@ -11,6 +11,17 @@ server {
     # Optional LAN access protection via HTTP Basic Auth:
     # auth_basic "HSK 3.0 Practice";
     # auth_basic_user_file /etc/nginx/.htpasswd;
+    #
+    # If Basic Auth is enabled above, allow iOS/iPadOS Home Screen icon & manifest
+    # fetchers to retrieve these public static files without triggering a 401 fallback:
+    # location ~ ^/(apple-touch-icon\.png|icon-192\.png|icon-512\.png|icon\.svg|manifest\.webmanifest)$ {
+    #     auth_basic off;
+    #     proxy_pass http://hsk-revision:8080;
+    #     proxy_http_version 1.1;
+    #     proxy_set_header Host $http_host;
+    #     proxy_set_header X-Forwarded-Proto $scheme;
+    #     proxy_set_header Authorization "";
+    # }
 
     # Allow bounded 16 kHz mono WAV speech evaluation uploads (up to 1.5 MiB WAV)
     client_max_body_size 2m;

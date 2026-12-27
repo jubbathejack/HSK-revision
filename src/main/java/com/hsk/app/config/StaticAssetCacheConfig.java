@@ -43,6 +43,9 @@ public class StaticAssetCacheConfig {
                 "/styles.css",
                 "/manifest.webmanifest",
                 "/icon.svg",
+                "/apple-touch-icon.png",
+                "/icon-192.png",
+                "/icon-512.png",
                 "/sw.js",
                 "/js/*",
                 "/fonts/*");
