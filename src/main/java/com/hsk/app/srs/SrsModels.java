@@ -56,7 +56,7 @@ public final class SrsModels {
      */
     public record WordEnrollRequest(
             @NotNull @Min(1) Long entryId,
-            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> facets,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> facets,
             Boolean replaceFacets,
             @Valid MinedContextDto minedContext) {
     }
@@ -131,13 +131,13 @@ public final class SrsModels {
      * @param entryId optional single HSK entry ID
      * @param level optional HSK level ({@code 1..9}) when bulk-enrolling a level
      * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
-     *                 {@code listening}, {@code speaking}, or {@code cloze})
+     *                 {@code listening}, {@code speaking}, {@code cloze}, or {@code tone_draw})
      * @param listId optional custom word list ID when bulk-enrolling a saved list
      */
     public record EnrollRequest(
             Long entryId,
             @Min(1) @Max(9) Integer level,
-            @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType,
+            @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String cardType,
             @Min(1) Long listId) {
     }
 
@@ -149,7 +149,7 @@ public final class SrsModels {
      */
     public record BatchEnrollRequest(
             @NotEmpty @Size(max = 100) List<@NotNull @Min(1) Long> entryIds,
-            @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType) {
+            @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String cardType) {
     }
 
     /**
@@ -167,7 +167,7 @@ public final class SrsModels {
      * @param cardId SRS card ID
      * @param entryId linked HSK entry ID
      * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
-     *                 {@code listening}, {@code speaking}, or {@code cloze})
+     *                 {@code listening}, {@code speaking}, {@code cloze}, or {@code tone_draw})
      * @param state current SRS state
      * @param intervalDays current scheduled interval in days
      * @param easeFactor current SM-2 ease factor
@@ -607,7 +607,7 @@ public final class SrsModels {
             Boolean burySiblings,
             @Min(0) @Max(6) Integer rolloverHour,
             @Min(-720) @Max(840) Integer timezoneOffsetMinutes,
-            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> defaultFacets,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> defaultFacets,
             @DecimalMin("0.70") @DecimalMax("0.97") Double desiredRetention) {
 
         /**

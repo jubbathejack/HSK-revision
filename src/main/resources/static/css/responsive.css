@@ -1135,4 +1135,48 @@ dialog.canvas-settings-dialog {
   .lookup-sheet-actions .btn {
     min-height: 44px;
   }
+
+  .tone-canvas-frame {
+    width: min(280px, calc(100vw - 4rem));
+  }
+
+  .tone-quick-btn,
+  .tone-syllable-chip {
+    min-height: 44px;
+  }
+
+  .worksheet-practice-row {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+
+  .multi-char-writer .hw-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .multi-char-writer .hw-actions .btn {
+    flex: 0 1 auto;
+    min-height: 44px;
+    padding: 8px 12px;
+    white-space: nowrap;
+  }
+
+  .hw-header-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .hw-header-controls .mode-toggle {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+    gap: 6px;
+  }
+
+  .hw-header-controls .mode-toggle .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
 }

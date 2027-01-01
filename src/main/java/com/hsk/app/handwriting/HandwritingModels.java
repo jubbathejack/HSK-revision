@@ -61,6 +61,7 @@ public final class HandwritingModels {
      * @param audioClipKey deterministic offline audio clip key for the primary reading, or {@code null}
      * @param etymology Make Me a Hanzi etymological breakdown, or {@code null} if unavailable
      * @param strokeComponents top-level IDS component index per stroke ({@code -1} if unmatched)
+     * @param weakStrokeIndices historically most-missed zero-based stroke indices for the active profile
      */
     public record CharacterPracticeDto(
             String character,
@@ -73,10 +74,32 @@ public final class HandwritingModels {
             List<List<PointDto>> medians,
             String audioClipKey,
             EtymologyDto etymology,
-            List<Integer> strokeComponents) {
+            List<Integer> strokeComponents,
+            List<Integer> weakStrokeIndices) {
 
         /**
-         * Backward-compatible constructor omitting etymology and stroke-component mapping.
+         * Compact constructor normalizing optional lists to immutable empty lists.
+         *
+         * @param character single UTF-8 CJK character
+         * @param firstHskLevel lowest HSK 3.0 level containing this character, or {@code null}
+         * @param strokeCount expected number of strokes
+         * @param radical Kangxi radical
+         * @param decomposition IDS structural decomposition
+         * @param pinyin list of character readings
+         * @param svgPaths Make Me a Hanzi SVG path strings
+         * @param medians canonical stroke median polylines
+         * @param audioClipKey deterministic offline audio clip key, or {@code null}
+         * @param etymology Make Me a Hanzi etymological breakdown, or {@code null}
+         * @param strokeComponents top-level IDS component index per stroke
+         * @param weakStrokeIndices historically missed stroke indices
+         */
+        public CharacterPracticeDto {
+            strokeComponents = strokeComponents == null ? List.of() : List.copyOf(strokeComponents);
+            weakStrokeIndices = weakStrokeIndices == null ? List.of() : List.copyOf(weakStrokeIndices);
+        }
+
+        /**
+         * Backward-compatible constructor omitting etymology, stroke-component mapping, and weak stroke indices.
          *
          * @param character single UTF-8 CJK character
          * @param firstHskLevel lowest HSK 3.0 level containing this character, or {@code null}
@@ -99,7 +122,38 @@ public final class HandwritingModels {
                 List<List<PointDto>> medians,
                 String audioClipKey) {
             this(character, firstHskLevel, strokeCount, radical, decomposition,
-                    pinyin, svgPaths, medians, audioClipKey, null, List.of());
+                    pinyin, svgPaths, medians, audioClipKey, null, List.of(), List.of());
+        }
+
+        /**
+         * Backward-compatible constructor omitting weak stroke indices.
+         *
+         * @param character single UTF-8 CJK character
+         * @param firstHskLevel lowest HSK 3.0 level containing this character, or {@code null}
+         * @param strokeCount expected number of strokes
+         * @param radical Kangxi radical
+         * @param decomposition IDS structural decomposition
+         * @param pinyin list of character readings
+         * @param svgPaths Make Me a Hanzi SVG path strings
+         * @param medians canonical stroke median polylines
+         * @param audioClipKey deterministic offline audio clip key, or {@code null}
+         * @param etymology Make Me a Hanzi etymological breakdown, or {@code null}
+         * @param strokeComponents top-level IDS component index per stroke
+         */
+        public CharacterPracticeDto(
+                String character,
+                Integer firstHskLevel,
+                int strokeCount,
+                String radical,
+                String decomposition,
+                List<String> pinyin,
+                List<String> svgPaths,
+                List<List<PointDto>> medians,
+                String audioClipKey,
+                EtymologyDto etymology,
+                List<Integer> strokeComponents) {
+            this(character, firstHskLevel, strokeCount, radical, decomposition,
+                    pinyin, svgPaths, medians, audioClipKey, etymology, strokeComponents, List.of());
         }
     }
 
@@ -195,11 +249,27 @@ public final class HandwritingModels {
      * @param character target single UTF-8 CJK character
      * @param mode practice mode ({@code guided} or {@code freehand})
      * @param strokes ordered list of strokes drawn by the learner
+     * @param missedStrokeIndices optional zero-based stroke indices missed during live client-side retries
      */
     public record HandwritingEvaluateRequest(
             @NotBlank @Size(min = 1, max = 4) String character,
             @NotBlank @Pattern(regexp = "guided|freehand") String mode,
-            @NotEmpty @Size(min = 1, max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>> strokes) {
+            @NotEmpty @Size(min = 1, max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>> strokes,
+            @Size(max = 64) List<@Min(0) @Max(63) Integer> missedStrokeIndices) {
+
+        /**
+         * Backward-compatible constructor omitting client-reported missed stroke indices.
+         *
+         * @param character target single UTF-8 CJK character
+         * @param mode practice mode ({@code guided} or {@code freehand})
+         * @param strokes ordered list of strokes drawn by the learner
+         */
+        public HandwritingEvaluateRequest(
+                String character,
+                String mode,
+                List<List<PointDto>> strokes) {
+            this(character, mode, strokes, List.of());
+        }
     }
 
     /**

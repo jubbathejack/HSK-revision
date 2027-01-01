@@ -152,7 +152,7 @@ public class SrsController {
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
-     *                 {@code dictation}, {@code listening}, {@code speaking}, or {@code cloze})
+     *                 {@code dictation}, {@code listening}, {@code speaking}, {@code cloze}, or {@code tone_draw})
      * @param dueLimit optional explicit maximum due cards to return
      * @param newLimit optional explicit maximum new cards to return
      * @param listId optional custom word list ID filter

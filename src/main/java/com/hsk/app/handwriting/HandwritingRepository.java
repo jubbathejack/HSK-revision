@@ -12,10 +12,13 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.TreeSet;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import tools.jackson.core.type.TypeReference;
@@ -561,7 +564,7 @@ public class HandwritingRepository {
     }
 
     /**
-     * Records a handwriting evaluation attempt in SQLite.
+     * Records a handwriting evaluation attempt in SQLite without per-stroke failure indices.
      *
      * @param character target character
      * @param mode practice mode ({@code guided} or {@code freehand})
@@ -579,10 +582,48 @@ public class HandwritingRepository {
             boolean orderMatched,
             double score,
             boolean passed) {
+        recordAttempt(character, mode, expectedStrokes, actualStrokes, orderMatched, score, passed, List.of());
+    }
+
+    /**
+     * Records a handwriting evaluation attempt in SQLite alongside optional failed zero-based
+     * stroke indices for weakness diagnostics.
+     *
+     * @param character target character
+     * @param mode practice mode ({@code guided} or {@code freehand})
+     * @param expectedStrokes expected stroke count
+     * @param actualStrokes submitted stroke count
+     * @param orderMatched whether strict stroke order matched
+     * @param score overall similarity score
+     * @param passed whether the attempt passed
+     * @param failedStrokeIndices zero-based stroke indices missed during this attempt
+     */
+    public void recordAttempt(
+            String character,
+            String mode,
+            int expectedStrokes,
+            int actualStrokes,
+            boolean orderMatched,
+            double score,
+            boolean passed,
+            List<Integer> failedStrokeIndices) {
+        String failedJson = null;
+        if (failedStrokeIndices != null && !failedStrokeIndices.isEmpty()) {
+            TreeSet<Integer> normalized = new TreeSet<>();
+            for (Integer idx : failedStrokeIndices) {
+                if (idx != null && idx >= 0 && idx < 64) {
+                    normalized.add(idx);
+                }
+            }
+            if (!normalized.isEmpty()) {
+                failedJson = objectMapper.writeValueAsString(List.copyOf(normalized));
+            }
+        }
         jdbcTemplate.update(
                 "INSERT INTO handwriting_attempts "
                         + "(profile_id, char_utf8, mode, stroke_count_expected, stroke_count_actual, "
-                        + "order_matched, score, passed, attempted_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        + "order_matched, score, passed, attempted_at, failed_stroke_indices_json) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 ProfileContext.currentProfileId(),
                 character,
                 mode,
@@ -591,7 +632,62 @@ public class HandwritingRepository {
                 orderMatched ? 1 : 0,
                 score,
                 passed ? 1 : 0,
-                Instant.now().toString());
+                Instant.now().toString(),
+                failedJson);
+    }
+
+    /**
+     * Finds the active profile's historically stubborn stroke indices for a character across its
+     * most recent 25 attempts containing failure diagnostics. Returns indices missed at least
+     * twice, ordered by frequency descending (tie-break index ascending), capped at 5 entries.
+     *
+     * @param character single UTF-8 CJK character
+     * @return immutable list of weak zero-based stroke indices
+     */
+    public List<Integer> findWeakStrokeIndices(String character) {
+        List<String> rows = jdbcTemplate.queryForList(
+                "SELECT failed_stroke_indices_json FROM handwriting_attempts "
+                        + "WHERE profile_id = ? AND char_utf8 = ? "
+                        + "AND failed_stroke_indices_json IS NOT NULL "
+                        + "ORDER BY id DESC LIMIT 25",
+                String.class,
+                ProfileContext.currentProfileId(),
+                character);
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Integer, Integer> counts = new HashMap<>();
+        for (String json : rows) {
+            if (json == null || json.isBlank()) {
+                continue;
+            }
+            try {
+                List<Integer> indices = objectMapper.readValue(json, new TypeReference<>() {
+                });
+                if (indices == null) {
+                    continue;
+                }
+                TreeSet<Integer> uniquePerAttempt = new TreeSet<>();
+                for (Integer idx : indices) {
+                    if (idx != null && idx >= 0 && idx < 64) {
+                        uniquePerAttempt.add(idx);
+                    }
+                }
+                for (Integer idx : uniquePerAttempt) {
+                    counts.merge(idx, 1, Integer::sum);
+                }
+            } catch (RuntimeException ignored) {
+                // Skip malformed legacy payloads defensively.
+            }
+        }
+        return counts.entrySet().stream()
+                .filter(entry -> entry.getValue() >= 2)
+                .sorted(Comparator.<Map.Entry<Integer, Integer>>comparingInt(Map.Entry::getValue)
+                        .reversed()
+                        .thenComparingInt(Map.Entry::getKey))
+                .limit(5)
+                .map(Map.Entry::getKey)
+                .toList();
     }
 
     /**

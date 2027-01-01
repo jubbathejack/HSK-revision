@@ -196,6 +196,26 @@ function ensureCanvasSettingsDialog() {
     return dialogEl;
   }
 
+  const FIDELITY_CAPTIONS = {
+    standard: 'Live stroke recognition with snapped calligraphy and adaptive 3-miss hints.',
+    raw: 'Live stroke recognition and hints active, keeping your authentic un-snapped ink.',
+    rawest: 'Pen-and-paper self-grade: no live checks, no snapping, and no auto-hints.',
+  };
+  const fidelityCaptionEl = el('div', { className: 'canvas-setting-desc muted fidelity-caption' }, [
+    FIDELITY_CAPTIONS.standard,
+  ]);
+  const fidelitySeg = buildSegmentedRow(
+    'Writing fidelity',
+    'Choose how strictly strokes are snapped and guided',
+    [
+      { value: 'standard', label: 'Standard' },
+      { value: 'raw', label: 'Raw Squigs' },
+      { value: 'rawest', label: 'Rawest Squigs' },
+    ],
+    (val) => updateCanvasSettings({ writingFidelity: val }),
+  );
+  fidelitySeg.row.append(fidelityCaptionEl);
+
   const liveRecRow = buildSwitchRow(
     'canvas-opt-live-rec',
     'Live stroke recognition',
@@ -312,6 +332,7 @@ function ensureCanvasSettingsDialog() {
     ]),
     el('div', { className: 'canvas-settings-body' }, [
       el('div', { className: 'canvas-settings-group-label' }, ['Writing Canvas']),
+      fidelitySeg.row,
       liveRecRow.row,
       snapRow.row,
       thinInkRow.row,
@@ -329,6 +350,13 @@ function ensureCanvasSettingsDialog() {
 
   syncControlsFn = () => {
     const s = getCanvasSettings();
+    const fidelity = s.writingFidelity || (s.liveStrokeRecognition ? (s.snapStrokes ? 'standard' : 'raw') : 'rawest');
+    for (const [val, btn] of fidelitySeg.buttons.entries()) {
+      const active = val === fidelity;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    fidelityCaptionEl.textContent = FIDELITY_CAPTIONS[fidelity] || FIDELITY_CAPTIONS.standard;
     liveRecRow.input.checked = Boolean(s.liveStrokeRecognition);
     snapRow.input.checked = Boolean(s.snapStrokes);
     thinInkRow.input.checked = Boolean(s.thinStylusInk);

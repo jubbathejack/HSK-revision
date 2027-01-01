@@ -732,7 +732,8 @@ public class SrsService {
             case "recall" -> Set.of("recognition", "listening", "cloze", "handwriting", "dictation");
             case "handwriting" -> Set.of("dictation", "recall", "recognition", "cloze");
             case "dictation" -> Set.of("handwriting", "recall", "recognition", "listening", "cloze");
-            case "speaking" -> Set.of("listening", "recognition", "cloze");
+            case "speaking" -> Set.of("listening", "recognition", "cloze", "tone_draw");
+            case "tone_draw" -> Set.of("speaking", "listening");
             default -> Set.of();
         };
     }
@@ -747,7 +748,8 @@ public class SrsService {
     private Set<String> crossSkillNudgeTargets(String cardType) {
         return switch (cardType == null ? "" : cardType) {
             case "handwriting", "dictation" -> Set.of("recognition", "cloze");
-            case "speaking" -> Set.of("listening", "recognition");
+            case "speaking" -> Set.of("listening", "recognition", "tone_draw");
+            case "tone_draw" -> Set.of("listening", "speaking");
             default -> Set.of();
         };
     }
@@ -931,7 +933,7 @@ public class SrsService {
         if ("recognition".equals(raw) || "recall".equals(raw)
                 || "handwriting".equals(raw) || "dictation".equals(raw)
                 || "listening".equals(raw) || "speaking".equals(raw)
-                || "cloze".equals(raw)) {
+                || "cloze".equals(raw) || "tone_draw".equals(raw)) {
             return raw;
         }
         if ("all".equals(raw) && "all".equals(fallback)) {
