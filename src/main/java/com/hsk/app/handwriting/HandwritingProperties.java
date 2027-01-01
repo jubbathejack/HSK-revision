@@ -27,6 +27,21 @@ public class HandwritingProperties {
     private String strokeAnimationMode = MODE_SMOOTH;
 
     /**
+     * Whether accepted strokes snap into crisp Make Me a Hanzi calligraphy glyphs by default.
+     */
+    private boolean snapStrokes = true;
+
+    /**
+     * Whether numbered start badges are shown on guided strokes by default.
+     */
+    private boolean showOrderNumbers = true;
+
+    /**
+     * Whether raw pen strokes render with thinner pressure-sensitive Apple Pencil widths by default.
+     */
+    private boolean thinStylusInk = false;
+
+    /**
      * Constructs handwriting properties with default values.
      */
     public HandwritingProperties() {
@@ -49,6 +64,60 @@ public class HandwritingProperties {
      */
     public void setStrokeAnimationMode(String strokeAnimationMode) {
         this.strokeAnimationMode = strokeAnimationMode;
+    }
+
+    /**
+     * Returns whether accepted strokes snap to crisp calligraphy glyphs by default.
+     *
+     * @return {@code true} when stroke snapping is enabled by default
+     */
+    public boolean isSnapStrokes() {
+        return snapStrokes;
+    }
+
+    /**
+     * Sets whether accepted strokes snap to crisp calligraphy glyphs by default.
+     *
+     * @param snapStrokes stroke snapping default flag
+     */
+    public void setSnapStrokes(boolean snapStrokes) {
+        this.snapStrokes = snapStrokes;
+    }
+
+    /**
+     * Returns whether stroke-order number badges are shown by default.
+     *
+     * @return {@code true} when stroke-order numbers are shown by default
+     */
+    public boolean isShowOrderNumbers() {
+        return showOrderNumbers;
+    }
+
+    /**
+     * Sets whether stroke-order number badges are shown by default.
+     *
+     * @param showOrderNumbers order-number visibility default flag
+     */
+    public void setShowOrderNumbers(boolean showOrderNumbers) {
+        this.showOrderNumbers = showOrderNumbers;
+    }
+
+    /**
+     * Returns whether thinner stylus ink is enabled by default for raw strokes.
+     *
+     * @return {@code true} when thin stylus ink is enabled by default
+     */
+    public boolean isThinStylusInk() {
+        return thinStylusInk;
+    }
+
+    /**
+     * Sets whether thinner stylus ink is enabled by default for raw strokes.
+     *
+     * @param thinStylusInk thin stylus ink default flag
+     */
+    public void setThinStylusInk(boolean thinStylusInk) {
+        this.thinStylusInk = thinStylusInk;
     }
 
     /**

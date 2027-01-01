@@ -134,10 +134,18 @@ class HskApplicationTests {
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
 
+        mockMvc.perform(get("/js/canvas-settings.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
         mockMvc.perform(get("/api/handwriting/config"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.strokeAnimationMode").value("smooth"))
-                .andExpect(jsonPath("$.smoothStrokeAnimation").value(true));
+                .andExpect(jsonPath("$.smoothStrokeAnimation").value(true))
+                .andExpect(jsonPath("$.snapStrokes").value(true))
+                .andExpect(jsonPath("$.showOrderNumbers").value(true))
+                .andExpect(jsonPath("$.thinStylusInk").value(false));
 
         byte[] woff2Bytes = mockMvc.perform(get("/fonts/LXGWWenKaiGB-Regular.woff2"))
                 .andExpect(status().isOk())

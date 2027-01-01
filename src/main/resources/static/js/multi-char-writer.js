@@ -1,5 +1,6 @@
 import { apiRequest } from './api.js';
-import { HanziCanvas } from './canvas.js';
+import { createCanvasSettingsButton } from './canvas-settings.js';
+import { HanziCanvas, getCanvasSettings } from './canvas.js';
 
 const AUTO_ADVANCE_STORAGE_KEY = 'hsk-hw-auto-advance-ms';
 const AUTO_ADVANCE_PRESETS = [0, 800, 1400];
@@ -210,11 +211,20 @@ function createVerifyWriter(el, options) {
     };
   };
 
-  const gridBtn = el('button', { type: 'button', className: 'btn secondary small' }, ['Grid: 米']);
+  const formatGridLabel = (style) => (style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off');
+  const gridBtn = el('button', { type: 'button', className: 'btn secondary small' }, [formatGridLabel(getCanvasSettings().gridStyle)]);
   gridBtn.addEventListener('click', () => {
     const style = canvas.cycleGrid();
-    gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+    gridBtn.textContent = formatGridLabel(style);
   });
+  const syncGridBtn = () => {
+    if (!gridBtn.isConnected) {
+      window.removeEventListener('hsk:canvas-settings-changed', syncGridBtn);
+      return;
+    }
+    gridBtn.textContent = formatGridLabel(getCanvasSettings().gridStyle);
+  };
+  window.addEventListener('hsk:canvas-settings-changed', syncGridBtn);
 
   const animateBtn = el('button', {
     type: 'button',
@@ -365,6 +375,13 @@ function createVerifyWriter(el, options) {
       });
       if (disposed) return;
 
+      if ((res.passed || revealed) && canvas.svgPaths.length === 0) {
+        const data = await ensureCharData(slot.char);
+        if (!disposed && data && activeIndex === slots.indexOf(slot)) {
+          canvas.setCharacterGeometry(data);
+        }
+      }
+
       for (const fb of (res.strokeResults || [])) {
         canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
       }
@@ -417,6 +434,9 @@ function createVerifyWriter(el, options) {
     }
   };
 
+  const settingsBtn = createCanvasSettingsButton(el);
+  settingsBtn.classList.add('small');
+
   const actions = el('div', { className: 'hw-actions' }, [
     el('button', {
       type: 'button',
@@ -453,6 +473,7 @@ function createVerifyWriter(el, options) {
     }, ['Check Char']),
     nextBtn,
     createAutoAdvanceToggle(el),
+    settingsBtn,
   ]);
 
   if (totalCount > 1) {
@@ -636,11 +657,20 @@ function createCaptureWriter(el, options) {
     refreshChrome();
   };
 
-  const gridBtn = el('button', { type: 'button', className: 'btn secondary' }, ['Grid: 米']);
+  const formatGridLabel = (style) => (style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off');
+  const gridBtn = el('button', { type: 'button', className: 'btn secondary' }, [formatGridLabel(getCanvasSettings().gridStyle)]);
   gridBtn.addEventListener('click', () => {
     const style = canvas.cycleGrid();
-    gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+    gridBtn.textContent = formatGridLabel(style);
   });
+  const syncGridBtn = () => {
+    if (!gridBtn.isConnected) {
+      window.removeEventListener('hsk:canvas-settings-changed', syncGridBtn);
+      return;
+    }
+    gridBtn.textContent = formatGridLabel(getCanvasSettings().gridStyle);
+  };
+  window.addEventListener('hsk:canvas-settings-changed', syncGridBtn);
 
   const actions = el('div', { className: 'hw-actions' }, [
     el('button', {
@@ -666,6 +696,7 @@ function createCaptureWriter(el, options) {
       },
     }, ['Clear']),
     gridBtn,
+    createCanvasSettingsButton(el),
     prevBtn,
     nextBtn,
     submitBtn,
