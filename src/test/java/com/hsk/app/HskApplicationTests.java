@@ -144,7 +144,6 @@ class HskApplicationTests {
                 .andExpect(jsonPath("$.strokeAnimationMode").value("smooth"))
                 .andExpect(jsonPath("$.smoothStrokeAnimation").value(true))
                 .andExpect(jsonPath("$.snapStrokes").value(true))
-                .andExpect(jsonPath("$.showOrderNumbers").value(true))
                 .andExpect(jsonPath("$.thinStylusInk").value(false));
 
         byte[] woff2Bytes = mockMvc.perform(get("/fonts/LXGWWenKaiGB-Regular.woff2"))

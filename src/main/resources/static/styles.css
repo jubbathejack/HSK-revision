@@ -63,9 +63,6 @@
   --canvas-guide-done: rgba(31, 122, 76, 0.14);
   --canvas-guide-next: rgba(180, 43, 35, 0.25);
   --canvas-guide-anim: rgba(180, 43, 35, 0.72);
-  --canvas-dot: #c0392b;
-  --canvas-dot-text: #ffffff;
-  --canvas-dir: #c0392b;
   --stroke-comp-0: rgba(37, 99, 235, 0.44);
   --stroke-comp-1: rgba(217, 119, 6, 0.48);
   --stroke-comp-2: rgba(5, 150, 105, 0.44);
@@ -142,9 +139,6 @@
     --canvas-guide-done: rgba(74, 222, 128, 0.22);
     --canvas-guide-next: rgba(224, 90, 80, 0.32);
     --canvas-guide-anim: rgba(224, 90, 80, 0.80);
-    --canvas-dot: #e04f44;
-    --canvas-dot-text: #ffffff;
-    --canvas-dir: #e86b61;
     --stroke-comp-0: rgba(96, 165, 250, 0.56);
     --stroke-comp-1: rgba(251, 191, 36, 0.58);
     --stroke-comp-2: rgba(52, 211, 153, 0.54);
@@ -218,9 +212,6 @@
   --canvas-guide-done: rgba(74, 222, 128, 0.22);
   --canvas-guide-next: rgba(224, 90, 80, 0.32);
   --canvas-guide-anim: rgba(224, 90, 80, 0.80);
-  --canvas-dot: #e04f44;
-  --canvas-dot-text: #ffffff;
-  --canvas-dir: #e86b61;
   --stroke-comp-0: rgba(96, 165, 250, 0.56);
   --stroke-comp-1: rgba(251, 191, 36, 0.58);
   --stroke-comp-2: rgba(52, 211, 153, 0.54);

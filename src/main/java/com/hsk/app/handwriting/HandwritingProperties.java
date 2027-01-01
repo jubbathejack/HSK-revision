@@ -32,11 +32,6 @@ public class HandwritingProperties {
     private boolean snapStrokes = true;
 
     /**
-     * Whether numbered start badges are shown on guided strokes by default.
-     */
-    private boolean showOrderNumbers = true;
-
-    /**
      * Whether raw pen strokes render with thinner pressure-sensitive Apple Pencil widths by default.
      */
     private boolean thinStylusInk = false;
@@ -82,24 +77,6 @@ public class HandwritingProperties {
      */
     public void setSnapStrokes(boolean snapStrokes) {
         this.snapStrokes = snapStrokes;
-    }
-
-    /**
-     * Returns whether stroke-order number badges are shown by default.
-     *
-     * @return {@code true} when stroke-order numbers are shown by default
-     */
-    public boolean isShowOrderNumbers() {
-        return showOrderNumbers;
-    }
-
-    /**
-     * Sets whether stroke-order number badges are shown by default.
-     *
-     * @param showOrderNumbers order-number visibility default flag
-     */
-    public void setShowOrderNumbers(boolean showOrderNumbers) {
-        this.showOrderNumbers = showOrderNumbers;
     }
 
     /**
