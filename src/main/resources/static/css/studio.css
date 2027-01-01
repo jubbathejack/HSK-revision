@@ -1464,3 +1464,67 @@ body.zen-session-active.zen-mode-flashcards .srs-stage {
     transition: none;
   }
 }
+
+/* =========================================================
+   Phase 2B: 1T Context Cloze & Mined Sentence Callout
+   ========================================================= */
+.cloze-meta-row {
+  justify-content: center;
+  margin-bottom: 0.4rem;
+}
+
+.cloze-sentence {
+  font-family: var(--font-hanzi);
+  font-size: clamp(1.35rem, 3.2vw, 1.85rem);
+  line-height: 1.7;
+  text-align: center;
+  padding: 0.35rem 0.5rem;
+}
+
+.cloze-blank-chip {
+  display: inline-block;
+  min-width: 2.6ch;
+  padding: 0 0.45rem;
+  margin: 0 0.15rem;
+  border-bottom: 3px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-radius: 6px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.cloze-hint-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.45rem;
+}
+
+.cloze-hint-text {
+  margin: 0;
+  text-align: center;
+  max-width: 52ch;
+}
+
+.mined-context-box {
+  border-left: 4px solid var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.mined-sentence-zh {
+  font-family: var(--font-hanzi);
+  font-size: 1.25rem;
+  line-height: 1.65;
+}
+
+.mined-target-mark {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border-radius: 4px;
+  padding: 0 0.2rem;
+  font-weight: 700;
+}

@@ -560,20 +560,30 @@ export function createReaderController({
         onClick: async () => {
           mineBtn.disabled = true;
           try {
-            await apiRequest('/api/flashcards/enroll', {
+            await apiRequest('/api/flashcards/words/enroll', {
               method: 'POST',
-              body: JSON.stringify({ entryId: item.targetEntryId, cardType: 'recognition' }),
+              body: JSON.stringify({
+                entryId: item.targetEntryId,
+                facets: ['recognition', 'cloze'],
+                replaceFacets: false,
+                minedContext: {
+                  sentenceZh: item.sentenceText,
+                  sentenceEn: item.englishTranslation || null,
+                  audioClipKey: item.audioClipKey || null,
+                  sourceTitle: 'i+1 Reading Feed',
+                },
+              }),
             });
-            mineBtn.textContent = 'Mined ✓';
+            mineBtn.textContent = 'Mined 1T ✓';
             feedStatus.className = 'feedback-banner ok';
-            feedStatus.textContent = `Added "${item.targetWord}" to recognition flashcards.`;
+            feedStatus.textContent = `Mined "${item.targetWord}" with sentence context (recognition + cloze).`;
           } catch (err) {
             mineBtn.disabled = false;
             feedStatus.className = 'feedback-banner bad';
-            feedStatus.textContent = err.message || 'Could not enroll word.';
+            feedStatus.textContent = err.message || 'Could not mine word.';
           }
         },
-      }, ['Mine to Flashcards']);
+      }, ['+1T Mine']);
 
       const openBtn = el('button', {
         type: 'button',
@@ -665,6 +675,27 @@ export function createReaderController({
     return '';
   }
 
+  function extractSentenceForToken(tokens, targetIndex) {
+    const isBoundary = (text) => /[。！？!?\n]/.test(String(text || ''));
+    let start = targetIndex;
+    while (start > 0 && !isBoundary(tokens[start - 1].text)) {
+      start--;
+    }
+    let end = targetIndex;
+    while (end < tokens.length - 1 && !isBoundary(tokens[end].text)) {
+      end++;
+    }
+    let out = '';
+    for (let i = start; i <= end; i++) {
+      const piece = tokens[i].text || '';
+      if (piece === '\n') {
+        break;
+      }
+      out += piece;
+    }
+    return out.trim().slice(0, 380);
+  }
+
   function renderTokensOnly() {
     clearNode(passageHost);
     if (!lastAnalysis) {
@@ -675,8 +706,10 @@ export function createReaderController({
       : 'card reader-passage reader-prose';
     const passageCard = el('div', { className: surfaceClass });
     let currentParagraph = el('p', { className: 'reader-paragraph reader-prose-paragraph' });
+    const allTokens = lastAnalysis.tokens || [];
 
-    for (const token of (lastAnalysis.tokens || [])) {
+    for (let tokenIndex = 0; tokenIndex < allTokens.length; tokenIndex++) {
+      const token = allTokens[tokenIndex];
       if (token.text === '\n') {
         passageCard.appendChild(currentParagraph);
         currentParagraph = el('p', { className: 'reader-paragraph reader-prose-paragraph' });
@@ -705,12 +738,21 @@ export function createReaderController({
           ])
         : el('span', { className: 'reader-token-hanzi', lang: 'zh-Hans' }, [hanziNode]);
 
+      const sentenceZh = extractSentenceForToken(allTokens, tokenIndex);
       const btn = el('button', {
         type: 'button',
         className: classes,
         title: titleParts.join(' · '),
         onClick: () => {
           openLookupSheet(token.text, {
+            minedContext: sentenceZh
+              ? { sentenceZh, sourceTitle: 'Offline Reader' }
+              : null,
+            onWordStatusChanged: () => {
+              if (textareaEl && textareaEl.value.trim()) {
+                analyzePassage();
+              }
+            },
             onPracticeWrite,
             onNotify,
             onOpenFull: (word, entryId) => {

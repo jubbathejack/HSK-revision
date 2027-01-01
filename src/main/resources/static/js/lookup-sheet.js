@@ -76,15 +76,42 @@ function ensureEscapeListener() {
   });
 }
 
+const TIER_LABELS = {
+  unseen: 'Unseen',
+  seen: 'Seen',
+  learning: 'Learning',
+  familiar: 'Familiar',
+  mastered: 'Mastered',
+  burned: 'Burned',
+};
+
+/**
+ * Formats a unified word mastery tier token into a concise display label.
+ * @param {string | null | undefined} tier
+ * @returns {string}
+ */
+function formatTierLabel(tier) {
+  const key = String(tier || 'unseen').toLowerCase();
+  return TIER_LABELS[key] || 'Unseen';
+}
+
 /**
  * Renders a concise, non-modal docked lookup sheet (bottom sheet on mobile/portrait,
  * side card on desktop/landscape) so reading flow and background audio stay uninterrupted.
  *
  * @param {string} word
  * @param {{
+ *   minedContext?: {
+ *     sentenceZh?: string | null,
+ *     sentencePinyin?: string | null,
+ *     sentenceEn?: string | null,
+ *     audioClipKey?: string | null,
+ *     sourceTitle?: string | null
+ *   } | null,
  *   onOpenFull?: (word: string, entryId?: number | null) => void,
  *   onPracticeWrite?: (char: string) => void,
  *   onEnrolled?: (entryId: number) => void,
+ *   onWordStatusChanged?: (status: any) => void,
  *   onNotify?: (message: string, type?: string) => void
  * }} [options]
  * @returns {Promise<void>}
@@ -132,40 +159,136 @@ export async function openLookupSheet(word, options = {}) {
     const clipKey = primaryReading ? primaryReading.audioClipKey : null;
     const chars = Array.from(cleanWord).filter((ch) => /\p{Script=Han}/u.test(ch));
 
+    let wordStatus = null;
+    if (hskMatch) {
+      try {
+        wordStatus = await apiRequest(`/api/flashcards/words/${encodeURIComponent(hskMatch.id)}`);
+      } catch {
+        wordStatus = null;
+      }
+      if (reqId !== currentRequestSeq) return;
+    }
+
+    const minedContext = options.minedContext && options.minedContext.sentenceZh
+      ? {
+          sentenceZh: String(options.minedContext.sentenceZh).trim(),
+          sentencePinyin: options.minedContext.sentencePinyin || null,
+          sentenceEn: options.minedContext.sentenceEn || null,
+          audioClipKey: options.minedContext.audioClipKey || null,
+          sourceTitle: options.minedContext.sourceTitle || 'Offline Reader',
+        }
+      : null;
+
+    const tierPill = hskMatch
+      ? el('span', { className: `pill tier-pill tier-${(wordStatus && wordStatus.masteryTier) || (hskMatch.enrolledInSrs ? 'seen' : 'unseen')}` }, [
+          formatTierLabel((wordStatus && wordStatus.masteryTier) || (hskMatch.enrolledInSrs ? 'seen' : 'unseen')),
+        ])
+      : null;
+
     const headerMeta = [];
     if (hskMatch) {
       const levelLabel = hskMatch.hskLevel === 7 ? 'HSK 7–9' : `HSK ${hskMatch.hskLevel}`;
       headerMeta.push(el('span', { className: `badge hsk-${hskMatch.hskLevel}` }, [levelLabel]));
-      if (hskMatch.enrolledInSrs) {
-        headerMeta.push(el('span', { className: 'badge badge-srs' }, ['In SRS']));
-      }
+      if (tierPill) headerMeta.push(tierPill);
     } else if (cedictMatch) {
       headerMeta.push(el('span', { className: 'pill' }, ['CC-CEDICT']));
     }
 
+    const syncTierPill = (nextStatus) => {
+      if (!tierPill || !nextStatus) return;
+      const tier = String(nextStatus.masteryTier || 'unseen').toLowerCase();
+      tierPill.className = `pill tier-pill tier-${tier}`;
+      tierPill.textContent = formatTierLabel(tier);
+    };
+
     const actions = [];
     if (hskMatch) {
+      let isKnown = Boolean(wordStatus && wordStatus.markedKnown);
+      const hasMined = Boolean(minedContext);
+      const alreadyMinedCloze = Boolean(
+        wordStatus
+        && Array.isArray(wordStatus.enabledFacets)
+        && wordStatus.enabledFacets.includes('cloze'),
+      );
+      const studyLabel = hasMined
+        ? (alreadyMinedCloze ? 'Update 1T' : '+1T Mine')
+        : (wordStatus && wordStatus.enrolled && !isKnown ? 'In Study' : '+ Study');
+
+      const knownBtn = el('button', {
+        type: 'button',
+        className: `btn small ${isKnown ? 'primary' : 'secondary'}`,
+        'aria-pressed': isKnown ? 'true' : 'false',
+        onClick: async () => {
+          knownBtn.disabled = true;
+          try {
+            const nextStatus = await apiRequest(`/api/flashcards/words/${encodeURIComponent(hskMatch.id)}/known`, {
+              method: 'POST',
+              body: JSON.stringify({ known: !isKnown }),
+            });
+            wordStatus = nextStatus;
+            isKnown = Boolean(nextStatus && nextStatus.markedKnown);
+            knownBtn.textContent = isKnown ? 'Known ✓' : 'Mark Known';
+            knownBtn.className = `btn small ${isKnown ? 'primary' : 'secondary'}`;
+            knownBtn.setAttribute('aria-pressed', isKnown ? 'true' : 'false');
+            syncTierPill(nextStatus);
+            if (options.onWordStatusChanged) options.onWordStatusChanged(nextStatus);
+            if (options.onNotify) {
+              options.onNotify(
+                isKnown
+                  ? `Marked "${hskMatch.simplified}" as known.`
+                  : `Restored "${hskMatch.simplified}" to active study.`,
+                'success',
+              );
+            }
+          } catch (err) {
+            if (options.onNotify) options.onNotify(err.message || 'Could not update word status.', 'error');
+          } finally {
+            knownBtn.disabled = false;
+          }
+        },
+      }, [isKnown ? 'Known ✓' : 'Mark Known']);
+
       const enrollBtn = el('button', {
         type: 'button',
         className: 'btn primary small',
-        disabled: Boolean(hskMatch.enrolledInSrs),
         onClick: async () => {
           enrollBtn.disabled = true;
           try {
-            await apiRequest('/api/flashcards/enroll', {
+            const payload = {
+              entryId: hskMatch.id,
+              facets: hasMined ? ['recognition', 'cloze'] : null,
+              replaceFacets: false,
+              minedContext,
+            };
+            const nextStatus = await apiRequest('/api/flashcards/words/enroll', {
               method: 'POST',
-              body: JSON.stringify({ entryId: hskMatch.id, cardType: 'recognition' }),
+              body: JSON.stringify(payload),
             });
-            enrollBtn.textContent = 'Enrolled';
+            wordStatus = nextStatus;
+            isKnown = Boolean(nextStatus && nextStatus.markedKnown);
+            enrollBtn.textContent = hasMined ? 'Mined ✓' : 'Enrolled ✓';
+            knownBtn.textContent = isKnown ? 'Known ✓' : 'Mark Known';
+            knownBtn.className = `btn small ${isKnown ? 'primary' : 'secondary'}`;
+            knownBtn.setAttribute('aria-pressed', isKnown ? 'true' : 'false');
+            syncTierPill(nextStatus);
             if (options.onEnrolled) options.onEnrolled(hskMatch.id);
-            if (options.onNotify) options.onNotify(`Added "${hskMatch.simplified}" to SRS.`, 'success');
+            if (options.onWordStatusChanged) options.onWordStatusChanged(nextStatus);
+            if (options.onNotify) {
+              options.onNotify(
+                hasMined
+                  ? `Mined "${hskMatch.simplified}" with sentence context.`
+                  : `Added "${hskMatch.simplified}" to your study queue.`,
+                'success',
+              );
+            }
           } catch (err) {
             enrollBtn.disabled = false;
             if (options.onNotify) options.onNotify(err.message || 'Could not enroll word.', 'error');
           }
         },
-      }, [hskMatch.enrolledInSrs ? 'Enrolled' : '+ SRS']);
-      actions.push(enrollBtn);
+      }, [studyLabel]);
+
+      actions.push(enrollBtn, knownBtn);
     }
 
     if (chars.length > 0 && options.onPracticeWrite) {
@@ -214,13 +337,19 @@ export async function openLookupSheet(word, options = {}) {
         }, ['Close']),
       ]),
       el('p', { className: 'lookup-sheet-def' }, [displayDef]),
-      hskMatch && hskMatch.examplePhrase
+      minedContext
         ? el('div', { className: 'lookup-sheet-example muted' }, [
-            el('span', { lang: 'zh-Hans' }, [hskMatch.examplePhrase.chineseText]),
-            ' — ',
-            el('span', {}, [hskMatch.examplePhrase.englishTranslation]),
+            el('span', { className: 'pill reader-i1-pill' }, ['1T Context']),
+            ' ',
+            el('span', { lang: 'zh-Hans' }, [minedContext.sentenceZh]),
           ])
-        : null,
+        : (hskMatch && hskMatch.examplePhrase
+            ? el('div', { className: 'lookup-sheet-example muted' }, [
+                el('span', { lang: 'zh-Hans' }, [hskMatch.examplePhrase.chineseText]),
+                ' — ',
+                el('span', {}, [hskMatch.examplePhrase.englishTranslation]),
+              ])
+            : null),
       el('div', { className: 'lookup-sheet-footer' }, [
         audioSlot,
         el('div', { className: 'lookup-sheet-actions' }, actions),

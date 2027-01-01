@@ -5,8 +5,10 @@ import com.hsk.app.dictionary.DictionaryModels.ReadingDto;
 import com.hsk.app.dictionary.DictionaryRepository;
 import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.srs.SrsModels.CardStatusResponse;
+import com.hsk.app.srs.SrsModels.FacetCardSummaryDto;
 import com.hsk.app.srs.SrsModels.FlashcardItem;
 import com.hsk.app.srs.SrsModels.ManagedCardDto;
+import com.hsk.app.srs.SrsModels.MinedContextDto;
 import com.hsk.app.srs.SrsScheduler.CardSchedule;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -14,6 +16,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -25,10 +28,12 @@ import java.util.Optional;
 import java.util.Set;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * JDBC repository for enrolling, querying, managing, and updating spaced-repetition flashcards,
- * review logs, and per-profile SRS settings.
+ * unified word records, review logs, and per-profile SRS settings.
  */
 @Repository
 public class SrsRepository {
@@ -69,6 +74,32 @@ public class SrsRepository {
     public static final int DEFAULT_TIMEZONE_OFFSET_MINUTES = 0;
 
     /**
+     * Default facet list enrolled for newly mined or added vocabulary words.
+     */
+    public static final List<String> DEFAULT_FACETS = List.of("recognition");
+
+    /**
+     * Serialized JSON form of {@link #DEFAULT_FACETS}.
+     */
+    public static final String DEFAULT_FACETS_JSON = "[\"recognition\"]";
+
+    /**
+     * Default FSRS desired retention probability.
+     */
+    public static final double DEFAULT_DESIRED_RETENTION = 0.90;
+
+    /**
+     * Shared Jackson 3 mapper for encoding and decoding JSON facet arrays.
+     */
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
+
+    /**
+     * Allowed facet card mode whitelist.
+     */
+    private static final Set<String> VALID_FACETS = Set.of(
+            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze");
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
@@ -98,17 +129,26 @@ public class SrsRepository {
         long profileId = ProfileContext.currentProfileId();
         List<UserSettingsRow> rows = jdbcTemplate.query(
                 "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
-                        + "bury_siblings, rollover_hour, timezone_offset_minutes, updated_at "
+                        + "bury_siblings, rollover_hour, timezone_offset_minutes, default_facets_json, "
+                        + "desired_retention, updated_at "
                         + "FROM user_settings WHERE profile_id = ?",
-                (rs, rowNum) -> new UserSettingsRow(
-                        rs.getInt("daily_new_limit"),
-                        rs.getInt("daily_review_limit"),
-                        rs.getString("preferred_scheduler"),
-                        rs.getInt("leech_threshold"),
-                        rs.getInt("bury_siblings") != 0,
-                        rs.getInt("rollover_hour"),
-                        rs.getInt("timezone_offset_minutes"),
-                        rs.getString("updated_at")),
+                (rs, rowNum) -> {
+                    double rawRetention = rs.getDouble("desired_retention");
+                    double retention = rs.wasNull() || !Double.isFinite(rawRetention)
+                            ? DEFAULT_DESIRED_RETENTION
+                            : Math.clamp(rawRetention, 0.70, 0.97);
+                    return new UserSettingsRow(
+                            rs.getInt("daily_new_limit"),
+                            rs.getInt("daily_review_limit"),
+                            rs.getString("preferred_scheduler"),
+                            rs.getInt("leech_threshold"),
+                            rs.getInt("bury_siblings") != 0,
+                            rs.getInt("rollover_hour"),
+                            rs.getInt("timezone_offset_minutes"),
+                            parseFacetListJson(rs.getString("default_facets_json"), DEFAULT_FACETS),
+                            retention,
+                            rs.getString("updated_at"));
+                },
                 profileId);
         if (rows.isEmpty()) {
             return new UserSettingsRow(
@@ -119,6 +159,8 @@ public class SrsRepository {
                     DEFAULT_BURY_SIBLINGS,
                     DEFAULT_ROLLOVER_HOUR,
                     DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                    DEFAULT_FACETS,
+                    DEFAULT_DESIRED_RETENTION,
                     null);
         }
         return rows.get(0);
@@ -148,6 +190,8 @@ public class SrsRepository {
                 DEFAULT_BURY_SIBLINGS,
                 DEFAULT_ROLLOVER_HOUR,
                 DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                DEFAULT_FACETS,
+                DEFAULT_DESIRED_RETENTION,
                 now);
     }
 
@@ -177,12 +221,14 @@ public class SrsRepository {
                 burySiblings,
                 DEFAULT_ROLLOVER_HOUR,
                 DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                DEFAULT_FACETS,
+                DEFAULT_DESIRED_RETENTION,
                 now);
     }
 
     /**
      * Inserts or updates SRS settings for the active profile including daily rollover hour and
-     * timezone offset.
+     * timezone offset, preserving default facets and retention probability.
      *
      * @param dailyNewLimit daily new-card cap
      * @param dailyReviewLimit daily review cap
@@ -203,15 +249,61 @@ public class SrsRepository {
             int rolloverHour,
             int timezoneOffsetMinutes,
             Instant now) {
+        return upsertUserSettings(
+                dailyNewLimit,
+                dailyReviewLimit,
+                preferredScheduler,
+                leechThreshold,
+                burySiblings,
+                rolloverHour,
+                timezoneOffsetMinutes,
+                DEFAULT_FACETS,
+                DEFAULT_DESIRED_RETENTION,
+                now);
+    }
+
+    /**
+     * Inserts or updates SRS settings for the active profile including daily rollover hour,
+     * timezone offset, default facets for new words, and FSRS target retention probability.
+     *
+     * @param dailyNewLimit daily new-card cap
+     * @param dailyReviewLimit daily review cap
+     * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
+     * @param leechThreshold lapse threshold flagging leeches
+     * @param burySiblings whether reviewing a card automatically buries its sibling modes
+     * @param rolloverHour local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
+     * @param defaultFacets default facets for newly added words
+     * @param desiredRetention FSRS target recall retention probability ({@code 0.70..0.97})
+     * @param now current UTC timestamp
+     * @return persisted {@link UserSettingsRow}
+     */
+    public UserSettingsRow upsertUserSettings(
+            int dailyNewLimit,
+            int dailyReviewLimit,
+            String preferredScheduler,
+            int leechThreshold,
+            boolean burySiblings,
+            int rolloverHour,
+            int timezoneOffsetMinutes,
+            List<String> defaultFacets,
+            double desiredRetention,
+            Instant now) {
         long profileId = ProfileContext.currentProfileId();
         int safeRollover = Math.clamp(rolloverHour, 0, 6);
         int safeOffset = Math.clamp(timezoneOffsetMinutes, -720, 840);
+        List<String> safeFacets = sanitizeFacetList(defaultFacets, DEFAULT_FACETS);
+        String facetsJson = writeFacetListJson(safeFacets);
+        double safeRetention = Double.isFinite(desiredRetention)
+                ? Math.clamp(desiredRetention, 0.70, 0.97)
+                : DEFAULT_DESIRED_RETENTION;
         String updatedAt = now.toString();
         jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
-                        + "leech_threshold, bury_siblings, rollover_hour, timezone_offset_minutes, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "leech_threshold, bury_siblings, rollover_hour, timezone_offset_minutes, "
+                        + "default_facets_json, desired_retention, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
@@ -220,6 +312,8 @@ public class SrsRepository {
                         + "bury_siblings = excluded.bury_siblings, "
                         + "rollover_hour = excluded.rollover_hour, "
                         + "timezone_offset_minutes = excluded.timezone_offset_minutes, "
+                        + "default_facets_json = excluded.default_facets_json, "
+                        + "desired_retention = excluded.desired_retention, "
                         + "updated_at = excluded.updated_at",
                 profileId,
                 dailyNewLimit,
@@ -229,6 +323,8 @@ public class SrsRepository {
                 burySiblings ? 1 : 0,
                 safeRollover,
                 safeOffset,
+                facetsJson,
+                safeRetention,
                 updatedAt);
         return new UserSettingsRow(
                 dailyNewLimit,
@@ -238,6 +334,8 @@ public class SrsRepository {
                 burySiblings,
                 safeRollover,
                 safeOffset,
+                safeFacets,
+                safeRetention,
                 updatedAt);
     }
 
@@ -295,22 +393,27 @@ public class SrsRepository {
     }
 
     /**
-     * Enrolls a single HSK entry into the specified card type if not already present.
+     * Enrolls a single HSK entry into the specified card type if not already present and ensures
+     * its parent {@code srs_words} record is synchronized.
      *
      * @param entryId HSK entry primary key
      * @param cardType card mode ({@code recognition}, {@code recall}, {@code handwriting}, {@code dictation},
-     *                 {@code listening}, or {@code speaking})
+     *                 {@code listening}, {@code speaking}, or {@code cloze})
      * @param now current UTC timestamp
      * @return number of inserted rows ({@code 0} or {@code 1})
      */
     public int enrollEntry(long entryId, String cardType, Instant now) {
-        return jdbcTemplate.update(
+        int inserted = jdbcTemplate.update(
                 "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
                         + "SELECT ?, id, ?, 'new', ? FROM hsk_entries WHERE id = ?",
                 ProfileContext.currentProfileId(),
                 cardType,
                 now.toString(),
                 entryId);
+        if (inserted > 0) {
+            syncWordFromCards(entryId, now);
+        }
+        return inserted;
     }
 
     /**
@@ -328,8 +431,17 @@ public class SrsRepository {
         int inserted = 0;
         for (Long entryId : new LinkedHashSet<>(entryIds)) {
             if (entryId != null && entryId > 0) {
-                inserted += enrollEntry(entryId, cardType, now);
+                inserted += jdbcTemplate.update(
+                        "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
+                                + "SELECT ?, id, ?, 'new', ? FROM hsk_entries WHERE id = ?",
+                        ProfileContext.currentProfileId(),
+                        cardType,
+                        now.toString(),
+                        entryId);
             }
+        }
+        if (inserted > 0) {
+            syncMissingWordsForProfile(now);
         }
         return inserted;
     }
@@ -344,7 +456,7 @@ public class SrsRepository {
      */
     public int enrollWordList(long listId, String cardType, Instant now) {
         long profileId = ProfileContext.currentProfileId();
-        return jdbcTemplate.update(
+        int inserted = jdbcTemplate.update(
                 "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
                         + "SELECT ?, wli.entry_id, ?, 'new', ? "
                         + "FROM word_list_items wli "
@@ -355,6 +467,10 @@ public class SrsRepository {
                 now.toString(),
                 listId,
                 profileId);
+        if (inserted > 0) {
+            syncMissingWordsForProfile(now);
+        }
+        return inserted;
     }
 
     /**
@@ -366,13 +482,17 @@ public class SrsRepository {
      * @return number of newly inserted cards
      */
     public int enrollLevel(int level, String cardType, Instant now) {
-        return jdbcTemplate.update(
+        int inserted = jdbcTemplate.update(
                 "INSERT OR IGNORE INTO srs_cards (profile_id, entry_id, card_type, state, due_at) "
                         + "SELECT ?, id, ?, 'new', ? FROM hsk_entries WHERE hsk_level = ?",
                 ProfileContext.currentProfileId(),
                 cardType,
                 now.toString(),
                 level);
+        if (inserted > 0) {
+            syncMissingWordsForProfile(now);
+        }
+        return inserted;
     }
 
     /**
@@ -689,8 +809,14 @@ public class SrsRepository {
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
-                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
-                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "c.fsrs_stability, c.fsrs_difficulty, "
+                        + "c.mined_sentence_zh, c.mined_sentence_pinyin, c.mined_sentence_en, "
+                        + "c.mined_audio_key, c.mined_source_title, "
+                        + "COALESCE(w.mastery_tier, 'seen') AS word_mastery_tier, "
+                        + "e.simplified, e.hsk_level "
+                        + "FROM srs_cards c "
+                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "LEFT JOIN srs_words w ON w.profile_id = c.profile_id AND w.entry_id = c.entry_id "
                         + "WHERE c.profile_id = ? AND c.state IN ('learning', 'relearning') "
                         + "AND c.due_at <= ? ");
         List<Object> params = new ArrayList<>();
@@ -725,20 +851,21 @@ public class SrsRepository {
     }
 
     /**
-     * Loads a card's full persisted scheduling state (including entry ID, FSRS stability, difficulty,
-     * and last review timestamp) scoped to the active profile.
+     * Loads a card's full persisted scheduling state (including entry ID, card type, FSRS stability,
+     * difficulty, and last review timestamp) scoped to the active profile.
      *
      * @param cardId card primary key
      * @return optional stored scheduling snapshot
      */
     public Optional<StoredCardSchedule> findStoredCardSchedule(long cardId) {
         List<StoredCardSchedule> rows = jdbcTemplate.query(
-                "SELECT id, entry_id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
+                "SELECT id, entry_id, card_type, state, ease_factor, interval_days, repetitions, lapses, due_at, "
                         + "last_reviewed_at, fsrs_stability, fsrs_difficulty "
                         + "FROM srs_cards WHERE id = ? AND profile_id = ?",
                 (rs, rowNum) -> new StoredCardSchedule(
                         rs.getLong("id"),
                         rs.getLong("entry_id"),
+                        rs.getString("card_type"),
                         rs.getString("state"),
                         rs.getDouble("ease_factor"),
                         rs.getInt("interval_days"),
@@ -770,13 +897,14 @@ public class SrsRepository {
         Instant fallbackNow = Instant.now();
         Map<Long, StoredCardSchedule> map = new LinkedHashMap<>();
         jdbcTemplate.query(
-                "SELECT id, entry_id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
+                "SELECT id, entry_id, card_type, state, ease_factor, interval_days, repetitions, lapses, due_at, "
                         + "last_reviewed_at, fsrs_stability, fsrs_difficulty "
                         + "FROM srs_cards WHERE profile_id = ? AND id IN (" + placeholders + ")",
                 rs -> {
                     StoredCardSchedule snap = new StoredCardSchedule(
                             rs.getLong("id"),
                             rs.getLong("entry_id"),
+                            rs.getString("card_type"),
                             rs.getString("state"),
                             rs.getDouble("ease_factor"),
                             rs.getInt("interval_days"),
@@ -1101,6 +1229,112 @@ public class SrsRepository {
     }
 
     /**
+     * Automatically buries non-suspended sibling cards sharing {@code entryId} whose
+     * {@code card_type} is in {@code targetCardTypes} (excluding {@code cardId}) until
+     * {@code buriedUntil}, returning the newly buried card IDs.
+     *
+     * @param cardId card primary key that was just reviewed
+     * @param entryId vocabulary entry ID shared by sibling cards
+     * @param targetCardTypes set of sibling facet card types eligible for burying
+     * @param buriedUntil logical study date string ({@code YYYY-MM-DD}) until which siblings are buried
+     * @return list of newly buried sibling card IDs
+     */
+    public List<Long> burySiblingCardsByTypesReturningIds(
+            long cardId,
+            long entryId,
+            Set<String> targetCardTypes,
+            String buriedUntil) {
+        if (targetCardTypes == null || targetCardTypes.isEmpty()) {
+            return List.of();
+        }
+        long profileId = ProfileContext.currentProfileId();
+        List<String> types = new ArrayList<>(targetCardTypes);
+        String typePlaceholders = String.join(",", Collections.nCopies(types.size(), "?"));
+        List<Object> selectParams = new ArrayList<>(types.size() + 4);
+        selectParams.add(profileId);
+        selectParams.add(entryId);
+        selectParams.add(cardId);
+        selectParams.add(buriedUntil);
+        selectParams.addAll(types);
+
+        List<Long> siblingIds = jdbcTemplate.queryForList(
+                "SELECT id FROM srs_cards "
+                        + "WHERE profile_id = ? AND entry_id = ? AND id != ? AND suspended = 0 "
+                        + "AND (buried_until IS NULL OR buried_until < ?) "
+                        + "AND card_type IN (" + typePlaceholders + ")",
+                Long.class,
+                selectParams.toArray());
+        if (siblingIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(siblingIds.size(), "?"));
+        List<Object> updateParams = new ArrayList<>(siblingIds.size() + 2);
+        updateParams.add(buriedUntil);
+        updateParams.add(profileId);
+        updateParams.addAll(siblingIds);
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = ? WHERE profile_id = ? AND id IN (" + placeholders + ")",
+                updateParams.toArray());
+        return siblingIds;
+    }
+
+    /**
+     * Gently nudges active future-due {@code review} sibling cards in {@code targetCardTypes} forward
+     * by a capped percentage (+15%, clamped to 1–7 days) and boosts FSRS stability by 12% when present.
+     *
+     * @param entryId vocabulary entry ID shared by sibling facets
+     * @param targetCardTypes sibling facet types eligible for cross-skill boost
+     * @param now current UTC timestamp
+     * @return count of sibling cards nudged forward
+     */
+    public int nudgeSiblingCards(long entryId, Set<String> targetCardTypes, Instant now) {
+        if (targetCardTypes == null || targetCardTypes.isEmpty()) {
+            return 0;
+        }
+        long profileId = ProfileContext.currentProfileId();
+        List<String> types = new ArrayList<>(targetCardTypes);
+        String typePlaceholders = String.join(",", Collections.nCopies(types.size(), "?"));
+        List<Object> params = new ArrayList<>(types.size() + 3);
+        params.add(profileId);
+        params.add(entryId);
+        params.add(now.toString());
+        params.addAll(types);
+
+        List<NudgeCandidateRow> candidates = jdbcTemplate.query(
+                "SELECT id, interval_days, due_at, fsrs_stability FROM srs_cards "
+                        + "WHERE profile_id = ? AND entry_id = ? AND suspended = 0 "
+                        + "AND state = 'review' AND interval_days >= 1 AND due_at > ? "
+                        + "AND card_type IN (" + typePlaceholders + ")",
+                (rs, rowNum) -> new NudgeCandidateRow(
+                        rs.getLong("id"),
+                        rs.getInt("interval_days"),
+                        parseRequiredInstantOrDefault(rs.getString("due_at"), now),
+                        getNullableDouble(rs, "fsrs_stability")),
+                params.toArray());
+        if (candidates.isEmpty()) {
+            return 0;
+        }
+        int nudged = 0;
+        for (NudgeCandidateRow candidate : candidates) {
+            int deltaDays = (int) Math.clamp(Math.round(candidate.intervalDays() * 0.15), 1L, 7L);
+            int nextInterval = candidate.intervalDays() + deltaDays;
+            Instant nextDueAt = candidate.dueAt().plus(deltaDays, ChronoUnit.DAYS);
+            Double nextStability = candidate.fsrsStability() != null
+                    ? Math.round(candidate.fsrsStability() * 1.12 * 10000.0) / 10000.0
+                    : null;
+            nudged += jdbcTemplate.update(
+                    "UPDATE srs_cards SET interval_days = ?, due_at = ?, fsrs_stability = ? "
+                            + "WHERE id = ? AND profile_id = ?",
+                    nextInterval,
+                    nextDueAt.toString(),
+                    nextStability,
+                    candidate.cardId(),
+                    profileId);
+        }
+        return nudged;
+    }
+
+    /**
      * Clears any bury date on a card for the active profile.
      *
      * @param cardId card primary key
@@ -1336,8 +1570,14 @@ public class SrsRepository {
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
-                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
-                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "c.fsrs_stability, c.fsrs_difficulty, "
+                        + "c.mined_sentence_zh, c.mined_sentence_pinyin, c.mined_sentence_en, "
+                        + "c.mined_audio_key, c.mined_source_title, "
+                        + "COALESCE(w.mastery_tier, 'seen') AS word_mastery_tier, "
+                        + "e.simplified, e.hsk_level "
+                        + "FROM srs_cards c "
+                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "LEFT JOIN srs_words w ON w.profile_id = c.profile_id AND w.entry_id = c.entry_id "
                         + "WHERE c.profile_id = ? AND ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
@@ -1413,8 +1653,14 @@ public class SrsRepository {
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
-                        + "c.fsrs_stability, c.fsrs_difficulty, e.simplified, e.hsk_level "
-                        + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "c.fsrs_stability, c.fsrs_difficulty, "
+                        + "c.mined_sentence_zh, c.mined_sentence_pinyin, c.mined_sentence_en, "
+                        + "c.mined_audio_key, c.mined_source_title, "
+                        + "COALESCE(w.mastery_tier, 'seen') AS word_mastery_tier, "
+                        + "e.simplified, e.hsk_level "
+                        + "FROM srs_cards c "
+                        + "INNER JOIN hsk_entries e ON e.id = c.entry_id "
+                        + "LEFT JOIN srs_words w ON w.profile_id = c.profile_id AND w.entry_id = c.entry_id "
                         + "WHERE c.profile_id = ? AND c.lapses >= ? ");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
@@ -1458,9 +1704,7 @@ public class SrsRepository {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
         }
-        if ("recognition".equals(cardType) || "recall".equals(cardType)
-                || "handwriting".equals(cardType) || "dictation".equals(cardType)
-                || "listening".equals(cardType) || "speaking".equals(cardType)) {
+        if (VALID_FACETS.contains(cardType)) {
             sql.append(" AND c.card_type = ?");
             params.add(cardType);
         }
@@ -1587,7 +1831,10 @@ public class SrsRepository {
                     r.suspended(),
                     r.buriedUntil(),
                     r.fsrsStability(),
-                    r.fsrsDifficulty()));
+                    r.fsrsDifficulty(),
+                    Map.of(),
+                    r.minedContext(),
+                    r.wordMasteryTier()));
         }
         return items;
     }
@@ -1627,6 +1874,16 @@ public class SrsRepository {
      * @throws SQLException if column reading fails
      */
     private CardRow mapCardRow(ResultSet rs, int rowNum) throws SQLException {
+        MinedContextDto minedContext = buildMinedContext(
+                rs.getString("mined_sentence_zh"),
+                rs.getString("mined_sentence_pinyin"),
+                rs.getString("mined_sentence_en"),
+                rs.getString("mined_audio_key"),
+                rs.getString("mined_source_title"));
+        String masteryTier = rs.getString("word_mastery_tier");
+        if (masteryTier == null || masteryTier.isBlank()) {
+            masteryTier = "seen";
+        }
         return new CardRow(
                 rs.getLong("id"),
                 rs.getLong("entry_id"),
@@ -1641,7 +1898,9 @@ public class SrsRepository {
                 getNullableDouble(rs, "fsrs_stability"),
                 getNullableDouble(rs, "fsrs_difficulty"),
                 rs.getString("simplified"),
-                rs.getInt("hsk_level"));
+                rs.getInt("hsk_level"),
+                minedContext,
+                masteryTier);
     }
 
     /**
@@ -1719,6 +1978,480 @@ public class SrsRepository {
     }
 
     /**
+     * Checks whether the given HSK vocabulary entry exists in {@code hsk_entries}.
+     *
+     * @param entryId HSK entry primary key
+     * @return {@code true} if the entry exists
+     */
+    public boolean hskEntryExists(long entryId) {
+        Long count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM hsk_entries WHERE id = ?",
+                Long.class,
+                entryId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * Loads the unified {@code srs_words} record for a vocabulary entry in the active profile.
+     *
+     * @param entryId HSK entry primary key
+     * @return optional {@link WordRow}
+     */
+    public Optional<WordRow> findWord(long entryId) {
+        long profileId = ProfileContext.currentProfileId();
+        List<WordRow> rows = jdbcTemplate.query(
+                "SELECT id, entry_id, enabled_facets_json, mastery_tier, marked_known, "
+                        + "first_seen_at, burned_at, updated_at "
+                        + "FROM srs_words WHERE profile_id = ? AND entry_id = ?",
+                (rs, rowNum) -> new WordRow(
+                        rs.getLong("id"),
+                        rs.getLong("entry_id"),
+                        parseFacetListJson(rs.getString("enabled_facets_json"), List.of()),
+                        rs.getString("mastery_tier"),
+                        rs.getInt("marked_known") != 0,
+                        rs.getString("first_seen_at"),
+                        rs.getString("burned_at"),
+                        rs.getString("updated_at")),
+                profileId,
+                entryId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Loads all enrolled facet cards belonging to a vocabulary entry in the active profile.
+     *
+     * @param entryId HSK entry primary key
+     * @return ordered list of {@link FacetCardSummaryDto}
+     */
+    public List<FacetCardSummaryDto> findFacetsForEntry(long entryId) {
+        long profileId = ProfileContext.currentProfileId();
+        return jdbcTemplate.query(
+                "SELECT id, card_type, state, interval_days, repetitions, lapses, suspended, "
+                        + "buried_until, due_at, fsrs_stability, fsrs_difficulty, "
+                        + "mined_sentence_zh, mined_sentence_pinyin, mined_sentence_en, "
+                        + "mined_audio_key, mined_source_title "
+                        + "FROM srs_cards WHERE profile_id = ? AND entry_id = ? "
+                        + "ORDER BY card_type ASC",
+                (rs, rowNum) -> new FacetCardSummaryDto(
+                        rs.getLong("id"),
+                        rs.getString("card_type"),
+                        rs.getString("state"),
+                        rs.getInt("interval_days"),
+                        rs.getInt("repetitions"),
+                        rs.getInt("lapses"),
+                        rs.getInt("suspended") != 0,
+                        rs.getString("buried_until"),
+                        rs.getString("due_at"),
+                        getNullableDouble(rs, "fsrs_stability"),
+                        getNullableDouble(rs, "fsrs_difficulty"),
+                        buildMinedContext(
+                                rs.getString("mined_sentence_zh"),
+                                rs.getString("mined_sentence_pinyin"),
+                                rs.getString("mined_sentence_en"),
+                                rs.getString("mined_audio_key"),
+                                rs.getString("mined_source_title"))),
+                profileId,
+                entryId);
+    }
+
+    /**
+     * Inserts or updates a unified {@code srs_words} row for the active profile and returns its ID.
+     *
+     * @param entryId HSK entry primary key
+     * @param enabledFacets ordered list of enabled facet names
+     * @param masteryTier unified mastery tier
+     * @param markedKnown whether the learner marked this word as already known
+     * @param burnedAt optional ISO-8601 UTC timestamp when the word reached {@code burned}
+     * @param now current UTC timestamp
+     * @return primary key of the {@code srs_words} row
+     */
+    public long upsertWord(
+            long entryId,
+            List<String> enabledFacets,
+            String masteryTier,
+            boolean markedKnown,
+            String burnedAt,
+            Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        String safeFacetsJson = writeFacetListJson(sanitizeFacetList(enabledFacets, List.of()));
+        String updatedAt = now.toString();
+        jdbcTemplate.update(
+                "INSERT INTO srs_words "
+                        + "(profile_id, entry_id, enabled_facets_json, mastery_tier, marked_known, "
+                        + "first_seen_at, burned_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, entry_id) DO UPDATE SET "
+                        + "enabled_facets_json = excluded.enabled_facets_json, "
+                        + "mastery_tier = excluded.mastery_tier, "
+                        + "marked_known = excluded.marked_known, "
+                        + "burned_at = COALESCE(excluded.burned_at, srs_words.burned_at), "
+                        + "updated_at = excluded.updated_at",
+                profileId,
+                entryId,
+                safeFacetsJson,
+                masteryTier,
+                markedKnown ? 1 : 0,
+                updatedAt,
+                burnedAt,
+                updatedAt);
+        Long wordId = jdbcTemplate.queryForObject(
+                "SELECT id FROM srs_words WHERE profile_id = ? AND entry_id = ?",
+                Long.class,
+                profileId,
+                entryId);
+        return wordId == null ? 0L : wordId;
+    }
+
+    /**
+     * Recomputes and persists the parent {@code srs_words} row for {@code entryId} from its current
+     * {@code srs_cards}, and links {@code srs_cards.word_id} back to that row.
+     *
+     * @param entryId HSK entry primary key
+     * @param now current UTC timestamp
+     * @return updated unified mastery tier
+     */
+    public String syncWordFromCards(long entryId, Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        Optional<WordRow> existingOpt = findWord(entryId);
+        List<FacetCardSummaryDto> facets = findFacetsForEntry(entryId);
+        boolean markedKnown = existingOpt.map(WordRow::markedKnown).orElse(false);
+        String existingBurnedAt = existingOpt.map(WordRow::burnedAt).orElse(null);
+
+        List<String> enabledFacets = new ArrayList<>();
+        if (markedKnown) {
+            existingOpt.map(WordRow::enabledFacets)
+                    .filter(list -> !list.isEmpty())
+                    .ifPresent(enabledFacets::addAll);
+            if (enabledFacets.isEmpty()) {
+                for (FacetCardSummaryDto f : facets) {
+                    enabledFacets.add(f.cardType());
+                }
+            }
+        } else {
+            for (FacetCardSummaryDto f : facets) {
+                if (!f.suspended()) {
+                    enabledFacets.add(f.cardType());
+                }
+            }
+        }
+
+        String masteryTier = computeMasteryTier(facets, markedKnown);
+        String burnedAt = "burned".equals(masteryTier)
+                ? (existingBurnedAt != null ? existingBurnedAt : now.toString())
+                : existingBurnedAt;
+        long wordId = upsertWord(entryId, enabledFacets, masteryTier, markedKnown, burnedAt, now);
+        if (wordId > 0L) {
+            jdbcTemplate.update(
+                    "UPDATE srs_cards SET word_id = ? WHERE profile_id = ? AND entry_id = ? "
+                            + "AND (word_id IS NULL OR word_id != ?)",
+                    wordId,
+                    profileId,
+                    entryId,
+                    wordId);
+        }
+        return masteryTier;
+    }
+
+    /**
+     * Bulk-creates missing {@code srs_words} rows for all enrolled entries in the active profile
+     * and backfills any null {@code srs_cards.word_id} pointers.
+     *
+     * @param now current UTC timestamp
+     */
+    public void syncMissingWordsForProfile(Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        String nowStr = now.toString();
+        jdbcTemplate.update(
+                "INSERT OR IGNORE INTO srs_words "
+                        + "(profile_id, entry_id, enabled_facets_json, mastery_tier, marked_known, "
+                        + "first_seen_at, updated_at) "
+                        + "SELECT profile_id, entry_id, '[\"' || group_concat(card_type, '\",\"') || '\"]', "
+                        + "'seen', 0, ?, ? "
+                        + "FROM ("
+                        + "  SELECT profile_id, entry_id, card_type "
+                        + "  FROM srs_cards WHERE profile_id = ? "
+                        + "  ORDER BY entry_id ASC, card_type ASC"
+                        + ") GROUP BY profile_id, entry_id",
+                nowStr,
+                nowStr,
+                profileId);
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET word_id = ("
+                        + "  SELECT w.id FROM srs_words w "
+                        + "  WHERE w.profile_id = srs_cards.profile_id AND w.entry_id = srs_cards.entry_id"
+                        + ") WHERE profile_id = ? AND word_id IS NULL",
+                profileId);
+    }
+
+    /**
+     * Enrolls or activates a single facet card for an entry, linking it to {@code wordId} and
+     * optionally attaching or updating a {@code 1T} mined sentence context snapshot.
+     *
+     * @param entryId HSK entry primary key
+     * @param wordId parent {@code srs_words.id}
+     * @param cardType facet card mode
+     * @param minedContext optional {@code 1T} sentence context snapshot
+     * @param unsuspendIfExisting whether an already-existing suspended facet should be unsuspended
+     * @param now current UTC timestamp
+     */
+    public void enrollOrActivateFacet(
+            long entryId,
+            long wordId,
+            String cardType,
+            MinedContextDto minedContext,
+            boolean unsuspendIfExisting,
+            Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        String zh = minedContext != null ? trimToNull(minedContext.sentenceZh()) : null;
+        String pinyin = (zh != null && minedContext != null) ? trimToNull(minedContext.sentencePinyin()) : null;
+        String en = (zh != null && minedContext != null) ? trimToNull(minedContext.sentenceEn()) : null;
+        String audioKey = (zh != null && minedContext != null) ? trimToNull(minedContext.audioClipKey()) : null;
+        String sourceTitle = (zh != null && minedContext != null) ? trimToNull(minedContext.sourceTitle()) : null;
+
+        int inserted = jdbcTemplate.update(
+                "INSERT OR IGNORE INTO srs_cards "
+                        + "(profile_id, entry_id, word_id, card_type, state, due_at, "
+                        + "mined_sentence_zh, mined_sentence_pinyin, mined_sentence_en, "
+                        + "mined_audio_key, mined_source_title) "
+                        + "VALUES (?, ?, ?, ?, 'new', ?, ?, ?, ?, ?, ?)",
+                profileId,
+                entryId,
+                wordId,
+                cardType,
+                now.toString(),
+                zh,
+                pinyin,
+                en,
+                audioKey,
+                sourceTitle);
+        if (inserted == 0) {
+            if (zh != null) {
+                jdbcTemplate.update(
+                        "UPDATE srs_cards SET word_id = ?, "
+                                + "suspended = CASE WHEN ? = 1 THEN 0 ELSE suspended END, "
+                                + "mined_sentence_zh = ?, mined_sentence_pinyin = ?, "
+                                + "mined_sentence_en = ?, mined_audio_key = ?, mined_source_title = ? "
+                                + "WHERE profile_id = ? AND entry_id = ? AND card_type = ?",
+                        wordId,
+                        unsuspendIfExisting ? 1 : 0,
+                        zh,
+                        pinyin,
+                        en,
+                        audioKey,
+                        sourceTitle,
+                        profileId,
+                        entryId,
+                        cardType);
+            } else {
+                jdbcTemplate.update(
+                        "UPDATE srs_cards SET word_id = ?, "
+                                + "suspended = CASE WHEN ? = 1 THEN 0 ELSE suspended END "
+                                + "WHERE profile_id = ? AND entry_id = ? AND card_type = ?",
+                        wordId,
+                        unsuspendIfExisting ? 1 : 0,
+                        profileId,
+                        entryId,
+                        cardType);
+            }
+        }
+    }
+
+    /**
+     * Updates suspension flags across an entry's facet cards so only {@code activeFacets} remain
+     * active when {@code suspendOthers} is {@code true}.
+     *
+     * @param entryId HSK entry primary key
+     * @param activeFacets facet modes that should be active (unsuspended)
+     * @param suspendOthers whether facets outside {@code activeFacets} should be suspended
+     */
+    public void setSuspendedForEntryFacets(long entryId, Set<String> activeFacets, boolean suspendOthers) {
+        long profileId = ProfileContext.currentProfileId();
+        if (activeFacets == null || activeFacets.isEmpty()) {
+            if (suspendOthers) {
+                setAllEntryCardsSuspended(entryId, true);
+            }
+            return;
+        }
+        List<String> list = new ArrayList<>(activeFacets);
+        String placeholders = String.join(",", Collections.nCopies(list.size(), "?"));
+        List<Object> unsuspendParams = new ArrayList<>(list.size() + 2);
+        unsuspendParams.add(profileId);
+        unsuspendParams.add(entryId);
+        unsuspendParams.addAll(list);
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET suspended = 0 WHERE profile_id = ? AND entry_id = ? "
+                        + "AND card_type IN (" + placeholders + ")",
+                unsuspendParams.toArray());
+        if (suspendOthers) {
+            List<Object> suspendParams = new ArrayList<>(list.size() + 2);
+            suspendParams.add(profileId);
+            suspendParams.add(entryId);
+            suspendParams.addAll(list);
+            jdbcTemplate.update(
+                    "UPDATE srs_cards SET suspended = 1 WHERE profile_id = ? AND entry_id = ? "
+                            + "AND card_type NOT IN (" + placeholders + ")",
+                    suspendParams.toArray());
+        }
+    }
+
+    /**
+     * Suspends or unsuspends all flashcard facets belonging to {@code entryId} in the active profile.
+     *
+     * @param entryId HSK entry primary key
+     * @param suspended {@code true} to suspend all facets, {@code false} to unsuspend all facets
+     */
+    public void setAllEntryCardsSuspended(long entryId, boolean suspended) {
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET suspended = ? WHERE profile_id = ? AND entry_id = ?",
+                suspended ? 1 : 0,
+                ProfileContext.currentProfileId(),
+                entryId);
+    }
+
+    /**
+     * Computes the unified word-level mastery tier from its facet cards and {@code markedKnown} flag.
+     *
+     * @param facets facet card summaries belonging to the word
+     * @param markedKnown whether the learner marked this word as already known
+     * @return mastery tier token ({@code seen}, {@code learning}, {@code familiar}, {@code mastered},
+     *         or {@code burned})
+     */
+    public String computeMasteryTier(List<FacetCardSummaryDto> facets, boolean markedKnown) {
+        boolean hasBurned = false;
+        boolean hasMastered = false;
+        boolean hasFamiliar = false;
+        boolean hasLearning = false;
+        for (FacetCardSummaryDto f : facets) {
+            double stability = f.fsrsStability() != null ? f.fsrsStability() : -1.0;
+            if ("review".equals(f.state()) && (f.intervalDays() >= 180 || stability >= 180.0)) {
+                hasBurned = true;
+            } else if ("review".equals(f.state())
+                    && (f.intervalDays() >= 14
+                            || (f.fsrsStability() == null && f.repetitions() >= 3)
+                            || stability >= 14.0)) {
+                hasMastered = true;
+            } else if ("review".equals(f.state()) && f.intervalDays() >= 4) {
+                hasFamiliar = true;
+            } else if (!"new".equals(f.state())) {
+                hasLearning = true;
+            }
+        }
+        if (hasBurned) {
+            return "burned";
+        }
+        if (markedKnown || hasMastered) {
+            return "mastered";
+        }
+        if (hasFamiliar) {
+            return "familiar";
+        }
+        if (hasLearning) {
+            return "learning";
+        }
+        return "seen";
+    }
+
+    /**
+     * Sanitizes a list of facet names against {@link #VALID_FACETS}, preserving order and removing
+     * duplicates.
+     *
+     * @param raw raw facet list
+     * @param fallback fallback list when sanitized result is empty
+     * @return immutable sanitized facet list
+     */
+    public List<String> sanitizeFacetList(List<String> raw, List<String> fallback) {
+        if (raw == null || raw.isEmpty()) {
+            return fallback;
+        }
+        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null) {
+                String trimmed = item.trim();
+                if (VALID_FACETS.contains(trimmed)) {
+                    clean.add(trimmed);
+                }
+            }
+        }
+        return clean.isEmpty() ? fallback : List.copyOf(clean);
+    }
+
+    /**
+     * Parses a JSON array of facet strings safely, falling back on malformed or empty payloads.
+     *
+     * @param raw JSON array string
+     * @param fallback fallback list when parsing yields no valid facets
+     * @return sanitized list of facet strings
+     */
+    private List<String> parseFacetListJson(String raw, List<String> fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            List<String> parsed = JSON_MAPPER.readValue(raw, new TypeReference<>() {
+            });
+            return sanitizeFacetList(parsed, fallback);
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Serializes a list of facet strings as a compact JSON array.
+     *
+     * @param facets facet list to serialize
+     * @return JSON array string
+     */
+    private String writeFacetListJson(List<String> facets) {
+        try {
+            return JSON_MAPPER.writeValueAsString(facets == null ? List.of() : facets);
+        } catch (RuntimeException ex) {
+            return DEFAULT_FACETS_JSON;
+        }
+    }
+
+    /**
+     * Constructs a {@link MinedContextDto} when {@code sentenceZh} is non-blank, otherwise {@code null}.
+     *
+     * @param sentenceZh Chinese sentence text
+     * @param sentencePinyin optional sentence pinyin
+     * @param sentenceEn optional English translation
+     * @param audioKey optional audio clip key
+     * @param sourceTitle optional source title
+     * @return populated DTO or {@code null}
+     */
+    private MinedContextDto buildMinedContext(
+            String sentenceZh,
+            String sentencePinyin,
+            String sentenceEn,
+            String audioKey,
+            String sourceTitle) {
+        String cleanZh = trimToNull(sentenceZh);
+        if (cleanZh == null) {
+            return null;
+        }
+        return new MinedContextDto(
+                cleanZh,
+                trimToNull(sentencePinyin),
+                trimToNull(sentenceEn),
+                trimToNull(audioKey),
+                trimToNull(sourceTitle));
+    }
+
+    /**
+     * Trims a nullable string and converts blank values to {@code null}.
+     *
+     * @param value nullable string
+     * @return trimmed non-empty string or {@code null}
+     */
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
      * Persisted user settings row for a learner profile.
      *
      * @param dailyNewLimit daily new-card cap
@@ -1728,6 +2461,8 @@ public class SrsRepository {
      * @param burySiblings whether reviewing a card automatically buries its sibling modes
      * @param rolloverHour local daily rollover hour ({@code 0..6})
      * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
+     * @param defaultFacets default facets enrolled for newly mined or added words
+     * @param desiredRetention FSRS target recall retention probability ({@code 0.70..0.97})
      * @param updatedAt ISO-8601 UTC update timestamp, or {@code null} if default
      */
     public record UserSettingsRow(
@@ -1738,11 +2473,14 @@ public class SrsRepository {
             boolean burySiblings,
             int rolloverHour,
             int timezoneOffsetMinutes,
+            List<String> defaultFacets,
+            double desiredRetention,
             String updatedAt) {
 
         /**
-         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true} and rollover
-         * fields to UTC midnight.
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}, rollover
+         * fields to UTC midnight, {@code defaultFacets} to {@code ["recognition"]}, and
+         * {@code desiredRetention} to {@code 0.90}.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -1757,11 +2495,12 @@ public class SrsRepository {
                 int leechThreshold,
                 String updatedAt) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    DEFAULT_BURY_SIBLINGS, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES, updatedAt);
+                    DEFAULT_BURY_SIBLINGS, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                    DEFAULT_FACETS, DEFAULT_DESIRED_RETENTION, updatedAt);
         }
 
         /**
-         * Backward-compatible constructor defaulting rollover fields to UTC midnight.
+         * Backward-compatible constructor defaulting rollover, default facets, and desired retention.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -1778,7 +2517,34 @@ public class SrsRepository {
                 boolean burySiblings,
                 String updatedAt) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    burySiblings, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES, updatedAt);
+                    burySiblings, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                    DEFAULT_FACETS, DEFAULT_DESIRED_RETENTION, updatedAt);
+        }
+
+        /**
+         * Backward-compatible constructor defaulting {@code defaultFacets} and {@code desiredRetention}.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduler
+         * @param leechThreshold lapse threshold flagging leeches
+         * @param burySiblings whether reviewing a card automatically buries its sibling modes
+         * @param rolloverHour local daily rollover hour ({@code 0..6})
+         * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
+         * @param updatedAt ISO-8601 UTC update timestamp
+         */
+        public UserSettingsRow(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                boolean burySiblings,
+                int rolloverHour,
+                int timezoneOffsetMinutes,
+                String updatedAt) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    burySiblings, rolloverHour, timezoneOffsetMinutes,
+                    DEFAULT_FACETS, DEFAULT_DESIRED_RETENTION, updatedAt);
         }
     }
 
@@ -1814,10 +2580,11 @@ public class SrsRepository {
     }
 
     /**
-     * Persisted scheduling state of an SRS card including entry ID and optional FSRS columns.
+     * Persisted scheduling state of an SRS card including entry ID, card type, and optional FSRS columns.
      *
      * @param cardId card primary key
      * @param entryId vocabulary entry ID
+     * @param cardType facet card mode
      * @param state lifecycle state
      * @param easeFactor SM-2 ease factor
      * @param intervalDays current scheduled interval in days
@@ -1831,6 +2598,7 @@ public class SrsRepository {
     public record StoredCardSchedule(
             long cardId,
             long entryId,
+            String cardType,
             String state,
             double easeFactor,
             int intervalDays,
@@ -1842,7 +2610,7 @@ public class SrsRepository {
             Double fsrsDifficulty) {
 
         /**
-         * Backward-compatible constructor omitting {@code entryId}.
+         * Backward-compatible constructor omitting {@code entryId} and {@code cardType}.
          *
          * @param cardId card primary key
          * @param state lifecycle state
@@ -1866,13 +2634,82 @@ public class SrsRepository {
                 Instant lastReviewedAt,
                 Double fsrsStability,
                 Double fsrsDifficulty) {
-            this(cardId, 0L, state, easeFactor, intervalDays, repetitions, lapses,
+            this(cardId, 0L, "recognition", state, easeFactor, intervalDays, repetitions, lapses,
+                    dueAt, lastReviewedAt, fsrsStability, fsrsDifficulty);
+        }
+
+        /**
+         * Backward-compatible constructor omitting {@code cardType}.
+         *
+         * @param cardId card primary key
+         * @param entryId vocabulary entry ID
+         * @param state lifecycle state
+         * @param easeFactor SM-2 ease factor
+         * @param intervalDays current scheduled interval in days
+         * @param repetitions consecutive successful review count
+         * @param lapses historical lapse count
+         * @param dueAt next scheduled due timestamp
+         * @param lastReviewedAt timestamp of most recent review, or {@code null}
+         * @param fsrsStability persisted FSRS stability in days, or {@code null}
+         * @param fsrsDifficulty persisted FSRS difficulty, or {@code null}
+         */
+        public StoredCardSchedule(
+                long cardId,
+                long entryId,
+                String state,
+                double easeFactor,
+                int intervalDays,
+                int repetitions,
+                int lapses,
+                Instant dueAt,
+                Instant lastReviewedAt,
+                Double fsrsStability,
+                Double fsrsDifficulty) {
+            this(cardId, entryId, "recognition", state, easeFactor, intervalDays, repetitions, lapses,
                     dueAt, lastReviewedAt, fsrsStability, fsrsDifficulty);
         }
     }
 
     /**
-     * Internal projection of a joined {@code srs_cards} and {@code hsk_entries} row.
+     * Persisted unified word record from {@code srs_words}.
+     *
+     * @param id word primary key
+     * @param entryId linked HSK entry ID
+     * @param enabledFacets ordered list of enabled facet modes
+     * @param masteryTier unified mastery tier
+     * @param markedKnown whether the learner marked this word as already known
+     * @param firstSeenAt ISO-8601 timestamp when the word was first tracked
+     * @param burnedAt optional ISO-8601 timestamp when the word reached {@code burned}
+     * @param updatedAt ISO-8601 timestamp of last update
+     */
+    public record WordRow(
+            long id,
+            long entryId,
+            List<String> enabledFacets,
+            String masteryTier,
+            boolean markedKnown,
+            String firstSeenAt,
+            String burnedAt,
+            String updatedAt) {
+    }
+
+    /**
+     * Candidate row loaded for cross-skill interval nudges.
+     *
+     * @param cardId SRS card primary key
+     * @param intervalDays current interval in days
+     * @param dueAt current future due timestamp
+     * @param fsrsStability optional persisted FSRS stability
+     */
+    private record NudgeCandidateRow(
+            long cardId,
+            int intervalDays,
+            Instant dueAt,
+            Double fsrsStability) {
+    }
+
+    /**
+     * Internal projection of a joined {@code srs_cards}, {@code srs_words}, and {@code hsk_entries} row.
      *
      * @param cardId card primary key
      * @param entryId HSK entry ID
@@ -1888,6 +2725,8 @@ public class SrsRepository {
      * @param fsrsDifficulty optional persisted FSRS difficulty
      * @param simplified simplified Chinese word
      * @param hskLevel HSK level
+     * @param minedContext optional {@code 1T} mined sentence context
+     * @param wordMasteryTier unified word-level mastery tier
      */
     private record CardRow(
             long cardId,
@@ -1903,7 +2742,9 @@ public class SrsRepository {
             Double fsrsStability,
             Double fsrsDifficulty,
             String simplified,
-            int hskLevel) {
+            int hskLevel,
+            MinedContextDto minedContext,
+            String wordMasteryTier) {
     }
 
     /**

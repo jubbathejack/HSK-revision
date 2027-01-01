@@ -1,6 +1,8 @@
 package com.hsk.app.progress;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMax;
+import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -209,11 +211,16 @@ public final class ProgressModels {
      * @param buriedUntil optional UTC date ({@code YYYY-MM-DD}) until which card is buried, or {@code null}
      * @param fsrsStability optional persisted FSRS stability in days, or {@code null}
      * @param fsrsDifficulty optional persisted FSRS difficulty, or {@code null}
+     * @param minedSentenceZh optional {@code 1T} mined Chinese sentence text
+     * @param minedSentencePinyin optional {@code 1T} mined sentence pinyin
+     * @param minedSentenceEn optional {@code 1T} mined sentence English translation
+     * @param minedAudioKey optional {@code 1T} mined sentence audio clip key
+     * @param minedSourceTitle optional {@code 1T} mined sentence source label
      */
     public record BackupSrsCard(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking") String cardType,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType,
             @NotBlank @Pattern(regexp = "new|learning|relearning|review") String state,
             double easeFactor,
             @Min(0) int intervalDays,
@@ -224,10 +231,15 @@ public final class ProgressModels {
             Boolean suspended,
             @Size(max = 64) String buriedUntil,
             Double fsrsStability,
-            Double fsrsDifficulty) {
+            Double fsrsDifficulty,
+            @Size(max = 400) String minedSentenceZh,
+            @Size(max = 500) String minedSentencePinyin,
+            @Size(max = 500) String minedSentenceEn,
+            @Size(max = 120) String minedAudioKey,
+            @Size(max = 120) String minedSourceTitle) {
 
         /**
-         * Backward-compatible constructor omitting optional SRS ergonomics and FSRS state fields.
+         * Backward-compatible constructor omitting optional SRS ergonomics, FSRS state, and mined context fields.
          *
          * @param simplified simplified Chinese word
          * @param hskLevel HSK level
@@ -263,6 +275,66 @@ public final class ProgressModels {
                     dueAt,
                     lastReviewedAt,
                     Boolean.FALSE,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null);
+        }
+
+        /**
+         * Backward-compatible constructor omitting optional mined context fields.
+         *
+         * @param simplified simplified Chinese word
+         * @param hskLevel HSK level
+         * @param cardType card mode
+         * @param state lifecycle state
+         * @param easeFactor ease factor
+         * @param intervalDays interval in days
+         * @param repetitions consecutive repetitions
+         * @param lapses lapse count
+         * @param dueAt ISO-8601 due timestamp
+         * @param lastReviewedAt ISO-8601 last review timestamp, or {@code null}
+         * @param suspended optional suspended flag
+         * @param buriedUntil optional UTC date until which card is buried
+         * @param fsrsStability optional persisted FSRS stability in days
+         * @param fsrsDifficulty optional persisted FSRS difficulty
+         */
+        public BackupSrsCard(
+                String simplified,
+                int hskLevel,
+                String cardType,
+                String state,
+                double easeFactor,
+                int intervalDays,
+                int repetitions,
+                int lapses,
+                String dueAt,
+                String lastReviewedAt,
+                Boolean suspended,
+                String buriedUntil,
+                Double fsrsStability,
+                Double fsrsDifficulty) {
+            this(
+                    simplified,
+                    hskLevel,
+                    cardType,
+                    state,
+                    easeFactor,
+                    intervalDays,
+                    repetitions,
+                    lapses,
+                    dueAt,
+                    lastReviewedAt,
+                    suspended,
+                    buriedUntil,
+                    fsrsStability,
+                    fsrsDifficulty,
+                    null,
+                    null,
                     null,
                     null,
                     null);
@@ -449,6 +521,8 @@ public final class ProgressModels {
      * @param updatedAt optional ISO-8601 UTC last-modified timestamp
      * @param rolloverHour optional local daily rollover hour ({@code 0..6})
      * @param timezoneOffsetMinutes optional client timezone offset in minutes ({@code -720..840})
+     * @param defaultFacets optional default facets enrolled for newly added words
+     * @param desiredRetention optional FSRS target recall retention probability ({@code 0.70..0.97})
      */
     public record BackupUserSettings(
             @Min(0) @Max(200) int dailyNewLimit,
@@ -457,10 +531,13 @@ public final class ProgressModels {
             @Min(2) @Max(30) int leechThreshold,
             @Size(max = 64) String updatedAt,
             @Min(0) @Max(6) Integer rolloverHour,
-            @Min(-720) @Max(840) Integer timezoneOffsetMinutes) {
+            @Min(-720) @Max(840) Integer timezoneOffsetMinutes,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> defaultFacets,
+            @DecimalMin("0.70") @DecimalMax("0.97") Double desiredRetention) {
 
         /**
-         * Backward-compatible constructor omitting rollover hour and timezone offset.
+         * Backward-compatible constructor omitting rollover hour, timezone offset, default facets,
+         * and desired retention.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -474,8 +551,56 @@ public final class ProgressModels {
                 String preferredScheduler,
                 int leechThreshold,
                 String updatedAt) {
-            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, updatedAt, null, null);
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    updatedAt, null, null, null, null);
         }
+
+        /**
+         * Backward-compatible constructor omitting default facets and desired retention.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduling algorithm
+         * @param leechThreshold leech lapse threshold
+         * @param updatedAt optional ISO-8601 UTC update timestamp
+         * @param rolloverHour optional local daily rollover hour
+         * @param timezoneOffsetMinutes optional client timezone offset in minutes
+         */
+        public BackupUserSettings(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                String updatedAt,
+                Integer rolloverHour,
+                Integer timezoneOffsetMinutes) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    updatedAt, rolloverHour, timezoneOffsetMinutes, null, null);
+        }
+    }
+
+    /**
+     * Portable unified SRS word record for JSON progress backups, matched on import by
+     * {@code (simplified, hskLevel)}.
+     *
+     * @param simplified simplified Chinese word
+     * @param hskLevel HSK level ({@code 1..9})
+     * @param enabledFacets optional list of enabled facet names
+     * @param masteryTier unified mastery tier
+     * @param markedKnown whether the learner marked this word as already known
+     * @param firstSeenAt optional ISO-8601 timestamp when first tracked
+     * @param burnedAt optional ISO-8601 timestamp when the word reached {@code burned}
+     * @param updatedAt optional ISO-8601 timestamp of last update
+     */
+    public record BackupSrsWord(
+            @NotBlank @Size(max = 32) String simplified,
+            @Min(1) @Max(9) int hskLevel,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> enabledFacets,
+            @NotBlank @Pattern(regexp = "seen|learning|familiar|mastered|burned") String masteryTier,
+            boolean markedKnown,
+            @Size(max = 64) String firstSeenAt,
+            @Size(max = 64) String burnedAt,
+            @Size(max = 64) String updatedAt) {
     }
 
     /**
@@ -540,7 +665,7 @@ public final class ProgressModels {
     public record BackupReviewLog(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking") String cardType,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType,
             @Min(1) @Max(4) int rating,
             @Min(0) long responseTimeMs,
             @NotBlank @Size(max = 64) String reviewedAt) {
@@ -617,6 +742,7 @@ public final class ProgressModels {
      * @param wordLists optional saved custom word lists and tagged items (nullable for v1 compatibility)
      * @param reviewLogs optional saved SRS review log entries (nullable for v1 compatibility)
      * @param quizSessions optional saved quiz and mock exam sessions (nullable for v1 compatibility)
+     * @param srsWords optional saved unified word mastery records (nullable for v1 compatibility)
      */
     public record ProgressBackupPayload(
             @Min(1) @Max(10) int schemaVersion,
@@ -630,10 +756,56 @@ public final class ProgressModels {
             @Size(max = 20000) List<@Valid BackupEntryNote> entryNotes,
             @Size(max = 500) List<@Valid BackupWordList> wordLists,
             @Size(max = 200000) List<@Valid BackupReviewLog> reviewLogs,
-            @Size(max = 10000) List<@Valid BackupQuizSession> quizSessions) {
+            @Size(max = 10000) List<@Valid BackupQuizSession> quizSessions,
+            @Size(max = 50000) List<@Valid BackupSrsWord> srsWords) {
 
         /**
-         * Backward-compatible constructor omitting optional review logs and quiz sessions.
+         * Backward-compatible constructor omitting optional {@code srsWords}.
+         *
+         * @param schemaVersion backup format version ({@code 1})
+         * @param exportedAt ISO-8601 export timestamp
+         * @param srsCards saved SRS card schedules
+         * @param handwritingAttempts saved handwriting attempts
+         * @param lessonProgress optional saved lesson progress records
+         * @param speechAttempts optional saved speech evaluation attempts
+         * @param toneReferences optional saved native speaker tone references
+         * @param userSettings optional saved SRS preferences
+         * @param entryNotes optional saved personal study notes
+         * @param wordLists optional saved custom word lists and tagged items
+         * @param reviewLogs optional saved SRS review log entries
+         * @param quizSessions optional saved quiz and mock exam sessions
+         */
+        public ProgressBackupPayload(
+                int schemaVersion,
+                String exportedAt,
+                List<BackupSrsCard> srsCards,
+                List<BackupHandwritingAttempt> handwritingAttempts,
+                List<BackupLessonProgress> lessonProgress,
+                List<BackupSpeechAttempt> speechAttempts,
+                List<BackupToneReference> toneReferences,
+                BackupUserSettings userSettings,
+                List<BackupEntryNote> entryNotes,
+                List<BackupWordList> wordLists,
+                List<BackupReviewLog> reviewLogs,
+                List<BackupQuizSession> quizSessions) {
+            this(
+                    schemaVersion,
+                    exportedAt,
+                    srsCards,
+                    handwritingAttempts,
+                    lessonProgress,
+                    speechAttempts,
+                    toneReferences,
+                    userSettings,
+                    entryNotes,
+                    wordLists,
+                    reviewLogs,
+                    quizSessions,
+                    null);
+        }
+
+        /**
+         * Backward-compatible constructor omitting optional review logs, quiz sessions, and unified words.
          *
          * @param schemaVersion backup format version ({@code 1})
          * @param exportedAt ISO-8601 export timestamp
@@ -669,12 +841,13 @@ public final class ProgressModels {
                     entryNotes,
                     wordLists,
                     null,
+                    null,
                     null);
         }
 
         /**
          * Backward-compatible constructor omitting optional user settings, study notes, word lists,
-         * review logs, and quiz sessions.
+         * review logs, quiz sessions, and unified words.
          *
          * @param schemaVersion backup format version ({@code 1})
          * @param exportedAt ISO-8601 export timestamp
@@ -704,6 +877,7 @@ public final class ProgressModels {
                     null,
                     null,
                     null,
+                    null,
                     null);
         }
     }
@@ -721,6 +895,7 @@ public final class ProgressModels {
      * @param restoredSettings {@code true} if user SRS settings were restored from the backup
      * @param importedReviewLogs number of SRS review log entries restored
      * @param importedQuizSessions number of quiz and mock exam sessions restored
+     * @param importedSrsWords number of unified word mastery records restored
      */
     public record ProgressImportResult(
             int importedCards,
@@ -732,10 +907,50 @@ public final class ProgressModels {
             int importedWordLists,
             boolean restoredSettings,
             int importedReviewLogs,
-            int importedQuizSessions) {
+            int importedQuizSessions,
+            int importedSrsWords) {
 
         /**
-         * Backward-compatible constructor omitting review log and quiz session restoration counters.
+         * Backward-compatible constructor omitting {@code importedSrsWords}.
+         *
+         * @param importedCards number of SRS cards restored
+         * @param importedHandwritingAttempts number of handwriting attempts restored
+         * @param importedLessons number of lesson progress records restored
+         * @param importedSpeechAttempts number of speech evaluation attempts restored
+         * @param importedToneReferences number of native speaker tone references restored
+         * @param importedNotes number of personal study notes restored
+         * @param importedWordLists number of custom word lists restored
+         * @param restoredSettings {@code true} if user SRS settings were restored from the backup
+         * @param importedReviewLogs number of SRS review log entries restored
+         * @param importedQuizSessions number of quiz and mock exam sessions restored
+         */
+        public ProgressImportResult(
+                int importedCards,
+                int importedHandwritingAttempts,
+                int importedLessons,
+                int importedSpeechAttempts,
+                int importedToneReferences,
+                int importedNotes,
+                int importedWordLists,
+                boolean restoredSettings,
+                int importedReviewLogs,
+                int importedQuizSessions) {
+            this(
+                    importedCards,
+                    importedHandwritingAttempts,
+                    importedLessons,
+                    importedSpeechAttempts,
+                    importedToneReferences,
+                    importedNotes,
+                    importedWordLists,
+                    restoredSettings,
+                    importedReviewLogs,
+                    importedQuizSessions,
+                    0);
+        }
+
+        /**
+         * Backward-compatible constructor omitting review log, quiz session, and unified word counters.
          *
          * @param importedCards number of SRS cards restored
          * @param importedHandwritingAttempts number of handwriting attempts restored
@@ -765,12 +980,13 @@ public final class ProgressModels {
                     importedWordLists,
                     restoredSettings,
                     0,
+                    0,
                     0);
         }
 
         /**
          * Backward-compatible constructor omitting study note, word list, settings, review log,
-         * and quiz session restoration counters.
+         * quiz session, and unified word restoration counters.
          *
          * @param importedCards number of SRS cards restored
          * @param importedHandwritingAttempts number of handwriting attempts restored
@@ -793,6 +1009,7 @@ public final class ProgressModels {
                     0,
                     0,
                     false,
+                    0,
                     0,
                     0);
         }

@@ -184,21 +184,32 @@ public class ReaderRepository {
                         results.put(entryId, status);
                     },
                     params.toArray());
+            jdbcTemplate.query(
+                    "SELECT entry_id FROM srs_words WHERE profile_id = ? AND marked_known = 1 "
+                            + "AND entry_id IN (" + placeholders + ")",
+                    rs -> {
+                        results.put(rs.getLong("entry_id"), "mastered");
+                    },
+                    params.toArray());
         }
         return results;
     }
 
     /**
      * Loads the set of HSK entry IDs for which the active profile has an active non-new SRS card
-     * ({@code state != 'new'}) so the corpus {@code i+1} feed can distinguish known vs unseen words.
+     * ({@code state != 'new'}) or marked the word as known in {@code srs_words}, so the corpus
+     * {@code i+1} feed can distinguish known vs unseen words.
      *
      * @return set of known/enrolled HSK entry IDs
      */
     public Set<Long> findKnownSrsEntryIds() {
         long profileId = ProfileContext.currentProfileId();
         List<Long> ids = jdbcTemplate.queryForList(
-                "SELECT DISTINCT entry_id FROM srs_cards WHERE profile_id = ? AND state != 'new'",
+                "SELECT DISTINCT entry_id FROM srs_cards WHERE profile_id = ? AND state != 'new' "
+                        + "UNION "
+                        + "SELECT entry_id FROM srs_words WHERE profile_id = ? AND marked_known = 1",
                 Long.class,
+                profileId,
                 profileId);
         return new HashSet<>(ids);
     }

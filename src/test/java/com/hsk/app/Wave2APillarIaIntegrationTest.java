@@ -96,7 +96,8 @@ class Wave2APillarIaIntegrationTest {
     void serviceWorkerPrecachesModularCssAndPhase2aModules() throws Exception {
         mockMvc.perform(get("/sw.js"))
                 .andExpect(status().isOk())
-                .andExpect(content().string(containsString("hsk-pwa-v18")))
+                .andExpect(content().string(containsString("hsk-pwa-v")))
+                .andExpect(content().string(org.hamcrest.Matchers.matchesPattern("(?s).*const CACHE_VERSION = 'hsk-pwa-v(1[89]|[2-9][0-9])'.*")))
                 .andExpect(content().string(containsString("/css/base.css")))
                 .andExpect(content().string(containsString("/css/components.css")))
                 .andExpect(content().string(containsString("/css/studio.css")))

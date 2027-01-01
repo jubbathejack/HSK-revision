@@ -294,6 +294,62 @@ export function createSrsControlsController({
     });
     burySiblingsInput.checked = settings.burySiblings !== false;
 
+    const FACET_OPTIONS = [
+      { id: 'recognition', label: 'Recognition' },
+      { id: 'recall', label: 'Recall (Write)' },
+      { id: 'listening', label: 'Listening' },
+      { id: 'handwriting', label: 'Writing (Stroke)' },
+      { id: 'dictation', label: 'Dictation (听写)' },
+      { id: 'speaking', label: 'Speaking' },
+      { id: 'cloze', label: '1T Cloze' },
+    ];
+    const activeDefaultFacets = new Set(
+      Array.isArray(settings.defaultFacets) && settings.defaultFacets.length
+        ? settings.defaultFacets
+        : ['recognition'],
+    );
+    const facetCheckboxes = FACET_OPTIONS.map((opt) => {
+      const input = el('input', {
+        id: `srs-setting-facet-${opt.id}`,
+        type: 'checkbox',
+        value: opt.id,
+      });
+      input.checked = activeDefaultFacets.has(opt.id);
+      return {
+        opt,
+        input,
+        label: el('label', { className: 'checkbox-label srs-facet-checkbox', for: `srs-setting-facet-${opt.id}` }, [
+          input,
+          el('span', {}, [opt.label]),
+        ]),
+      };
+    });
+
+    const initialRetention = Number.isFinite(Number(settings.desiredRetention))
+      ? Math.max(0.80, Math.min(0.95, Number(settings.desiredRetention)))
+      : 0.90;
+    const retentionOutput = el('output', {
+      id: 'srs-setting-desired-retention-out',
+      className: 'pill srs-retention-output',
+      for: 'srs-setting-desired-retention',
+    }, [`${Math.round(initialRetention * 100)}%`]);
+    const retentionInput = el('input', {
+      id: 'srs-setting-desired-retention',
+      type: 'range',
+      min: '0.80',
+      max: '0.95',
+      step: '0.01',
+      value: initialRetention.toFixed(2),
+    });
+    retentionInput.addEventListener('input', () => {
+      const val = Number(retentionInput.value) || 0.90;
+      retentionOutput.textContent = `${Math.round(val * 100)}%`;
+      if (typeof CSS === 'undefined' || !CSS.supports('accent-color', 'auto')) {
+        const pct = Math.round(((val - 0.80) / 0.15) * 100);
+        retentionInput.dataset.pct = String(pct);
+      }
+    });
+
     const rolloverHourInput = el('input', {
       id: 'srs-setting-rollover-hour',
       type: 'number',
@@ -318,6 +374,14 @@ export function createSrsControlsController({
       className: 'card srs-settings-form',
       onSubmit: async (event) => {
         event.preventDefault();
+        const selectedFacets = facetCheckboxes
+          .filter((item) => item.input.checked)
+          .map((item) => item.opt.id);
+        if (!selectedFacets.length) {
+          notify('Select at least one default facet for new words.', 'error');
+          await renderSettingsView();
+          return;
+        }
         const payload = {
           dailyNewLimit: Number(newLimitInput.value),
           dailyReviewLimit: Number(reviewLimitInput.value),
@@ -326,6 +390,8 @@ export function createSrsControlsController({
           burySiblings: burySiblingsInput.checked,
           rolloverHour: Math.max(0, Math.min(6, Number(rolloverHourInput.value) || 0)),
           timezoneOffsetMinutes,
+          defaultFacets: selectedFacets,
+          desiredRetention: Math.max(0.80, Math.min(0.95, Number(retentionInput.value) || 0.90)),
         };
         saveBtn.disabled = true;
         try {
@@ -360,6 +426,17 @@ export function createSrsControlsController({
         ]),
       ]),
       el('div', { className: 'srs-settings-field' }, [
+        el('label', { for: 'srs-setting-desired-retention' }, ['FSRS desired retention (80%–95%)']),
+        el('div', { className: 'srs-retention-row' }, [retentionInput, retentionOutput]),
+        el('p', { className: 'muted srs-setting-help' }, [
+          'Higher retention schedules reviews more frequently; lower retention reduces daily workload.',
+        ]),
+      ]),
+      el('fieldset', { className: 'srs-facets-fieldset' }, [
+        el('legend', {}, ['Default facets for new words']),
+        el('div', { className: 'srs-facets-grid' }, facetCheckboxes.map((item) => item.label)),
+      ]),
+      el('div', { className: 'srs-settings-field' }, [
         el('label', { for: 'srs-setting-leech-threshold' }, ['Leech lapse threshold (2–30)']),
         leechThresholdInput,
       ]),
@@ -373,10 +450,10 @@ export function createSrsControlsController({
       el('div', { className: 'srs-settings-field' }, [
         el('label', { className: 'checkbox-label', for: 'srs-setting-bury-siblings' }, [
           burySiblingsInput,
-          'Bury sibling cards until tomorrow',
+          el('span', {}, ['Bury closely related sibling cards until tomorrow']),
         ]),
         el('p', { className: 'muted srs-setting-help' }, [
-          'When enabled, reviewing one card mode (e.g. recognition) hides other modes for the same word until your next study day.',
+          'Asymmetric burying hides spoiler siblings while leaving writing and speaking drills available after passive recognition.',
         ]),
       ]),
       el('div', { className: 'toolbar-actions srs-settings-actions' }, [
