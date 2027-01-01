@@ -1,0 +1,38 @@
+package com.hsk.app.handwriting;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import org.junit.jupiter.api.Test;
+
+class HandwritingPropertiesTest {
+
+    @Test
+    void defaultsToSmoothStrokeAnimation() {
+        HandwritingProperties props = new HandwritingProperties();
+        assertEquals(HandwritingProperties.MODE_SMOOTH, props.getStrokeAnimationMode());
+        assertEquals(HandwritingProperties.MODE_SMOOTH, props.getNormalizedStrokeAnimationMode());
+        assertTrue(props.isSmoothStrokeAnimation());
+    }
+
+    @Test
+    void normalizesInstantAliasesToInstant() {
+        HandwritingProperties props = new HandwritingProperties();
+        for (String value : new String[]{"instant", "INSTANT", " step ", "discrete", "Discrete"}) {
+            props.setStrokeAnimationMode(value);
+            assertEquals(HandwritingProperties.MODE_INSTANT, props.getNormalizedStrokeAnimationMode());
+            assertFalse(props.isSmoothStrokeAnimation());
+        }
+    }
+
+    @Test
+    void fallsBackToSmoothForNullBlankOrUnknownValues() {
+        HandwritingProperties props = new HandwritingProperties();
+        for (String value : new String[]{null, "", "   ", "smooth", "SMOOTH", "unknown"}) {
+            props.setStrokeAnimationMode(value);
+            assertEquals(HandwritingProperties.MODE_SMOOTH, props.getNormalizedStrokeAnimationMode());
+            assertTrue(props.isSmoothStrokeAnimation());
+        }
+    }
+}

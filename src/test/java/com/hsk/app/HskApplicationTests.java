@@ -14,6 +14,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.hsk.app.dictionary.OfflineDataSeeder;
 import com.hsk.app.lesson.LessonSeeder;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -31,10 +33,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -124,6 +128,16 @@ class HskApplicationTests {
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("Noto Sans CJK SC")))
                 .andExpect(content().string(org.hamcrest.Matchers.not(
                         org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/js/canvas.js"))
+                .andExpect(status().isOk())
+                .andExpect(content().string(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.containsString("https://"))));
+
+        mockMvc.perform(get("/api/handwriting/config"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.strokeAnimationMode").value("smooth"))
+                .andExpect(jsonPath("$.smoothStrokeAnimation").value(true));
 
         byte[] woff2Bytes = mockMvc.perform(get("/fonts/LXGWWenKaiGB-Regular.woff2"))
                 .andExpect(status().isOk())
@@ -807,22 +821,31 @@ class HskApplicationTests {
         Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-wal"));
         Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-shm"));
 
+        SingleConnectionDataSource ds = new SingleConnectionDataSource(
+                "jdbc:sqlite:" + tempDb + "?foreign_keys=on", true);
         try {
-            DriverManagerDataSource ds = new DriverManagerDataSource(
-                    "jdbc:sqlite:" + tempDb + "?foreign_keys=on");
             Flyway.configure()
                     .dataSource(ds)
                     .locations("classpath:db/migration")
                     .load()
                     .migrate();
             JdbcTemplate jdbc = new JdbcTemplate(ds);
+            jdbc.execute("PRAGMA journal_mode=WAL;");
+            jdbc.execute("PRAGMA synchronous=NORMAL;");
+            TransactionTemplate tx = new TransactionTemplate(new DataSourceTransactionManager(ds));
             OfflineDataSeeder dataSeeder = new OfflineDataSeeder(jdbc, objectMapper);
             LessonSeeder lessonSeeder = new LessonSeeder(jdbc, objectMapper);
             DefaultApplicationArguments args = new DefaultApplicationArguments();
 
             // Seed full DB then roll back L4–9 + user progress simulation to mimic an existing L1–3 DB
-            dataSeeder.run(args);
-            lessonSeeder.run(args);
+            tx.executeWithoutResult(status -> {
+                try {
+                    dataSeeder.run(args);
+                    lessonSeeder.run(args);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            });
 
             Long l1EntryId = jdbc.queryForObject(
                     "SELECT id FROM hsk_entries WHERE hsk_level = 1 AND source_order = 1",
@@ -846,8 +869,14 @@ class HskApplicationTests {
             assertEquals(50, jdbc.queryForObject("SELECT COUNT(*) FROM lessons", Integer.class));
 
             // Re-run seeders incrementally on the upgraded DB
-            dataSeeder.run(args);
-            lessonSeeder.run(args);
+            tx.executeWithoutResult(status -> {
+                try {
+                    dataSeeder.run(args);
+                    lessonSeeder.run(args);
+                } catch (IOException ex) {
+                    throw new UncheckedIOException(ex);
+                }
+            });
 
             assertEquals(11000, jdbc.queryForObject("SELECT COUNT(*) FROM hsk_entries", Integer.class));
             assertEquals(386, jdbc.queryForObject("SELECT COUNT(*) FROM lessons", Integer.class));
@@ -856,6 +885,7 @@ class HskApplicationTests {
             assertEquals("completed", jdbc.queryForObject(
                     "SELECT status FROM lesson_progress WHERE lesson_id = ?", String.class, l1LessonId));
         } finally {
+            ds.destroy();
             Files.deleteIfExists(tempDb);
             Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-wal"));
             Files.deleteIfExists(Path.of("/tmp/hsk-upgrade-test.db-shm"));
