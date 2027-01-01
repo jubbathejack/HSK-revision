@@ -6,6 +6,7 @@ import com.hsk.app.srs.SrsModels.CardManageListResponse;
 import com.hsk.app.srs.SrsModels.CardStatusResponse;
 import com.hsk.app.srs.SrsModels.EnrollRequest;
 import com.hsk.app.srs.SrsModels.EnrollResponse;
+import com.hsk.app.srs.SrsModels.FacetCardSummaryDto;
 import com.hsk.app.srs.SrsModels.FlashcardItem;
 import com.hsk.app.srs.SrsModels.ManagedCardDto;
 import com.hsk.app.srs.SrsModels.ReviewRequest;
@@ -14,9 +15,12 @@ import com.hsk.app.srs.SrsModels.SrsSettingsDto;
 import com.hsk.app.srs.SrsModels.StudySessionResponse;
 import com.hsk.app.srs.SrsModels.UndoReviewResponse;
 import com.hsk.app.srs.SrsModels.UpdateSrsSettingsRequest;
+import com.hsk.app.srs.SrsModels.WordEnrollRequest;
+import com.hsk.app.srs.SrsModels.WordSrsStatusDto;
 import com.hsk.app.srs.SrsRepository.StoredCardSchedule;
 import com.hsk.app.srs.SrsRepository.UndoSnapshotRow;
 import com.hsk.app.srs.SrsRepository.UserSettingsRow;
+import com.hsk.app.srs.SrsRepository.WordRow;
 import com.hsk.app.srs.SrsScheduler.CardSchedule;
 import java.time.Duration;
 import java.time.Instant;
@@ -25,23 +29,26 @@ import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Collectors;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Service coordinating flashcard enrollment, study queue generation, daily budgets,
- * leech/bury/suspend controls, single-step undo, and SM-2/FSRS-5 spaced-repetition scheduling.
+ * Service coordinating flashcard enrollment, unified multi-facet words, study queue generation,
+ * daily budgets, leech/bury/suspend controls, single-step undo, asymmetric sibling burying,
+ * cross-skill nudges, and SM-2/FSRS-5 spaced-repetition scheduling.
  */
 @Service
 public class SrsService {
 
     /**
-     * Repository for SRS card storage, settings, and review logs.
+     * Repository for SRS card storage, unified word records, settings, and review logs.
      */
     private final SrsRepository repository;
 
@@ -51,7 +58,8 @@ public class SrsService {
     private final SrsScheduler scheduler;
 
     /**
-     * Offline FSRS-5 spaced-repetition scheduler used when the active profile selects {@code fsrs}.
+     * Offline FSRS-5 spaced-repetition scheduler used when the active profile selects {@code fsrs}
+     * at the default {@code 0.90} desired retention probability.
      */
     private final FsrsScheduler fsrsScheduler;
 
@@ -81,7 +89,7 @@ public class SrsService {
 
     /**
      * Persists updated SRS daily caps, scheduler preference, leech threshold, sibling burying,
-     * and rollover configuration for the active profile.
+     * rollover configuration, default facets, and FSRS desired retention for the active profile.
      *
      * @param request validated settings update payload
      * @return persisted settings and live telemetry DTO
@@ -96,6 +104,12 @@ public class SrsService {
         int timezoneOffsetMinutes = request.timezoneOffsetMinutes() != null
                 ? request.timezoneOffsetMinutes()
                 : existing.timezoneOffsetMinutes();
+        List<String> defaultFacets = request.defaultFacets() != null && !request.defaultFacets().isEmpty()
+                ? repository.sanitizeFacetList(request.defaultFacets(), SrsRepository.DEFAULT_FACETS)
+                : existing.defaultFacets();
+        double desiredRetention = request.desiredRetention() != null
+                ? Math.clamp(request.desiredRetention(), 0.70, 0.97)
+                : existing.desiredRetention();
         UserSettingsRow saved = repository.upsertUserSettings(
                 request.dailyNewLimit(),
                 request.dailyReviewLimit(),
@@ -104,8 +118,128 @@ public class SrsService {
                 burySiblings,
                 rolloverHour,
                 timezoneOffsetMinutes,
+                defaultFacets,
+                desiredRetention,
                 now);
         return buildSettingsDto(saved, now);
+    }
+
+    /**
+     * Returns the unified word-level SRS status for an HSK vocabulary entry, including its mastery
+     * tier, {@code markedKnown} flag, enabled facets, and per-facet schedule summaries.
+     *
+     * @param entryId HSK entry primary key
+     * @return optional word status, empty if the HSK entry does not exist
+     */
+    @Transactional(readOnly = true)
+    public Optional<WordSrsStatusDto> getWordStatus(long entryId) {
+        if (!repository.hskEntryExists(entryId)) {
+            return Optional.empty();
+        }
+        UserSettingsRow settings = repository.findUserSettings();
+        return Optional.of(buildWordStatusDto(entryId, settings));
+    }
+
+    /**
+     * Enrolls or updates the active facet cards for a single vocabulary word and optionally attaches
+     * a {@code 1T} mined sentence context snapshot.
+     *
+     * @param request validated unified word enrollment payload
+     * @return updated unified word SRS status
+     */
+    @Transactional
+    public WordSrsStatusDto enrollWord(WordEnrollRequest request) {
+        long entryId = request.entryId();
+        if (!repository.hskEntryExists(entryId)) {
+            throw new SrsNotFoundException("HSK entry not found: " + entryId);
+        }
+        Instant now = Instant.now();
+        UserSettingsRow settings = repository.findUserSettings();
+        Optional<WordRow> existingOpt = repository.findWord(entryId);
+        boolean replaceFacets = Boolean.TRUE.equals(request.replaceFacets());
+
+        List<String> targetFacets;
+        if (request.facets() != null) {
+            targetFacets = request.facets().isEmpty() && !replaceFacets
+                    ? settings.defaultFacets()
+                    : repository.sanitizeFacetList(request.facets(), List.of());
+        } else {
+            targetFacets = settings.defaultFacets();
+        }
+        if (!replaceFacets && targetFacets.isEmpty()) {
+            targetFacets = SrsRepository.DEFAULT_FACETS;
+        }
+
+        String initialTier = existingOpt.map(WordRow::masteryTier).orElse("seen");
+        String existingBurnedAt = existingOpt.map(WordRow::burnedAt).orElse(null);
+        List<String> mergedEnabled = new ArrayList<>();
+        if (!replaceFacets && existingOpt.isPresent()) {
+            mergedEnabled.addAll(existingOpt.get().enabledFacets());
+        }
+        mergedEnabled.addAll(targetFacets);
+        List<String> dedupedEnabled = repository.sanitizeFacetList(mergedEnabled, List.of());
+
+        long wordId = repository.upsertWord(
+                entryId,
+                dedupedEnabled,
+                initialTier,
+                false,
+                existingBurnedAt,
+                now);
+
+        for (String facet : targetFacets) {
+            repository.enrollOrActivateFacet(entryId, wordId, facet, request.minedContext(), true, now);
+        }
+        if (replaceFacets) {
+            repository.setSuspendedForEntryFacets(entryId, new LinkedHashSet<>(targetFacets), true);
+        }
+        repository.syncWordFromCards(entryId, now);
+        return buildWordStatusDto(entryId, settings);
+    }
+
+    /**
+     * Marks a vocabulary word as already known (suspending all active facet cards) or restores it
+     * back to active SRS study.
+     *
+     * @param entryId HSK entry primary key
+     * @param known {@code true} to mark as known, {@code false} to unmark and restore facets
+     * @return optional updated word SRS status, empty if the HSK entry does not exist
+     */
+    @Transactional
+    public Optional<WordSrsStatusDto> setWordKnown(long entryId, boolean known) {
+        if (!repository.hskEntryExists(entryId)) {
+            return Optional.empty();
+        }
+        Instant now = Instant.now();
+        UserSettingsRow settings = repository.findUserSettings();
+        Optional<WordRow> existingOpt = repository.findWord(entryId);
+        List<FacetCardSummaryDto> existingFacets = repository.findFacetsForEntry(entryId);
+        String existingBurnedAt = existingOpt.map(WordRow::burnedAt).orElse(null);
+
+        if (known) {
+            repository.setAllEntryCardsSuspended(entryId, true);
+            List<String> keptFacets = existingOpt
+                    .map(WordRow::enabledFacets)
+                    .filter(list -> !list.isEmpty())
+                    .orElseGet(() -> existingFacets.stream().map(FacetCardSummaryDto::cardType).toList());
+            String nextTier = "burned".equals(repository.computeMasteryTier(existingFacets, true))
+                    ? "burned"
+                    : "mastered";
+            repository.upsertWord(entryId, keptFacets, nextTier, true, existingBurnedAt, now);
+        } else {
+            List<String> restoreFacets = existingOpt
+                    .map(WordRow::enabledFacets)
+                    .filter(list -> !list.isEmpty())
+                    .orElseGet(() -> existingFacets.stream().map(FacetCardSummaryDto::cardType).toList());
+            if (!restoreFacets.isEmpty()) {
+                repository.setSuspendedForEntryFacets(entryId, new LinkedHashSet<>(restoreFacets), false);
+            } else {
+                repository.setAllEntryCardsSuspended(entryId, false);
+            }
+            String nextTier = repository.computeMasteryTier(repository.findFacetsForEntry(entryId), false);
+            repository.upsertWord(entryId, restoreFacets, nextTier, false, existingBurnedAt, now);
+        }
+        return Optional.of(buildWordStatusDto(entryId, settings));
     }
 
     /**
@@ -252,7 +386,7 @@ public class SrsService {
         }
 
         String activeScheduler = normalizeScheduler(settings.preferredScheduler());
-        List<FlashcardItem> cardsWithPreviews = attachIntervalPreviews(cards, activeScheduler, now);
+        List<FlashcardItem> cardsWithPreviews = attachIntervalPreviews(cards, activeScheduler, settings, now);
 
         return new StudySessionResponse(
                 dueNow,
@@ -271,8 +405,9 @@ public class SrsService {
 
     /**
      * Applies a learner review rating to a flashcard using the active profile's preferred scheduler
-     * ({@code sm2} by default or {@code fsrs} when configured), persists the updated schedule, and
-     * records a single-step undo snapshot.
+     * ({@code sm2} by default or {@code fsrs} when configured), applies asymmetric sibling burying
+     * and cross-skill nudges, synchronizes the parent word's mastery tier, and records a single-step
+     * undo snapshot.
      *
      * @param request review rating payload
      * @return optional updated schedule, empty if the card ID does not exist in the active profile
@@ -293,7 +428,8 @@ public class SrsService {
         Double nextDifficulty;
 
         if ("fsrs".equals(activeScheduler)) {
-            FsrsCardState currentFsrs = fsrsScheduler.fromStoredState(
+            FsrsScheduler activeFsrs = resolveFsrsScheduler(settings);
+            FsrsCardState currentFsrs = activeFsrs.fromStoredState(
                     existing.state(),
                     existing.fsrsStability(),
                     existing.fsrsDifficulty(),
@@ -303,8 +439,8 @@ public class SrsService {
                     existing.lapses(),
                     existing.lastReviewedAt(),
                     existing.dueAt());
-            FsrsCardState nextFsrs = fsrsScheduler.schedule(currentFsrs, request.rating(), now);
-            updated = fsrsScheduler.toCardSchedule(nextFsrs);
+            FsrsCardState nextFsrs = activeFsrs.schedule(currentFsrs, request.rating(), now);
+            updated = activeFsrs.toCardSchedule(nextFsrs);
             nextStability = nextFsrs.stability();
             nextDifficulty = nextFsrs.difficulty();
         } else {
@@ -331,10 +467,23 @@ public class SrsService {
 
         List<Long> buriedSiblingIds = List.of();
         if (settings.burySiblings()) {
-            String tomorrowLogical = computeStudyDayWindow(now, settings).logicalDate().plusDays(1).toString();
-            buriedSiblingIds = repository.burySiblingCardsReturningIds(
-                    request.cardId(), existing.entryId(), tomorrowLogical);
+            Set<String> buryTargets = asymmetricBuryTargets(existing.cardType());
+            if (!buryTargets.isEmpty()) {
+                String tomorrowLogical = computeStudyDayWindow(now, settings).logicalDate().plusDays(1).toString();
+                buriedSiblingIds = repository.burySiblingCardsByTypesReturningIds(
+                        request.cardId(), existing.entryId(), buryTargets, tomorrowLogical);
+            }
         }
+
+        int crossSkillNudged = 0;
+        if (request.rating() >= 3) {
+            Set<String> nudgeTargets = crossSkillNudgeTargets(existing.cardType());
+            if (!nudgeTargets.isEmpty()) {
+                crossSkillNudged = repository.nudgeSiblingCards(existing.entryId(), nudgeTargets, now);
+            }
+        }
+
+        String wordMasteryTier = repository.syncWordFromCards(existing.entryId(), now);
 
         String buriedJson = buriedSiblingIds.stream()
                 .map(String::valueOf)
@@ -354,12 +503,16 @@ public class SrsService {
                 nextStability,
                 nextDifficulty,
                 activeScheduler,
-                buriedSiblingIds.size()));
+                buriedSiblingIds.size(),
+                crossSkillNudged,
+                wordMasteryTier,
+                buriedSiblingIds));
     }
 
     /**
-     * Reverts the active profile's most recent flashcard review, deleting its review log row and
-     * unburying any siblings that were automatically buried by that review.
+     * Reverts the active profile's most recent flashcard review, deleting its review log row,
+     * unburying any siblings that were automatically buried by that review, and resynchronizing
+     * the parent word's mastery tier.
      *
      * @return restored card summary, or empty if no undo snapshot is stored
      */
@@ -380,6 +533,8 @@ public class SrsService {
         if (restoredRows == 0) {
             return Optional.empty();
         }
+        repository.findStoredCardSchedule(snapshot.cardId())
+                .ifPresent(restored -> repository.syncWordFromCards(restored.entryId(), Instant.now()));
         return Optional.of(new UndoReviewResponse(
                 snapshot.cardId(),
                 snapshot.prevState(),
@@ -503,24 +658,119 @@ public class SrsService {
                 leechCount,
                 settings.burySiblings(),
                 settings.rolloverHour(),
-                settings.timezoneOffsetMinutes());
+                settings.timezoneOffsetMinutes(),
+                settings.defaultFacets(),
+                settings.desiredRetention());
     }
 
     /**
-     * Attaches formatted interval preview labels ({@code 1..4}) to each flashcard in a session.
+     * Builds a unified {@link WordSrsStatusDto} combining {@code srs_words} state with per-facet
+     * schedule summaries and the active profile's default facets.
+     *
+     * @param entryId HSK entry primary key
+     * @param settings active profile SRS settings
+     * @return unified word SRS status DTO
+     */
+    private WordSrsStatusDto buildWordStatusDto(long entryId, UserSettingsRow settings) {
+        Optional<WordRow> wordOpt = repository.findWord(entryId);
+        List<FacetCardSummaryDto> facets = repository.findFacetsForEntry(entryId);
+        boolean markedKnown = wordOpt.map(WordRow::markedKnown).orElse(false);
+        boolean enrolled = wordOpt.isPresent() || !facets.isEmpty();
+        String masteryTier = enrolled
+                ? wordOpt.map(WordRow::masteryTier)
+                        .orElseGet(() -> repository.computeMasteryTier(facets, markedKnown))
+                : "unseen";
+        List<String> enabledFacets = markedKnown
+                ? wordOpt.map(WordRow::enabledFacets).orElse(List.of())
+                : facets.stream()
+                        .filter(f -> !f.suspended())
+                        .map(FacetCardSummaryDto::cardType)
+                        .toList();
+        String burnedAt = wordOpt.map(WordRow::burnedAt).orElse(null);
+        return new WordSrsStatusDto(
+                entryId,
+                enrolled,
+                masteryTier,
+                markedKnown,
+                enabledFacets,
+                facets,
+                settings.defaultFacets(),
+                burnedAt);
+    }
+
+    /**
+     * Returns an {@link FsrsScheduler} calibrated to the active profile's {@code desiredRetention},
+     * reusing the default instance when retention equals {@code 0.90}.
+     *
+     * @param settings active profile SRS settings
+     * @return configured {@link FsrsScheduler}
+     */
+    private FsrsScheduler resolveFsrsScheduler(UserSettingsRow settings) {
+        double retention = Math.clamp(settings.desiredRetention(), 0.70, 0.97);
+        if (Math.abs(retention - FsrsScheduler.DEFAULT_DESIRED_RETENTION) < 1e-6) {
+            return this.fsrsScheduler;
+        }
+        return new FsrsScheduler(
+                FsrsScheduler.DEFAULT_WEIGHTS,
+                retention,
+                FsrsScheduler.DEFAULT_MAXIMUM_INTERVAL_DAYS);
+    }
+
+    /**
+     * Resolves sibling facets to bury asymmetrically after reviewing {@code cardType}. Passive
+     * recognition reviews avoid burying productive writing/dictation/speaking facets, while
+     * productive reviews bury closely coupled passive spoiler facets.
+     *
+     * @param cardType facet card mode just reviewed
+     * @return set of sibling facet modes eligible for burying
+     */
+    private Set<String> asymmetricBuryTargets(String cardType) {
+        return switch (cardType == null ? "" : cardType) {
+            case "recognition" -> Set.of("recall", "listening", "cloze");
+            case "listening" -> Set.of("recognition", "recall", "cloze");
+            case "cloze" -> Set.of("recognition", "recall", "listening");
+            case "recall" -> Set.of("recognition", "listening", "cloze", "handwriting", "dictation");
+            case "handwriting" -> Set.of("dictation", "recall", "recognition", "cloze");
+            case "dictation" -> Set.of("handwriting", "recall", "recognition", "listening", "cloze");
+            case "speaking" -> Set.of("listening", "recognition", "cloze");
+            default -> Set.of();
+        };
+    }
+
+    /**
+     * Resolves sibling passive facets eligible for a gentle cross-skill boost when a learner
+     * passes ({@code rating >= 3}) a productive facet.
+     *
+     * @param cardType facet card mode just passed
+     * @return set of sibling facet modes to nudge forward
+     */
+    private Set<String> crossSkillNudgeTargets(String cardType) {
+        return switch (cardType == null ? "" : cardType) {
+            case "handwriting", "dictation" -> Set.of("recognition", "cloze");
+            case "speaking" -> Set.of("listening", "recognition");
+            default -> Set.of();
+        };
+    }
+
+    /**
+     * Attaches formatted interval preview labels ({@code 1..4}) to each flashcard in a session,
+     * honoring the active profile's configured FSRS {@code desiredRetention}.
      *
      * @param cards hydrated flashcard list
      * @param activeScheduler active scheduler identifier ({@code sm2} or {@code fsrs})
+     * @param settings active profile SRS settings
      * @param now current UTC timestamp
      * @return list of flashcards enriched with {@code intervalPreviews}
      */
     private List<FlashcardItem> attachIntervalPreviews(
             List<FlashcardItem> cards,
             String activeScheduler,
+            UserSettingsRow settings,
             Instant now) {
         if (cards.isEmpty()) {
             return cards;
         }
+        FsrsScheduler activeFsrs = "fsrs".equals(activeScheduler) ? resolveFsrsScheduler(settings) : null;
         List<Long> cardIds = cards.stream().map(FlashcardItem::cardId).toList();
         Map<Long, StoredCardSchedule> snapshots = repository.findStoredCardSchedules(cardIds);
         List<FlashcardItem> enriched = new ArrayList<>(cards.size());
@@ -528,8 +778,8 @@ public class SrsService {
             StoredCardSchedule snap = snapshots.get(card.cardId());
             Map<Integer, String> previews = new LinkedHashMap<>();
             if (snap != null) {
-                if ("fsrs".equals(activeScheduler)) {
-                    FsrsCardState fsrsState = fsrsScheduler.fromStoredState(
+                if (activeFsrs != null) {
+                    FsrsCardState fsrsState = activeFsrs.fromStoredState(
                             snap.state(),
                             snap.fsrsStability(),
                             snap.fsrsDifficulty(),
@@ -539,9 +789,9 @@ public class SrsService {
                             snap.lapses(),
                             snap.lastReviewedAt(),
                             snap.dueAt());
-                    Map<Integer, FsrsCardState> projected = fsrsScheduler.previewAllRatings(fsrsState, now);
+                    Map<Integer, FsrsCardState> projected = activeFsrs.previewAllRatings(fsrsState, now);
                     for (int rating = 1; rating <= 4; rating++) {
-                        CardSchedule nextSchedule = fsrsScheduler.toCardSchedule(projected.get(rating));
+                        CardSchedule nextSchedule = activeFsrs.toCardSchedule(projected.get(rating));
                         previews.put(rating, formatInterval(now, nextSchedule.dueAt(), nextSchedule.intervalDays()));
                     }
                 } else {
@@ -577,7 +827,9 @@ public class SrsService {
                     card.buriedUntil(),
                     card.fsrsStability(),
                     card.fsrsDifficulty(),
-                    previews));
+                    previews,
+                    card.minedContext(),
+                    card.wordMasteryTier()));
         }
         return enriched;
     }
@@ -678,7 +930,8 @@ public class SrsService {
     private String normalizeCardType(String raw, String fallback) {
         if ("recognition".equals(raw) || "recall".equals(raw)
                 || "handwriting".equals(raw) || "dictation".equals(raw)
-                || "listening".equals(raw) || "speaking".equals(raw)) {
+                || "listening".equals(raw) || "speaking".equals(raw)
+                || "cloze".equals(raw)) {
             return raw;
         }
         if ("all".equals(raw) && "all".equals(fallback)) {

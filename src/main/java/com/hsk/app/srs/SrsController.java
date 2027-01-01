@@ -5,12 +5,15 @@ import com.hsk.app.srs.SrsModels.CardManageListResponse;
 import com.hsk.app.srs.SrsModels.CardStatusResponse;
 import com.hsk.app.srs.SrsModels.EnrollRequest;
 import com.hsk.app.srs.SrsModels.EnrollResponse;
+import com.hsk.app.srs.SrsModels.MarkKnownRequest;
 import com.hsk.app.srs.SrsModels.ReviewRequest;
 import com.hsk.app.srs.SrsModels.ReviewResponse;
 import com.hsk.app.srs.SrsModels.SrsSettingsDto;
 import com.hsk.app.srs.SrsModels.StudySessionResponse;
 import com.hsk.app.srs.SrsModels.SuspendCardRequest;
 import com.hsk.app.srs.SrsModels.UpdateSrsSettingsRequest;
+import com.hsk.app.srs.SrsModels.WordEnrollRequest;
+import com.hsk.app.srs.SrsModels.WordSrsStatusDto;
 import com.hsk.app.srs.SrsService.SrsNotFoundException;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -32,8 +35,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * REST endpoints for spaced-repetition flashcard enrollment, learner SRS settings,
- * study queue retrieval, SM-2/FSRS review grading, bury/suspend controls, and card management.
+ * REST endpoints for spaced-repetition flashcard enrollment, unified word mastery and facet
+ * toggling, learner SRS settings, study queue retrieval, SM-2/FSRS review grading, bury/suspend
+ * controls, and card management.
  */
 @RestController
 @RequestMapping("/api/flashcards")
@@ -65,7 +69,8 @@ public class SrsController {
     }
 
     /**
-     * Updates the active profile's SRS daily caps, scheduler algorithm, and leech threshold.
+     * Updates the active profile's SRS daily caps, scheduler algorithm, leech threshold,
+     * default facets, and desired retention probability.
      *
      * @param request validated settings payload
      * @return persisted settings and live counts DTO
@@ -73,6 +78,48 @@ public class SrsController {
     @PutMapping("/settings")
     public SrsSettingsDto updateSettings(@Valid @RequestBody UpdateSrsSettingsRequest request) {
         return srsService.updateSettings(request);
+    }
+
+    /**
+     * Returns unified word-level mastery status and per-facet schedule summaries for an HSK entry.
+     *
+     * @param entryId HSK entry primary key
+     * @return unified word SRS status or HTTP 404 if the entry does not exist
+     */
+    @GetMapping("/words/{entryId}")
+    public ResponseEntity<WordSrsStatusDto> getWordStatus(@PathVariable @Min(1) long entryId) {
+        return srsService.getWordStatus(entryId)
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Enrolls or updates a word's active SRS facets and optionally attaches a {@code 1T} mined
+     * sentence context snapshot.
+     *
+     * @param request validated unified word enrollment payload
+     * @return updated unified word SRS status
+     */
+    @PostMapping("/words/enroll")
+    public WordSrsStatusDto enrollWord(@Valid @RequestBody WordEnrollRequest request) {
+        return srsService.enrollWord(request);
+    }
+
+    /**
+     * Marks a vocabulary word as already known (suspending its active facets) or unmarks it to
+     * restore SRS study.
+     *
+     * @param entryId HSK entry primary key
+     * @param request known-status toggle payload
+     * @return updated unified word SRS status or HTTP 404 if the entry does not exist
+     */
+    @PostMapping("/words/{entryId}/known")
+    public ResponseEntity<WordSrsStatusDto> markWordKnown(
+            @PathVariable @Min(1) long entryId,
+            @Valid @RequestBody MarkKnownRequest request) {
+        return srsService.setWordKnown(entryId, request.known())
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
     }
 
     /**
@@ -105,7 +152,7 @@ public class SrsController {
      *
      * @param level HSK level filter ({@code 0} for all levels 1–9)
      * @param cardType card mode filter ({@code all}, {@code recognition}, {@code recall}, {@code handwriting},
-     *                 {@code dictation}, {@code listening}, or {@code speaking})
+     *                 {@code dictation}, {@code listening}, {@code speaking}, or {@code cloze})
      * @param dueLimit optional explicit maximum due cards to return
      * @param newLimit optional explicit maximum new cards to return
      * @param listId optional custom word list ID filter

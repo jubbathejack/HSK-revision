@@ -9,6 +9,7 @@ import com.hsk.app.progress.ProgressModels.BackupQuizSession;
 import com.hsk.app.progress.ProgressModels.BackupReviewLog;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.BackupSrsWord;
 import com.hsk.app.progress.ProgressModels.BackupToneReference;
 import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
 import com.hsk.app.progress.ProgressModels.BackupUserSettings;
@@ -54,6 +55,12 @@ public class ProgressRepository {
     private static final int ANALYTICS_QUERY_TIMEOUT_SECONDS = 5;
 
     /**
+     * Allowed facet card modes for backup JSON sanitization.
+     */
+    private static final Set<String> VALID_BACKUP_FACETS = Set.of(
+            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze");
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
@@ -75,25 +82,32 @@ public class ProgressRepository {
     }
 
     /**
-     * Queries mastery breakdown per HSK level present in {@code hsk_entries}.
+     * Queries mastery breakdown per HSK level present in {@code hsk_entries}, treating words
+     * explicitly marked known in {@code srs_words} as mastered.
      *
      * @return ordered list of per-level mastery metrics
      */
     public List<LevelMasteryDto> loadLevelMastery() {
+        long profileId = ProfileContext.currentProfileId();
         return jdbcTemplate.query(
                 "WITH entry_status AS ("
-                        + "  SELECT entry_id, "
-                        + "    MAX(CASE "
-                        + "      WHEN state = 'review' AND ("
-                        + "        interval_days >= 14 "
-                        + "        OR (fsrs_stability IS NULL AND repetitions >= 3) "
-                        + "        OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)"
-                        + "      ) THEN 2 "
-                        + "      WHEN state != 'new' THEN 1 "
-                        + "      ELSE 0 END) AS status_rank "
-                        + "  FROM srs_cards "
-                        + "  WHERE profile_id = ? "
-                        + "  GROUP BY entry_id"
+                        + "  SELECT entry_id, MAX(status_rank) AS status_rank FROM ("
+                        + "    SELECT entry_id, "
+                        + "      CASE "
+                        + "        WHEN state = 'review' AND ("
+                        + "          interval_days >= 14 "
+                        + "          OR (fsrs_stability IS NULL AND repetitions >= 3) "
+                        + "          OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)"
+                        + "        ) THEN 2 "
+                        + "        WHEN state != 'new' THEN 1 "
+                        + "        ELSE 0 END AS status_rank "
+                        + "    FROM srs_cards "
+                        + "    WHERE profile_id = ? "
+                        + "    UNION ALL "
+                        + "    SELECT entry_id, 2 AS status_rank "
+                        + "    FROM srs_words "
+                        + "    WHERE profile_id = ? AND marked_known = 1"
+                        + "  ) GROUP BY entry_id"
                         + ") "
                         + "SELECT e.hsk_level, "
                         + "COUNT(e.id) AS total_entries, "
@@ -117,7 +131,8 @@ public class ProgressRepository {
                             mastered,
                             unseen);
                 },
-                ProfileContext.currentProfileId());
+                profileId,
+                profileId);
     }
 
     /**
@@ -380,7 +395,8 @@ public class ProgressRepository {
     }
 
     /**
-     * Exports all saved SRS card schedules joined with their simplified word and level.
+     * Exports all saved SRS card schedules joined with their simplified word, level, and optional
+     * {@code 1T} mined sentence context fields.
      *
      * @return list of portable SRS card backup records
      */
@@ -388,7 +404,9 @@ public class ProgressRepository {
         return jdbcTemplate.query(
                 "SELECT e.simplified, e.hsk_level, c.card_type, c.state, c.ease_factor, "
                         + "c.interval_days, c.repetitions, c.lapses, c.due_at, c.last_reviewed_at, "
-                        + "c.suspended, c.buried_until, c.fsrs_stability, c.fsrs_difficulty "
+                        + "c.suspended, c.buried_until, c.fsrs_stability, c.fsrs_difficulty, "
+                        + "c.mined_sentence_zh, c.mined_sentence_pinyin, c.mined_sentence_en, "
+                        + "c.mined_audio_key, c.mined_source_title "
                         + "FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
                         + "WHERE c.profile_id = ?",
                 (rs, rowNum) -> new BackupSrsCard(
@@ -405,7 +423,12 @@ public class ProgressRepository {
                         rs.getInt("suspended") != 0,
                         rs.getString("buried_until"),
                         getNullableDouble(rs, "fsrs_stability"),
-                        getNullableDouble(rs, "fsrs_difficulty")),
+                        getNullableDouble(rs, "fsrs_difficulty"),
+                        rs.getString("mined_sentence_zh"),
+                        rs.getString("mined_sentence_pinyin"),
+                        rs.getString("mined_sentence_en"),
+                        rs.getString("mined_audio_key"),
+                        rs.getString("mined_source_title")),
                 ProfileContext.currentProfileId());
     }
 
@@ -453,18 +476,30 @@ public class ProgressRepository {
                 : card.buriedUntil().trim();
         Double fsrsStability = sanitizeFiniteDouble(card.fsrsStability());
         Double fsrsDifficulty = sanitizeFiniteDouble(card.fsrsDifficulty());
+        String minedZh = trimToNull(card.minedSentenceZh());
+        String minedPinyin = minedZh != null ? trimToNull(card.minedSentencePinyin()) : null;
+        String minedEn = minedZh != null ? trimToNull(card.minedSentenceEn()) : null;
+        String minedAudio = minedZh != null ? trimToNull(card.minedAudioKey()) : null;
+        String minedSource = minedZh != null ? trimToNull(card.minedSourceTitle()) : null;
         return jdbcTemplate.update(
                 "INSERT INTO srs_cards "
                         + "(profile_id, entry_id, card_type, state, ease_factor, interval_days, repetitions, "
-                        + "lapses, due_at, last_reviewed_at, suspended, buried_until, fsrs_stability, fsrs_difficulty) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "lapses, due_at, last_reviewed_at, suspended, buried_until, fsrs_stability, "
+                        + "fsrs_difficulty, mined_sentence_zh, mined_sentence_pinyin, mined_sentence_en, "
+                        + "mined_audio_key, mined_source_title) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id, entry_id, card_type) DO UPDATE SET "
                         + "state = excluded.state, ease_factor = excluded.ease_factor, "
                         + "interval_days = excluded.interval_days, repetitions = excluded.repetitions, "
                         + "lapses = excluded.lapses, due_at = excluded.due_at, "
                         + "last_reviewed_at = excluded.last_reviewed_at, "
                         + "suspended = excluded.suspended, buried_until = excluded.buried_until, "
-                        + "fsrs_stability = excluded.fsrs_stability, fsrs_difficulty = excluded.fsrs_difficulty",
+                        + "fsrs_stability = excluded.fsrs_stability, fsrs_difficulty = excluded.fsrs_difficulty, "
+                        + "mined_sentence_zh = COALESCE(excluded.mined_sentence_zh, srs_cards.mined_sentence_zh), "
+                        + "mined_sentence_pinyin = COALESCE(excluded.mined_sentence_pinyin, srs_cards.mined_sentence_pinyin), "
+                        + "mined_sentence_en = COALESCE(excluded.mined_sentence_en, srs_cards.mined_sentence_en), "
+                        + "mined_audio_key = COALESCE(excluded.mined_audio_key, srs_cards.mined_audio_key), "
+                        + "mined_source_title = COALESCE(excluded.mined_source_title, srs_cards.mined_source_title)",
                 ProfileContext.currentProfileId(),
                 entryId,
                 card.cardType(),
@@ -478,7 +513,12 @@ public class ProgressRepository {
                 suspended,
                 buriedUntil,
                 fsrsStability,
-                fsrsDifficulty);
+                fsrsDifficulty,
+                minedZh,
+                minedPinyin,
+                minedEn,
+                minedAudio,
+                minedSource);
     }
 
     /**
@@ -896,24 +936,33 @@ public class ProgressRepository {
     }
 
     /**
-     * Exports saved per-profile SRS study settings, or {@code null} if no settings row exists yet
-     * for the active profile.
+     * Exports saved per-profile SRS study settings (including default facets and desired retention),
+     * or {@code null} if no settings row exists yet for the active profile.
      *
      * @return portable user settings backup record, or {@code null}
      */
     public BackupUserSettings exportUserSettings() {
         List<BackupUserSettings> rows = jdbcTemplate.query(
                 "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
-                        + "rollover_hour, timezone_offset_minutes, updated_at "
+                        + "rollover_hour, timezone_offset_minutes, default_facets_json, "
+                        + "desired_retention, updated_at "
                         + "FROM user_settings WHERE profile_id = ?",
-                (rs, rowNum) -> new BackupUserSettings(
-                        rs.getInt("daily_new_limit"),
-                        rs.getInt("daily_review_limit"),
-                        rs.getString("preferred_scheduler"),
-                        rs.getInt("leech_threshold"),
-                        rs.getString("updated_at"),
-                        rs.getInt("rollover_hour"),
-                        rs.getInt("timezone_offset_minutes")),
+                (rs, rowNum) -> {
+                    double rawRetention = rs.getDouble("desired_retention");
+                    Double retention = rs.wasNull() || !Double.isFinite(rawRetention)
+                            ? 0.90
+                            : Math.clamp(rawRetention, 0.70, 0.97);
+                    return new BackupUserSettings(
+                            rs.getInt("daily_new_limit"),
+                            rs.getInt("daily_review_limit"),
+                            rs.getString("preferred_scheduler"),
+                            rs.getInt("leech_threshold"),
+                            rs.getString("updated_at"),
+                            rs.getInt("rollover_hour"),
+                            rs.getInt("timezone_offset_minutes"),
+                            parseFacetListJson(rs.getString("default_facets_json"), List.of("recognition")),
+                            retention);
+                },
                 ProfileContext.currentProfileId());
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -932,11 +981,17 @@ public class ProgressRepository {
         int tzOffset = settings.timezoneOffsetMinutes() == null
                 ? 0
                 : Math.clamp(settings.timezoneOffsetMinutes(), -720, 840);
+        List<String> defaultFacets = sanitizeBackupFacets(settings.defaultFacets(), List.of("recognition"));
+        String defaultFacetsJson = writeFacetListJson(defaultFacets);
+        double desiredRetention = settings.desiredRetention() == null || !Double.isFinite(settings.desiredRetention())
+                ? 0.90
+                : Math.clamp(settings.desiredRetention(), 0.70, 0.97);
         return jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
-                        + "leech_threshold, rollover_hour, timezone_offset_minutes, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "leech_threshold, rollover_hour, timezone_offset_minutes, "
+                        + "default_facets_json, desired_retention, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
@@ -944,6 +999,8 @@ public class ProgressRepository {
                         + "leech_threshold = excluded.leech_threshold, "
                         + "rollover_hour = excluded.rollover_hour, "
                         + "timezone_offset_minutes = excluded.timezone_offset_minutes, "
+                        + "default_facets_json = excluded.default_facets_json, "
+                        + "desired_retention = excluded.desired_retention, "
                         + "updated_at = excluded.updated_at",
                 ProfileContext.currentProfileId(),
                 Math.clamp(settings.dailyNewLimit(), 0, 200),
@@ -952,7 +1009,186 @@ public class ProgressRepository {
                 Math.clamp(settings.leechThreshold(), 2, 30),
                 rolloverHour,
                 tzOffset,
+                defaultFacetsJson,
+                desiredRetention,
                 updatedAt);
+    }
+
+    /**
+     * Exports all unified {@code srs_words} records for the active profile keyed by portable
+     * {@code (simplified, hskLevel)}.
+     *
+     * @return list of portable unified word backup records
+     */
+    public List<BackupSrsWord> exportSrsWords() {
+        return jdbcTemplate.query(
+                "SELECT e.simplified, e.hsk_level, w.enabled_facets_json, w.mastery_tier, "
+                        + "w.marked_known, w.first_seen_at, w.burned_at, w.updated_at "
+                        + "FROM srs_words w INNER JOIN hsk_entries e ON e.id = w.entry_id "
+                        + "WHERE w.profile_id = ? "
+                        + "ORDER BY e.hsk_level ASC, e.source_order ASC, w.id ASC",
+                (rs, rowNum) -> new BackupSrsWord(
+                        rs.getString("simplified"),
+                        rs.getInt("hsk_level"),
+                        parseFacetListJson(rs.getString("enabled_facets_json"), List.of()),
+                        rs.getString("mastery_tier"),
+                        rs.getInt("marked_known") != 0,
+                        rs.getString("first_seen_at"),
+                        rs.getString("burned_at"),
+                        rs.getString("updated_at")),
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Upserts a restored unified {@code srs_words} record matched by {@code (simplified, hskLevel)}.
+     *
+     * @param word backup unified word record
+     * @return number of affected rows ({@code 0} if entry is unknown)
+     */
+    public int upsertBackupSrsWord(BackupSrsWord word) {
+        List<Long> ids = jdbcTemplate.queryForList(
+                "SELECT id FROM hsk_entries WHERE simplified = ? AND hsk_level = ? ORDER BY id ASC LIMIT 1",
+                Long.class,
+                word.simplified(),
+                word.hskLevel());
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        String nowTs = Instant.now().toString();
+        String firstSeenAt = trimToNull(word.firstSeenAt()) != null ? trimToNull(word.firstSeenAt()) : nowTs;
+        String updatedAt = trimToNull(word.updatedAt()) != null ? trimToNull(word.updatedAt()) : firstSeenAt;
+        String burnedAt = trimToNull(word.burnedAt());
+        String enabledJson = writeFacetListJson(sanitizeBackupFacets(word.enabledFacets(), List.of()));
+        return jdbcTemplate.update(
+                "INSERT INTO srs_words "
+                        + "(profile_id, entry_id, enabled_facets_json, mastery_tier, marked_known, "
+                        + "first_seen_at, burned_at, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id, entry_id) DO UPDATE SET "
+                        + "enabled_facets_json = excluded.enabled_facets_json, "
+                        + "mastery_tier = excluded.mastery_tier, "
+                        + "marked_known = excluded.marked_known, "
+                        + "burned_at = COALESCE(excluded.burned_at, srs_words.burned_at), "
+                        + "updated_at = excluded.updated_at",
+                ProfileContext.currentProfileId(),
+                ids.get(0),
+                enabledJson,
+                word.masteryTier(),
+                word.markedKnown() ? 1 : 0,
+                firstSeenAt,
+                burnedAt,
+                updatedAt);
+    }
+
+    /**
+     * Ensures every imported {@code srs_cards} row in the active profile has a corresponding
+     * {@code srs_words} parent row and non-null {@code word_id} link (supporting legacy v1 backups).
+     *
+     * @param now current UTC timestamp
+     */
+    public void syncBackupSrsWordsAndLinks(Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        String nowStr = now.toString();
+        jdbcTemplate.update(
+                "INSERT OR IGNORE INTO srs_words "
+                        + "(profile_id, entry_id, enabled_facets_json, mastery_tier, marked_known, "
+                        + "first_seen_at, burned_at, updated_at) "
+                        + "SELECT profile_id, entry_id, '[\"' || group_concat(card_type, '\",\"') || '\"]', "
+                        + "CASE "
+                        + "  WHEN MAX(CASE WHEN state = 'review' AND (interval_days >= 180 "
+                        + "    OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 180.0)) THEN 1 ELSE 0 END) = 1 THEN 'burned' "
+                        + "  WHEN MAX(CASE WHEN state = 'review' AND (interval_days >= 14 "
+                        + "    OR (fsrs_stability IS NULL AND repetitions >= 3) "
+                        + "    OR (fsrs_stability IS NOT NULL AND fsrs_stability >= 14.0)) THEN 1 ELSE 0 END) = 1 THEN 'mastered' "
+                        + "  WHEN MAX(CASE WHEN state = 'review' AND interval_days >= 4 THEN 1 ELSE 0 END) = 1 THEN 'familiar' "
+                        + "  WHEN MAX(CASE WHEN state != 'new' THEN 1 ELSE 0 END) = 1 THEN 'learning' "
+                        + "  ELSE 'seen' "
+                        + "END, 0, ?, NULL, ? "
+                        + "FROM ("
+                        + "  SELECT profile_id, entry_id, card_type, state, interval_days, repetitions, fsrs_stability "
+                        + "  FROM srs_cards WHERE profile_id = ? "
+                        + "  ORDER BY entry_id ASC, card_type ASC"
+                        + ") GROUP BY profile_id, entry_id",
+                nowStr,
+                nowStr,
+                profileId);
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET word_id = ("
+                        + "  SELECT w.id FROM srs_words w "
+                        + "  WHERE w.profile_id = srs_cards.profile_id AND w.entry_id = srs_cards.entry_id"
+                        + ") WHERE profile_id = ? AND word_id IS NULL",
+                profileId);
+    }
+
+    /**
+     * Sanitizes a list of facet tokens from JSON or backup payloads against {@link #VALID_BACKUP_FACETS}.
+     *
+     * @param raw raw facet list
+     * @param fallback fallback list when input is null or yields no valid facets
+     * @return immutable sanitized facet list
+     */
+    private List<String> sanitizeBackupFacets(List<String> raw, List<String> fallback) {
+        if (raw == null || raw.isEmpty()) {
+            return fallback;
+        }
+        LinkedHashSet<String> clean = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null) {
+                String trimmed = item.trim();
+                if (VALID_BACKUP_FACETS.contains(trimmed)) {
+                    clean.add(trimmed);
+                }
+            }
+        }
+        return clean.isEmpty() ? fallback : List.copyOf(clean);
+    }
+
+    /**
+     * Parses a JSON array string of facet names safely.
+     *
+     * @param raw JSON array string
+     * @param fallback fallback list when parsing fails or yields no valid facets
+     * @return sanitized list of facet names
+     */
+    private List<String> parseFacetListJson(String raw, List<String> fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            List<String> parsed = objectMapper.readValue(raw, new TypeReference<>() {
+            });
+            return sanitizeBackupFacets(parsed, fallback);
+        } catch (RuntimeException ignored) {
+            return fallback;
+        }
+    }
+
+    /**
+     * Serializes a list of facet names into a JSON array string.
+     *
+     * @param facets facet list to serialize
+     * @return JSON array string
+     */
+    private String writeFacetListJson(List<String> facets) {
+        try {
+            return objectMapper.writeValueAsString(facets == null ? List.of() : facets);
+        } catch (RuntimeException ignored) {
+            return "[\"recognition\"]";
+        }
+    }
+
+    /**
+     * Trims a nullable string and converts blank values to {@code null}.
+     *
+     * @param value nullable string
+     * @return trimmed non-empty string or {@code null}
+     */
+    private String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     /**

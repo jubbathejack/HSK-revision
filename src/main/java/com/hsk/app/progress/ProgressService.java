@@ -8,6 +8,7 @@ import com.hsk.app.progress.ProgressModels.BackupQuizSession;
 import com.hsk.app.progress.ProgressModels.BackupReviewLog;
 import com.hsk.app.progress.ProgressModels.BackupSpeechAttempt;
 import com.hsk.app.progress.ProgressModels.BackupSrsCard;
+import com.hsk.app.progress.ProgressModels.BackupSrsWord;
 import com.hsk.app.progress.ProgressModels.BackupToneReference;
 import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
 import com.hsk.app.progress.ProgressModels.BackupWordList;
@@ -288,9 +289,10 @@ public class ProgressService {
     }
 
     /**
-     * Exports all learner SRS card schedules, handwriting history, lesson progress, speech attempts,
-     * native speaker tone reference contours, SRS study settings, personal study notes, custom
-     * word lists, review logs, and quiz/mock-exam sessions as a portable JSON backup.
+     * Exports all learner SRS card schedules, unified word mastery records, handwriting history,
+     * lesson progress, speech attempts, native speaker tone reference contours, SRS study settings,
+     * personal study notes, custom word lists, review logs, and quiz/mock-exam sessions as a
+     * portable JSON backup.
      *
      * @return backup payload
      */
@@ -307,13 +309,14 @@ public class ProgressService {
                 repository.exportEntryNotes(),
                 repository.exportWordLists(),
                 repository.exportReviewLogs(),
-                repository.exportQuizSessions());
+                repository.exportQuizSessions(),
+                repository.exportSrsWords());
     }
 
     /**
-     * Restores SRS card schedules, handwriting attempts, lesson progress, speech attempts, native
-     * tone references, user settings, personal study notes, custom word lists, review logs, and
-     * quiz/mock-exam sessions from a validated JSON backup payload.
+     * Restores SRS card schedules, unified word mastery records, handwriting attempts, lesson
+     * progress, speech attempts, native tone references, user settings, personal study notes,
+     * custom word lists, review logs, and quiz/mock-exam sessions from a validated JSON backup payload.
      *
      * @param payload validated backup payload
      * @return counts of restored records across all backup sections
@@ -322,9 +325,18 @@ public class ProgressService {
     public ProgressImportResult importBackup(ProgressBackupPayload payload) {
         validateBackupPayload(payload);
 
+        int restoredSrsWords = 0;
+        if (payload.srsWords() != null) {
+            for (BackupSrsWord word : payload.srsWords()) {
+                restoredSrsWords += repository.upsertBackupSrsWord(word);
+            }
+        }
         int restoredCards = 0;
         for (BackupSrsCard card : payload.srsCards()) {
             restoredCards += repository.upsertBackupSrsCard(card);
+        }
+        if (restoredCards > 0 || restoredSrsWords > 0) {
+            repository.syncBackupSrsWordsAndLinks(Instant.now());
         }
         int restoredAttempts = 0;
         for (BackupHandwritingAttempt attempt : payload.handwritingAttempts()) {
@@ -389,7 +401,8 @@ public class ProgressService {
                 restoredWordLists,
                 restoredSettings,
                 restoredReviewLogs,
-                restoredQuizSessions);
+                restoredQuizSessions,
+                restoredSrsWords);
     }
 
     /**
@@ -411,6 +424,13 @@ public class ProgressService {
             }
             if (card.fsrsDifficulty() != null) {
                 requireFinite(card.fsrsDifficulty(), "srsCards.fsrsDifficulty");
+            }
+        }
+        if (payload.srsWords() != null) {
+            for (BackupSrsWord word : payload.srsWords()) {
+                requireOptionalTimestamp(word.firstSeenAt(), "srsWords.firstSeenAt");
+                requireOptionalTimestamp(word.burnedAt(), "srsWords.burnedAt");
+                requireOptionalTimestamp(word.updatedAt(), "srsWords.updatedAt");
             }
         }
         for (BackupHandwritingAttempt attempt : payload.handwritingAttempts()) {
@@ -454,6 +474,9 @@ public class ProgressService {
         }
         if (payload.userSettings() != null) {
             requireOptionalTimestamp(payload.userSettings().updatedAt(), "userSettings.updatedAt");
+            if (payload.userSettings().desiredRetention() != null) {
+                requireFinite(payload.userSettings().desiredRetention(), "userSettings.desiredRetention");
+            }
         }
         if (payload.entryNotes() != null) {
             for (BackupEntryNote note : payload.entryNotes()) {

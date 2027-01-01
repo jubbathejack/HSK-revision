@@ -3006,3 +3006,218 @@ dialog.dict-drawer::backdrop {
     opacity: 1;
   }
 }
+
+/* =========================================================
+   Phase 2B: Unified Word Mastery Pills & Facet Toggle Grid
+   ========================================================= */
+.tier-pill {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.tier-unseen {
+  background: var(--surface-alt);
+  color: var(--muted);
+}
+
+.tier-seen {
+  background: var(--hsk2-bg);
+  color: var(--hsk2-fg);
+}
+
+.tier-learning {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.tier-familiar {
+  background: var(--hsk6-bg);
+  color: var(--hsk6-fg);
+}
+
+.tier-mastered {
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.tier-burned {
+  background: var(--accent-soft);
+  color: var(--accent-dark);
+  border: 1px solid var(--accent-border);
+}
+
+.modal-facets-slot {
+  margin-top: 0.75rem;
+}
+
+.word-facets-panel {
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  border-radius: 12px;
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.word-facets-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.facet-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 0.45rem;
+}
+
+.facet-toggle-chip {
+  min-height: 44px;
+  padding: 0.4rem 0.65rem;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 0.1rem;
+  text-align: left;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.facet-toggle-chip:hover:not(:disabled) {
+  border-color: var(--accent-border);
+}
+
+.facet-toggle-chip.is-active,
+.facet-toggle-chip[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent-dark);
+}
+
+.facet-toggle-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.facet-toggle-chip:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.facet-toggle-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.facet-toggle-sub {
+  font-size: 0.72rem;
+  color: var(--muted);
+  line-height: 1.1;
+}
+
+.facet-toggle-chip.is-active .facet-toggle-sub {
+  color: var(--accent-dark);
+}
+
+/* SRS Settings: default facets fieldset & desired retention slider */
+.srs-settings-form input[type="checkbox"],
+.srs-settings-form input[type="range"] {
+  accent-color: var(--accent);
+}
+
+.srs-facets-fieldset {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 0.65rem 0.85rem 0.8rem;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.srs-facets-fieldset legend {
+  font-weight: 600;
+  font-size: 0.9rem;
+  padding: 0 0.35rem;
+}
+
+.srs-facets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(145px, 1fr));
+  gap: 0.45rem 0.75rem;
+}
+
+.srs-facet-checkbox {
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  cursor: pointer;
+}
+
+.srs-retention-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.srs-retention-row input[type="range"] {
+  flex: 1;
+  min-height: 44px;
+}
+
+.srs-retention-output {
+  min-width: 3.6rem;
+  text-align: center;
+  font-weight: 700;
+}
+
+@supports not (accent-color: auto) {
+  .srs-settings-form input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    background: transparent;
+  }
+
+  .srs-settings-form input[type="range"]::-webkit-slider-runnable-track {
+    width: 100%;
+    height: 8px;
+    background: var(--border);
+    border-radius: 4px;
+  }
+
+  .srs-settings-form input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-top: -6px;
+  }
+
+  .srs-settings-form input[type="range"]::-moz-range-track {
+    width: 100%;
+    height: 8px;
+    background: var(--border);
+    border-radius: 4px;
+  }
+
+  .srs-settings-form input[type="range"]::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    border: none;
+    background: var(--accent);
+  }
+}

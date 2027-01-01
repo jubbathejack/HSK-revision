@@ -626,12 +626,177 @@ async function showWordLookupModal(word) {
   }
 }
 
+const UNIFIED_FACETS = [
+  { id: 'recognition', label: 'Recognition' },
+  { id: 'recall', label: 'Recall' },
+  { id: 'listening', label: 'Listening' },
+  { id: 'handwriting', label: 'Writing' },
+  { id: 'dictation', label: 'Dictation' },
+  { id: 'speaking', label: 'Speaking' },
+  { id: 'cloze', label: '1T Cloze' },
+];
+
+function formatMasteryTier(tier) {
+  const labels = {
+    unseen: 'Unseen',
+    seen: 'Seen',
+    learning: 'Learning',
+    familiar: 'Familiar',
+    mastered: 'Mastered',
+    burned: 'Burned',
+  };
+  const key = String(tier || 'unseen').toLowerCase();
+  return labels[key] || 'Unseen';
+}
+
+function buildSentenceNodes(sentence, targetWord, mode) {
+  const text = String(sentence || '');
+  const target = String(targetWord || '');
+  if (!target || !text.includes(target)) {
+    return [text];
+  }
+  const parts = text.split(target);
+  const nodes = [];
+  for (let i = 0; i < parts.length; i++) {
+    if (parts[i]) {
+      nodes.push(parts[i]);
+    }
+    if (i < parts.length - 1) {
+      if (mode === 'blank') {
+        nodes.push(el('span', { className: 'cloze-blank-chip', 'aria-label': 'blank' }, ['____']));
+      } else {
+        nodes.push(el('mark', { className: 'mined-target-mark', lang: 'zh-Hans' }, [target]));
+      }
+    }
+  }
+  return nodes;
+}
+
+function mountWordFacetsWidget(host, detail) {
+  let busy = false;
+  const render = (status) => {
+    clearNode(host);
+    const tier = String((status && status.masteryTier) || (detail.enrolledInSrs ? 'seen' : 'unseen')).toLowerCase();
+    const isKnown = Boolean(status && status.markedKnown);
+    const enabledSet = new Set(Array.isArray(status && status.enabledFacets) ? status.enabledFacets : []);
+    const byType = new Map();
+    for (const f of (Array.isArray(status && status.facets) ? status.facets : [])) {
+      byType.set(f.cardType, f);
+    }
+
+    const knownBtn = el('button', {
+      type: 'button',
+      className: `btn small ${isKnown ? 'primary' : 'secondary'}`,
+      'aria-pressed': isKnown ? 'true' : 'false',
+      disabled: busy,
+      onClick: async () => {
+        if (busy) return;
+        busy = true;
+        knownBtn.disabled = true;
+        try {
+          const next = await apiRequest(`/api/flashcards/words/${encodeURIComponent(detail.id)}/known`, {
+            method: 'POST',
+            body: JSON.stringify({ known: !isKnown }),
+          });
+          showToast(
+            next.markedKnown
+              ? `Marked "${detail.simplified}" as known.`
+              : `Restored "${detail.simplified}" to active study.`,
+            'ok',
+          );
+          busy = false;
+          render(next);
+        } catch (err) {
+          busy = false;
+          showToast(err?.message || 'Could not update word status.', 'error');
+          render(status);
+        }
+      },
+    }, [isKnown ? 'Known ✓' : 'Mark Known']);
+
+    const chips = UNIFIED_FACETS.map((facet) => {
+      const cardMeta = byType.get(facet.id);
+      const active = enabledSet.has(facet.id) && !isKnown;
+      let subLabel = 'Off';
+      if (cardMeta) {
+        if (isKnown) {
+          subLabel = 'Known';
+        } else if (cardMeta.suspended) {
+          subLabel = 'Paused';
+        } else if (cardMeta.state === 'review' && cardMeta.intervalDays > 0) {
+          subLabel = `${cardMeta.intervalDays}d`;
+        } else {
+          subLabel = cardMeta.state || 'new';
+        }
+      }
+      return el('button', {
+        type: 'button',
+        className: `facet-toggle-chip${active ? ' is-active' : ''}`,
+        'aria-pressed': active ? 'true' : 'false',
+        disabled: busy,
+        onClick: async () => {
+          if (busy) return;
+          busy = true;
+          const nextSet = new Set(active ? enabledSet : [...enabledSet]);
+          if (active) {
+            nextSet.delete(facet.id);
+          } else {
+            nextSet.add(facet.id);
+          }
+          try {
+            const next = await apiRequest('/api/flashcards/words/enroll', {
+              method: 'POST',
+              body: JSON.stringify({
+                entryId: detail.id,
+                facets: Array.from(nextSet),
+                replaceFacets: true,
+              }),
+            });
+            busy = false;
+            showToast(
+              active
+                ? `Paused ${facet.label} facet for "${detail.simplified}".`
+                : `Enabled ${facet.label} facet for "${detail.simplified}".`,
+              'ok',
+            );
+            render(next);
+          } catch (err) {
+            busy = false;
+            showToast(err?.message || 'Could not update facets.', 'error');
+            render(status);
+          }
+        },
+      }, [
+        el('span', { className: 'facet-toggle-label' }, [facet.label]),
+        el('span', { className: 'facet-toggle-sub' }, [subLabel]),
+      ]);
+    });
+
+    host.appendChild(el('div', { className: 'word-facets-panel' }, [
+      el('div', { className: 'word-facets-header' }, [
+        el('div', { className: 'pill-row' }, [
+          el('span', { className: 'muted small-text' }, ['Word Mastery:']),
+          el('span', { className: `pill tier-pill tier-${tier}` }, [formatMasteryTier(tier)]),
+        ]),
+        knownBtn,
+      ]),
+      el('div', { className: 'facet-toggle-grid', role: 'group', 'aria-label': 'SRS study facets' }, chips),
+    ]));
+  };
+
+  host.appendChild(el('p', { className: 'muted small-text' }, ['Loading mastery & facets...']));
+  apiRequest(`/api/flashcards/words/${encodeURIComponent(detail.id)}`)
+    .then((status) => render(status))
+    .catch(() => render(null));
+}
+
 async function openEntryDetailModal(entryId) {
   try {
     disposeModalWidgets();
     const detail = await apiRequest(`/api/dictionary/entries/${entryId}`);
     const container = el('div', { className: 'progress-stack' });
 
+    const facetsHost = el('div', { className: 'modal-facets-slot' });
     const headerCard = el('div', { className: 'card' }, [
       el('div', { className: 'entry-top' }, [
         el('span', { className: 'hanzi-hero', lang: 'zh-Hans' }, [detail.simplified]),
@@ -645,32 +810,9 @@ async function openEntryDetailModal(entryId) {
           label: `Play ${detail.simplified} (${r.pinyinTone})`,
         }),
       ])),
-      el('div', { className: 'toolbar-actions' }, [
-        el('button', {
-          className: 'btn primary small',
-          onClick: async (ev) => {
-            await enrollEntry(detail.id, 'recognition');
-            await enrollEntry(detail.id, 'recall');
-            ev.currentTarget.textContent = 'Enrolled in Flashcards ✓';
-            showToast(`Enrolled "${detail.simplified}" in Flashcards.`, 'ok');
-          },
-        }, [detail.enrolledInSrs ? 'Enrolled in Flashcards ✓' : '+ Add to Flashcards']),
-        el('button', {
-          className: 'btn secondary small',
-          onClick: async (ev) => {
-            await enrollEntry(detail.id, 'speaking');
-            ev.currentTarget.textContent = 'Speaking Card Enrolled ✓';
-          },
-        }, ['+ Speaking Card']),
-        el('button', {
-          className: 'btn secondary small',
-          onClick: async (ev) => {
-            await enrollEntry(detail.id, 'dictation');
-            ev.currentTarget.textContent = 'Dictation Card Enrolled ✓';
-          },
-        }, ['+ Dictation Card']),
-      ]),
+      facetsHost,
     ]);
+    mountWordFacetsWidget(facetsHost, detail);
 
     const taggerHost = el('div', { className: 'modal-tagger-slot' });
     headerCard.appendChild(taggerHost);
@@ -1517,8 +1659,10 @@ async function renderCurrentFlashcard() {
   const primaryReading = card.readings[0] || { pinyinTone: '', fullDefinition: '' };
   srsState.activeAudioClipKey = primaryReading.audioClipKey || null;
 
+  const tierKey = String(card.wordMasteryTier || 'seen').toLowerCase();
   const headerBadges = el('div', { className: 'flashcard-header-badges' }, [
     hskBadge(card.hskLevel),
+    el('span', { className: `pill tier-pill tier-${tierKey}` }, [formatMasteryTier(tierKey)]),
     card.leech
       ? el('span', { className: 'pill leech-pill' }, [`Leech · ${card.lapses} lapses`])
       : null,
@@ -1550,6 +1694,41 @@ async function renderCurrentFlashcard() {
     });
     if (frontAudio) {
       wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [frontAudio]));
+    }
+  } else if (card.cardType === 'cloze') {
+    const mined = card.minedContext && card.minedContext.sentenceZh ? card.minedContext : null;
+    const fallbackPhrase = card.phrases && card.phrases[0] ? card.phrases[0] : null;
+    const sentenceZh = mined ? mined.sentenceZh : (fallbackPhrase ? fallbackPhrase.chineseText : card.simplified);
+    const sentenceEn = mined ? mined.sentenceEn : (fallbackPhrase ? fallbackPhrase.englishTranslation : primaryReading.fullDefinition);
+    const clozeAudioKey = (mined && mined.audioClipKey) || (fallbackPhrase && fallbackPhrase.audioClipKey) || null;
+    const sourceBadgeText = mined
+      ? `1T Context${mined.sourceTitle ? ` · ${mined.sourceTitle}` : ''}`
+      : 'Sentence Cloze';
+
+    wrapper.appendChild(el('div', { className: 'pill-row cloze-meta-row' }, [
+      el('span', { className: 'pill reader-i1-pill' }, [sourceBadgeText]),
+    ]));
+    wrapper.appendChild(el('div', { className: 'flashcard-prompt cloze-sentence', lang: 'zh-Hans' },
+      buildSentenceNodes(sentenceZh, card.simplified, 'blank')));
+    if (clozeAudioKey) {
+      const clozeAudio = createAudioControls(el, clozeAudioKey, {
+        label: 'Play context sentence audio',
+      });
+      if (clozeAudio) {
+        wrapper.appendChild(el('div', { className: 'audio-prompt-box' }, [clozeAudio]));
+      }
+    }
+    if (sentenceEn) {
+      const hintText = el('p', { className: 'muted cloze-hint-text hidden' }, [sentenceEn]);
+      const hintBtn = el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        onClick: () => {
+          const hidden = hintText.classList.toggle('hidden');
+          hintBtn.textContent = hidden ? 'Show English Hint' : 'Hide English Hint';
+        },
+      }, ['Show English Hint']);
+      wrapper.appendChild(el('div', { className: 'cloze-hint-box' }, [hintBtn, hintText]));
     }
   } else if (card.cardType === 'listening') {
     wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, ['Listen and recall the word & meaning']));
@@ -1642,7 +1821,27 @@ async function renderCurrentFlashcard() {
         }),
       ]));
     }
-    if (card.phrases?.length) {
+    if (card.minedContext && card.minedContext.sentenceZh) {
+      const m = card.minedContext;
+      backHost.appendChild(el('div', { className: 'stat-box flashcard-phrase-box mined-context-box' }, [
+        el('div', { className: 'entry-top' }, [
+          el('span', { className: 'pill reader-i1-pill' }, [
+            m.sourceTitle ? `Mined from: ${m.sourceTitle}` : '1T Mined Context',
+          ]),
+          m.audioClipKey
+            ? createAudioControls(el, m.audioClipKey, { label: `Play sentence ${m.sentenceZh}` })
+            : null,
+        ]),
+        el('div', { className: 'mined-sentence-zh', lang: 'zh-Hans' },
+          buildSentenceNodes(m.sentenceZh, card.simplified, 'highlight')),
+        m.sentencePinyin
+          ? el('div', { className: 'pinyin-text' }, [renderToneColoredPinyin(m.sentencePinyin)])
+          : null,
+        m.sentenceEn
+          ? el('div', { className: 'muted' }, [m.sentenceEn])
+          : null,
+      ]));
+    } else if (card.phrases?.length) {
       const p = card.phrases[0];
       backHost.appendChild(el('div', { className: 'stat-box flashcard-phrase-box' }, [
         el('div', { className: 'entry-top' }, [
@@ -1650,6 +1849,13 @@ async function renderCurrentFlashcard() {
             className: 'word-token',
             lang: 'zh-Hans',
             onClick: () => openLookupSheet(t, {
+              minedContext: {
+                sentenceZh: p.chineseText,
+                sentencePinyin: p.pinyinTone || null,
+                sentenceEn: p.englishTranslation || null,
+                audioClipKey: p.audioClipKey || null,
+                sourceTitle: 'Example Phrase',
+              },
               onOpenFull: (word, id) => (id ? openEntryDetailModal(id) : showWordLookupModal(word)),
               onPracticeWrite: (ch) => openCharacterInHandwriting(ch),
               onNotify: showToast,
@@ -1901,13 +2107,20 @@ async function submitCardReview(cardId, rating) {
 
     if (reviewRes && reviewRes.siblingsBuried > 0 && reviewedCard) {
       const targetEntryId = reviewedCard.entryId;
+      const buriedIdList = Array.isArray(reviewRes.buriedCardIds) ? reviewRes.buriedCardIds : [];
+      const buriedSet = new Set(buriedIdList.map((id) => Number(id)));
       const head = srsState.queue.slice(0, srsState.index + 1);
-      const tail = srsState.queue
-        .slice(srsState.index + 1)
-        .filter((c) => c.entryId !== targetEntryId || c.cardId === cardId);
+      const shouldKeep = (c) => (buriedSet.size > 0
+        ? !buriedSet.has(Number(c.cardId))
+        : (c.entryId !== targetEntryId || c.cardId === cardId));
+      const tail = srsState.queue.slice(srsState.index + 1).filter(shouldKeep);
       srsState.queue = head.concat(tail);
-      srsState.relearnQueue = srsState.relearnQueue
-        .filter((c) => c.entryId !== targetEntryId || c.cardId === cardId);
+      srsState.relearnQueue = srsState.relearnQueue.filter(shouldKeep);
+    }
+
+    if (reviewRes && Number(reviewRes.crossSkillNudged || 0) > 0) {
+      const nudged = Number(reviewRes.crossSkillNudged);
+      showToast(`Cross-skill boost nudged ${nudged} sibling facet${nudged === 1 ? '' : 's'}.`, 'info');
     }
 
     if (rating === 1 && reviewedCard) {
