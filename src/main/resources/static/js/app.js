@@ -1,7 +1,7 @@
 import { createAnalyticsController } from './analytics.js';
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
-import { HanziCanvas } from './canvas.js';
+import { HanziCanvas, loadHandwritingConfig } from './canvas.js';
 import {
   buildEtymologyCard,
   createComponentExplorerController,
@@ -2963,7 +2963,8 @@ window.addEventListener('hsk:offline-write', (ev) => {
   showToast(msg, 'warning');
 });
 
-// Initial boot: load Profiles, Word Lists dropdowns, and Lessons curriculum directory
+// Initial boot: load handwriting config, Profiles, Word Lists dropdowns, and Lessons curriculum directory
+loadHandwritingConfig();
 profilesController.init(document.getElementById('profile-switcher-btn'));
 syncWordListSelects();
 lessonsController.init();

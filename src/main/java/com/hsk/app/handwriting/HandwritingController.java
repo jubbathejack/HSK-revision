@@ -3,6 +3,7 @@ package com.hsk.app.handwriting;
 import com.hsk.app.handwriting.HandwritingModels.CharacterPracticeDto;
 import com.hsk.app.handwriting.HandwritingModels.ComponentLookupResponse;
 import com.hsk.app.handwriting.HandwritingModels.ConfusableLookupResponse;
+import com.hsk.app.handwriting.HandwritingModels.HandwritingConfigDto;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateRequest;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateResponse;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingTargetSummary;
@@ -43,6 +44,16 @@ public class HandwritingController {
      */
     public HandwritingController(HandwritingService handwritingService) {
         this.handwritingService = handwritingService;
+    }
+
+    /**
+     * Returns client-readable handwriting canvas configuration derived from application settings.
+     *
+     * @return handwriting configuration DTO
+     */
+    @GetMapping("/config")
+    public HandwritingConfigDto getConfig() {
+        return handwritingService.getConfig();
     }
 
     /**

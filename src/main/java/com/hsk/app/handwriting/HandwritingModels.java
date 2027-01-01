@@ -306,4 +306,15 @@ public final class HandwritingModels {
             List<ConfusableItemDto> visuallySimilar,
             List<ConfusableItemDto> homophones) {
     }
+
+    /**
+     * Client-readable handwriting canvas configuration returned by {@code GET /api/handwriting/config}.
+     *
+     * @param strokeAnimationMode normalized stroke-order animation mode ({@code smooth} or {@code instant})
+     * @param smoothStrokeAnimation {@code true} when strokes animate progressively along their direction
+     */
+    public record HandwritingConfigDto(
+            String strokeAnimationMode,
+            boolean smoothStrokeAnimation) {
+    }
 }

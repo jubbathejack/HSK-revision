@@ -9,6 +9,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+### Added
+- **Smooth Directional Stroke-Order Animation & Settings Override** (`HandwritingProperties`, `HandwritingModels`, `HandwritingService`, `HandwritingController`, `application.yml`, `canvas.js`, `app.js`, `compose.yaml`, `templates/hsk-revision.xml`, `docs/handwriting-and-components.md`, `docs/deployment-and-configuration.md`): Stroke-order animations on `HanziCanvas` now smoothly fill each stroke in red along its canonical writing direction (clipped to the exact Make Me a Hanzi calligraphy outline) by default. Configurable via `hsk.handwriting.stroke-animation-mode` (`HSK_HANDWRITING_STROKE_ANIMATION_MODE`: `smooth` default or `instant`/`step`/`discrete`) in `application.yml`, exposed read-only at `GET /api/handwriting/config`, and covered by unit and integration tests.
+
+### Changed
+- Bumped offline PWA Service Worker cache version to `hsk-pwa-v14` and added `/api/handwriting/config` to the profile-agnostic `RUNTIME_CACHE` prefixes (`sw.js`).
+
 ## [0.5.3] - 2026-12-27
 
 ### Fixed

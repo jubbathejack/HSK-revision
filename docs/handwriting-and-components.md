@@ -14,7 +14,7 @@ The **Handwriting** tab provides a touch- and stylus-optimized drawing pad backe
   - **Tiánzìgé (`田`):** Outer box with horizontal and vertical midlines.
   - **Off:** Blank canvas for unassisted recall.
 - **Canvas Controls:**
-  - **Animate Order:** Plays a step-by-step highlight animation of strokes `1..N` in canonical order.
+  - **Animate Order:** Plays a smooth directional stroke-order animation that progressively fills each stroke `1..N` along its writing direction inside the calligraphy outline (default). Can be overridden to `instant` whole-stroke highlighting via `hsk.handwriting.stroke-animation-mode` (`HSK_HANDWRITING_STROKE_ANIMATION_MODE`) in `application.yml`.
   - **Undo:** Removes the last completed stroke.
   - **Clear:** Resets the pad for a fresh attempt.
   - **Auto-advance:** Cycles the palm/stylus auto-advance delay (`Off` → `0.8s` → `1.4s`), synced across Handwriting, Flashcards, and Lessons.
