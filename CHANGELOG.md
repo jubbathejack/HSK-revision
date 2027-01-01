@@ -9,6 +9,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.1] - 2027-01-01
+
+### Changed
+- Bumped offline PWA Service Worker cache version to `hsk-pwa-v16` (`sw.js`).
+
+### Removed
+- **Stroke-Order Number Badge & Directional Arrow** (`HandwritingProperties`, `HandwritingModels`, `HandwritingService`, `application.yml`, `canvas.js`, `canvas-settings.js`, `styles.css`, `compose.yaml`, `templates/hsk-revision.xml`, `docs/handwriting-and-components.md`, `docs/deployment-and-configuration.md`): Removed the numbered start badge, directional arrow overlay, and `hsk.handwriting.show-order-numbers` (`HSK_HANDWRITING_SHOW_ORDER_NUMBERS`) setting to align with Skritter's clean, uncluttered writing canvas.
+
 ## [0.7.0] - 2027-01-01
 
 ### Added

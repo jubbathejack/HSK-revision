@@ -15,7 +15,6 @@ class HandwritingPropertiesTest {
         assertEquals(HandwritingProperties.MODE_SMOOTH, props.getNormalizedStrokeAnimationMode());
         assertTrue(props.isSmoothStrokeAnimation());
         assertTrue(props.isSnapStrokes());
-        assertTrue(props.isShowOrderNumbers());
         assertFalse(props.isThinStylusInk());
     }
 
@@ -23,10 +22,8 @@ class HandwritingPropertiesTest {
     void allowsOverridingCanvasBooleanDefaults() {
         HandwritingProperties props = new HandwritingProperties();
         props.setSnapStrokes(false);
-        props.setShowOrderNumbers(false);
         props.setThinStylusInk(true);
         assertFalse(props.isSnapStrokes());
-        assertFalse(props.isShowOrderNumbers());
         assertTrue(props.isThinStylusInk());
     }
 

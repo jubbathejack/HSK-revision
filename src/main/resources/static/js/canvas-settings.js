@@ -201,12 +201,6 @@ function ensureCanvasSettingsDialog() {
     'Snap accepted strokes into crisp calligraphy (off = raw strokes)',
     (checked) => updateCanvasSettings({ snapStrokes: checked }),
   );
-  const numbersRow = buildSwitchRow(
-    'canvas-opt-numbers',
-    'Stroke order numbers',
-    'Show numbered start badges on guided strokes',
-    (checked) => updateCanvasSettings({ showOrderNumbers: checked }),
-  );
   const thinInkRow = buildSwitchRow(
     'canvas-opt-thin-ink',
     'Thin stylus ink',
@@ -287,7 +281,6 @@ function ensureCanvasSettingsDialog() {
     el('div', { className: 'canvas-settings-body' }, [
       el('div', { className: 'canvas-settings-group-label' }, ['Writing Canvas']),
       snapRow.row,
-      numbersRow.row,
       thinInkRow.row,
       smoothAnimRow.row,
       el('div', { className: 'canvas-settings-group-label canvas-settings-group-spaced' }, ['Practice Helpers']),
@@ -301,7 +294,6 @@ function ensureCanvasSettingsDialog() {
   syncControlsFn = () => {
     const s = getCanvasSettings();
     snapRow.input.checked = Boolean(s.snapStrokes);
-    numbersRow.input.checked = Boolean(s.showOrderNumbers);
     thinInkRow.input.checked = Boolean(s.thinStylusInk);
     smoothAnimRow.input.checked = s.strokeAnimationMode === 'smooth';
     colorPartsRow.input.checked = Boolean(s.colorByComponent);

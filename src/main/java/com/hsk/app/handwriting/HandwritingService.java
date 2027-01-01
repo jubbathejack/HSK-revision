@@ -124,7 +124,6 @@ public class HandwritingService {
                 properties.getNormalizedStrokeAnimationMode(),
                 properties.isSmoothStrokeAnimation(),
                 properties.isSnapStrokes(),
-                properties.isShowOrderNumbers(),
                 properties.isThinStylusInk());
     }
 
