@@ -1,5 +1,6 @@
 import { apiRequest } from './api.js';
-import { HanziCanvas } from './canvas.js';
+import { createCanvasSettingsButton } from './canvas-settings.js';
+import { HanziCanvas, getCanvasSettings, updateCanvasSettings } from './canvas.js';
 import { buildEtymologyCard, renderIdsDecomposition } from './components.js';
 import {
   createAutoAdvanceToggle,
@@ -1233,18 +1234,14 @@ export function createLessonsController(deps) {
     state.hwCanvas = canvas;
 
     const etymologyPanel = el('div', { className: 'hw-etymology-panel' });
-    let colorByComponent = false;
+    const formatGridLabel = (style) => (style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off');
     const colorCompBtn = el('button', {
       type: 'button',
       className: 'btn secondary hw-action-util',
       'aria-pressed': 'false',
     }, ['Color Parts: Off']);
     colorCompBtn.addEventListener('click', () => {
-      colorByComponent = !colorByComponent;
-      colorCompBtn.textContent = colorByComponent ? 'Color Parts: On' : 'Color Parts: Off';
-      colorCompBtn.classList.toggle('is-on', colorByComponent);
-      colorCompBtn.setAttribute('aria-pressed', colorByComponent ? 'true' : 'false');
-      canvas.setColorByComponent(colorByComponent);
+      updateCanvasSettings({ colorByComponent: !getCanvasSettings().colorByComponent });
     });
 
     const selectLessonChar = async (ch) => {
@@ -1272,7 +1269,7 @@ export function createLessonsController(deps) {
           etymologyPanel.appendChild(etyCard);
         }
         canvas.setShowGuide(state.hwMode === 'guided');
-        canvas.setColorByComponent(colorByComponent);
+        canvas.setColorByComponent(Boolean(getCanvasSettings().colorByComponent));
         canvas.setCharacter(data);
         setFeedback(
           'info',
@@ -1309,11 +1306,30 @@ export function createLessonsController(deps) {
       }
     });
 
-    const gridBtn = el('button', { type: 'button', className: 'btn secondary hw-action-util' }, ['Grid: 米']);
+    const gridBtn = el('button', { type: 'button', className: 'btn secondary hw-action-util' }, [formatGridLabel(getCanvasSettings().gridStyle)]);
     gridBtn.addEventListener('click', () => {
       const style = canvas.cycleGrid();
-      gridBtn.textContent = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
+      gridBtn.textContent = formatGridLabel(style);
     });
+
+    const syncLessonCanvasControls = () => {
+      if (!gridBtn.isConnected) {
+        window.removeEventListener('hsk:canvas-settings-changed', syncLessonCanvasControls);
+        return;
+      }
+      const settings = getCanvasSettings();
+      gridBtn.textContent = formatGridLabel(settings.gridStyle);
+      const colorOn = Boolean(settings.colorByComponent);
+      colorCompBtn.textContent = colorOn ? 'Color Parts: On' : 'Color Parts: Off';
+      colorCompBtn.classList.toggle('is-on', colorOn);
+      colorCompBtn.setAttribute('aria-pressed', colorOn ? 'true' : 'false');
+    };
+    const initSettings = getCanvasSettings();
+    const initColorOn = Boolean(initSettings.colorByComponent);
+    colorCompBtn.textContent = initColorOn ? 'Color Parts: On' : 'Color Parts: Off';
+    colorCompBtn.classList.toggle('is-on', initColorOn);
+    colorCompBtn.setAttribute('aria-pressed', initColorOn ? 'true' : 'false');
+    window.addEventListener('hsk:canvas-settings-changed', syncLessonCanvasControls);
 
     const nextUnpassedBtn = el('button', {
       type: 'button',
@@ -1337,6 +1353,8 @@ export function createLessonsController(deps) {
 
     const autoAdvanceBtn = createAutoAdvanceToggle(el);
     autoAdvanceBtn.classList.add('hw-action-auto');
+    const settingsBtn = createCanvasSettingsButton(el);
+    settingsBtn.classList.add('small');
 
     const workspace = el('div', { className: 'card lesson-hw-canvas-col' }, [
       el('div', { className: 'hw-header' }, [
@@ -1344,9 +1362,12 @@ export function createLessonsController(deps) {
           heroChar,
           el('div', {}, [pinyinEl, metaEl]),
         ]),
-        el('div', { className: 'mode-toggle', role: 'group', 'aria-label': 'Drill mode' }, [
-          guidedBtn,
-          freehandBtn,
+        el('div', { className: 'hw-header-controls' }, [
+          el('div', { className: 'mode-toggle', role: 'group', 'aria-label': 'Drill mode' }, [
+            guidedBtn,
+            freehandBtn,
+          ]),
+          settingsBtn,
         ]),
       ]),
       canvasStage,

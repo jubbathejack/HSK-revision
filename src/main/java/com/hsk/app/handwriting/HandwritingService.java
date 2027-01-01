@@ -122,7 +122,10 @@ public class HandwritingService {
     public HandwritingConfigDto getConfig() {
         return new HandwritingConfigDto(
                 properties.getNormalizedStrokeAnimationMode(),
-                properties.isSmoothStrokeAnimation());
+                properties.isSmoothStrokeAnimation(),
+                properties.isSnapStrokes(),
+                properties.isShowOrderNumbers(),
+                properties.isThinStylusInk());
     }
 
     /**

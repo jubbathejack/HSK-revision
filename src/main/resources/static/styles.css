@@ -55,16 +55,17 @@
   --canvas-bg: #fffdf8;
   --canvas-grid: #e4ddd0;
   --canvas-ink: #1f1c18;
-  --canvas-ink-ok: #1f7a4c;
+  --canvas-ink-ok: #17826c;
   --canvas-ink-bad: #b91c1c;
+  --canvas-snap-ink: #2c3a42;
   --canvas-guide: rgba(120, 110, 98, 0.14);
   --canvas-guide-static: rgba(120, 110, 98, 0.25);
   --canvas-guide-done: rgba(31, 122, 76, 0.14);
   --canvas-guide-next: rgba(180, 43, 35, 0.25);
   --canvas-guide-anim: rgba(180, 43, 35, 0.72);
-  --canvas-dot: #b42b23;
+  --canvas-dot: #c0392b;
   --canvas-dot-text: #ffffff;
-  --canvas-dir: rgba(180, 43, 35, 0.55);
+  --canvas-dir: #c0392b;
   --stroke-comp-0: rgba(37, 99, 235, 0.44);
   --stroke-comp-1: rgba(217, 119, 6, 0.48);
   --stroke-comp-2: rgba(5, 150, 105, 0.44);
@@ -133,16 +134,17 @@
     --canvas-bg: #1c1a17;
     --canvas-grid: #3c362f;
     --canvas-ink: #f2ede4;
-    --canvas-ink-ok: #4ade80;
+    --canvas-ink-ok: #2dd4bf;
     --canvas-ink-bad: #f87171;
+    --canvas-snap-ink: #dce3e8;
     --canvas-guide: rgba(215, 205, 190, 0.18);
     --canvas-guide-static: rgba(215, 205, 190, 0.30);
     --canvas-guide-done: rgba(74, 222, 128, 0.22);
     --canvas-guide-next: rgba(224, 90, 80, 0.32);
     --canvas-guide-anim: rgba(224, 90, 80, 0.80);
-    --canvas-dot: #d9463c;
+    --canvas-dot: #e04f44;
     --canvas-dot-text: #ffffff;
-    --canvas-dir: rgba(224, 90, 80, 0.72);
+    --canvas-dir: #e86b61;
     --stroke-comp-0: rgba(96, 165, 250, 0.56);
     --stroke-comp-1: rgba(251, 191, 36, 0.58);
     --stroke-comp-2: rgba(52, 211, 153, 0.54);
@@ -208,16 +210,17 @@
   --canvas-bg: #1c1a17;
   --canvas-grid: #3c362f;
   --canvas-ink: #f2ede4;
-  --canvas-ink-ok: #4ade80;
+  --canvas-ink-ok: #2dd4bf;
   --canvas-ink-bad: #f87171;
+  --canvas-snap-ink: #dce3e8;
   --canvas-guide: rgba(215, 205, 190, 0.18);
   --canvas-guide-static: rgba(215, 205, 190, 0.30);
   --canvas-guide-done: rgba(74, 222, 128, 0.22);
   --canvas-guide-next: rgba(224, 90, 80, 0.32);
   --canvas-guide-anim: rgba(224, 90, 80, 0.80);
-  --canvas-dot: #d9463c;
+  --canvas-dot: #e04f44;
   --canvas-dot-text: #ffffff;
-  --canvas-dir: rgba(224, 90, 80, 0.72);
+  --canvas-dir: #e86b61;
   --stroke-comp-0: rgba(96, 165, 250, 0.56);
   --stroke-comp-1: rgba(251, 191, 36, 0.58);
   --stroke-comp-2: rgba(52, 211, 153, 0.54);
@@ -5361,4 +5364,248 @@ body:has(.modal:not(.hidden)) {
     width: 100%;
   }
 }
+
+/* =========================================================================
+ * SKRITTER-INSPIRED WRITING CANVAS CONTROLS & SETTINGS DRAWER
+ * ========================================================================= */
+
+.hw-header-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: nowrap;
+}
+
+.canvas-settings-trigger {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.canvas-gear-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+
+dialog.canvas-settings-dialog {
+  padding: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+  margin: 0 0 0 auto;
+  width: min(370px, 92vw);
+  max-width: 92vw;
+  height: 100dvh;
+  max-height: 100dvh;
+  border-radius: 16px 0 0 16px;
+  border-right: 0;
+  overflow: hidden;
+}
+
+dialog.canvas-settings-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.canvas-settings-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog.canvas-settings-dialog::backdrop {
+  background: var(--backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.canvas-settings-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.canvas-settings-title {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.canvas-settings-body {
+  padding: 16px 18px 20px;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.canvas-settings-group-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+  margin: 2px 0 0;
+}
+
+.canvas-settings-group-spaced {
+  margin-top: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.canvas-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 48px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.canvas-setting-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.canvas-setting-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.canvas-setting-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.canvas-setting-desc {
+  font-size: 0.82rem;
+  line-height: 1.3;
+}
+
+input[type="checkbox"].canvas-switch {
+  accent-color: var(--canvas-ink-ok);
+  margin: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+input[type="checkbox"].canvas-switch:focus-visible {
+  outline: 3px solid var(--canvas-ink-ok);
+  outline-offset: 4px;
+}
+
+input[type="checkbox"].canvas-switch-fallback {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 50px;
+  height: 30px;
+  border-radius: 999px;
+  background: var(--border);
+  border: 1px solid transparent;
+  transition: background-color 0.16s ease;
+}
+
+input[type="checkbox"].canvas-switch-fallback::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  transition: transform 0.16s ease;
+}
+
+input[type="checkbox"].canvas-switch-fallback:checked {
+  background: var(--canvas-ink-ok);
+}
+
+input[type="checkbox"].canvas-switch-fallback:checked::after {
+  transform: translateX(20px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  input[type="checkbox"].canvas-switch-fallback,
+  input[type="checkbox"].canvas-switch-fallback::after {
+    transition: none;
+  }
+}
+
+.canvas-segmented {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.canvas-seg-btn {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.canvas-seg-btn.is-active {
+  background: var(--canvas-ink-ok);
+  border-color: var(--canvas-ink-ok);
+  color: #ffffff;
+}
+
+.canvas-seg-btn:focus-visible {
+  outline: 3px solid var(--canvas-ink-ok);
+  outline-offset: 2px;
+}
+
+.canvas-settings-footer {
+  padding: 14px 18px calc(16px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.canvas-settings-footer-form {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+@media (max-width: 640px) {
+  dialog.canvas-settings-dialog {
+    margin: auto 0 0 0;
+    width: 100%;
+    max-width: 100%;
+    height: auto;
+    max-height: 88dvh;
+    border-radius: 20px 20px 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+  }
+}
+
 

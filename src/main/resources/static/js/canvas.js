@@ -1,9 +1,162 @@
 const INSTANT_ANIMATION_MODES = new Set(['instant', 'step', 'discrete']);
+const GRID_STYLES = new Set(['mizige', 'tianzige', 'none']);
+const CANVAS_SETTINGS_STORAGE_KEY = 'hsk_canvas_settings';
 const STROKE_HOLD_MS = 160;
 const FALLBACK_STROKE_HOLD_MS = 650;
+const SNAP_TRANSITION_MS = 180;
 
-let defaultStrokeAnimationMode = 'smooth';
+const serverCanvasDefaults = {
+  strokeAnimationMode: 'smooth',
+  snapStrokes: true,
+  showOrderNumbers: true,
+  thinStylusInk: false,
+  gridStyle: 'mizige',
+  colorByComponent: false,
+};
+
+let userCanvasOverrides = readStoredCanvasOverrides();
+let defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
 let configLoadPromise = null;
+
+/**
+ * Safely reads and validates sparse user canvas setting overrides from localStorage.
+ * @returns {Record<string, any>}
+ */
+function readStoredCanvasOverrides() {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return {};
+  }
+  try {
+    const raw = window.localStorage.getItem(CANVAS_SETTINGS_STORAGE_KEY);
+    if (!raw) {
+      return {};
+    }
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const validated = {};
+    if (typeof parsed.strokeAnimationMode === 'string') {
+      validated.strokeAnimationMode = normalizeStrokeAnimationMode(parsed.strokeAnimationMode);
+    }
+    if (typeof parsed.snapStrokes === 'boolean') {
+      validated.snapStrokes = parsed.snapStrokes;
+    }
+    if (typeof parsed.showOrderNumbers === 'boolean') {
+      validated.showOrderNumbers = parsed.showOrderNumbers;
+    }
+    if (typeof parsed.thinStylusInk === 'boolean') {
+      validated.thinStylusInk = parsed.thinStylusInk;
+    }
+    if (typeof parsed.gridStyle === 'string' && GRID_STYLES.has(parsed.gridStyle)) {
+      validated.gridStyle = parsed.gridStyle;
+    }
+    if (typeof parsed.colorByComponent === 'boolean') {
+      validated.colorByComponent = parsed.colorByComponent;
+    }
+    return validated;
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Persists sparse user canvas setting overrides to localStorage.
+ */
+function persistCanvasOverrides() {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return;
+  }
+  try {
+    if (Object.keys(userCanvasOverrides).length === 0) {
+      window.localStorage.removeItem(CANVAS_SETTINGS_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(CANVAS_SETTINGS_STORAGE_KEY, JSON.stringify(userCanvasOverrides));
+    }
+  } catch {
+    // Ignore storage access errors in restricted contexts.
+  }
+}
+
+/**
+ * Dispatches the global canvas-settings-changed event with current effective settings.
+ */
+function emitCanvasSettingsChanged() {
+  defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent('hsk:canvas-settings-changed', {
+      detail: getCanvasSettings(),
+    }));
+  }
+}
+
+/**
+ * Returns the merged effective canvas settings (user localStorage overrides over server defaults).
+ * @returns {{
+ *   strokeAnimationMode: 'smooth' | 'instant',
+ *   snapStrokes: boolean,
+ *   showOrderNumbers: boolean,
+ *   thinStylusInk: boolean,
+ *   gridStyle: 'mizige' | 'tianzige' | 'none',
+ *   colorByComponent: boolean
+ * }}
+ */
+export function getCanvasSettings() {
+  return {
+    ...serverCanvasDefaults,
+    ...userCanvasOverrides,
+  };
+}
+
+/**
+ * Validates and persists one or more user canvas setting overrides and notifies all listeners.
+ * @param {Partial<{
+ *   strokeAnimationMode: 'smooth' | 'instant',
+ *   snapStrokes: boolean,
+ *   showOrderNumbers: boolean,
+ *   thinStylusInk: boolean,
+ *   gridStyle: 'mizige' | 'tianzige' | 'none',
+ *   colorByComponent: boolean
+ * }>} partial
+ * @returns {ReturnType<typeof getCanvasSettings>}
+ */
+export function updateCanvasSettings(partial) {
+  if (!partial || typeof partial !== 'object') {
+    return getCanvasSettings();
+  }
+  if (typeof partial.strokeAnimationMode === 'string') {
+    userCanvasOverrides.strokeAnimationMode = normalizeStrokeAnimationMode(partial.strokeAnimationMode);
+  }
+  if (typeof partial.snapStrokes === 'boolean') {
+    userCanvasOverrides.snapStrokes = partial.snapStrokes;
+  }
+  if (typeof partial.showOrderNumbers === 'boolean') {
+    userCanvasOverrides.showOrderNumbers = partial.showOrderNumbers;
+  }
+  if (typeof partial.thinStylusInk === 'boolean') {
+    userCanvasOverrides.thinStylusInk = partial.thinStylusInk;
+  }
+  if (typeof partial.gridStyle === 'string' && GRID_STYLES.has(partial.gridStyle)) {
+    userCanvasOverrides.gridStyle = partial.gridStyle;
+  }
+  if (typeof partial.colorByComponent === 'boolean') {
+    userCanvasOverrides.colorByComponent = partial.colorByComponent;
+  }
+  persistCanvasOverrides();
+  emitCanvasSettingsChanged();
+  return getCanvasSettings();
+}
+
+/**
+ * Clears all localStorage user canvas overrides so server/default settings take effect again.
+ * @returns {ReturnType<typeof getCanvasSettings>}
+ */
+export function resetCanvasSettings() {
+  userCanvasOverrides = {};
+  persistCanvasOverrides();
+  emitCanvasSettingsChanged();
+  return getCanvasSettings();
+}
 
 /**
  * Normalizes a configured handwriting stroke animation mode to 'smooth' or 'instant'.
@@ -19,23 +172,25 @@ export function normalizeStrokeAnimationMode(mode) {
 }
 
 /**
- * Returns the currently cached default stroke animation mode.
+ * Returns the currently effective default stroke animation mode.
  * @returns {'smooth' | 'instant'}
  */
 export function getDefaultStrokeAnimationMode() {
-  return defaultStrokeAnimationMode;
+  return getCanvasSettings().strokeAnimationMode;
 }
 
 /**
- * Updates the default stroke animation mode used by HanziCanvas instances without an override.
+ * Updates the server-default stroke animation mode and clears any local override for it.
  * @param {string | null | undefined} mode
  */
 export function setDefaultStrokeAnimationMode(mode) {
-  defaultStrokeAnimationMode = normalizeStrokeAnimationMode(mode);
+  serverCanvasDefaults.strokeAnimationMode = normalizeStrokeAnimationMode(mode);
+  delete userCanvasOverrides.strokeAnimationMode;
+  defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
 }
 
 /**
- * Loads server handwriting configuration once (unless forced) and caches the default animation mode.
+ * Loads server handwriting configuration once (unless forced) and updates server defaults.
  * @param {boolean} [force]
  * @returns {Promise<'smooth' | 'instant'>}
  */
@@ -44,24 +199,34 @@ export function loadHandwritingConfig(force = false) {
     return configLoadPromise;
   }
   if (typeof fetch !== 'function') {
-    return Promise.resolve(defaultStrokeAnimationMode);
+    return Promise.resolve(getCanvasSettings().strokeAnimationMode);
   }
   configLoadPromise = fetch('/api/handwriting/config', { credentials: 'same-origin' })
     .then(async (res) => {
       if (!res.ok) {
-        return defaultStrokeAnimationMode;
+        return getCanvasSettings().strokeAnimationMode;
       }
       const data = await res.json();
       if (data && typeof data.strokeAnimationMode === 'string') {
-        defaultStrokeAnimationMode = normalizeStrokeAnimationMode(data.strokeAnimationMode);
+        serverCanvasDefaults.strokeAnimationMode = normalizeStrokeAnimationMode(data.strokeAnimationMode);
       } else if (data && data.smoothStrokeAnimation === false) {
-        defaultStrokeAnimationMode = 'instant';
+        serverCanvasDefaults.strokeAnimationMode = 'instant';
       } else if (data && data.smoothStrokeAnimation === true) {
-        defaultStrokeAnimationMode = 'smooth';
+        serverCanvasDefaults.strokeAnimationMode = 'smooth';
       }
-      return defaultStrokeAnimationMode;
+      if (data && typeof data.snapStrokes === 'boolean') {
+        serverCanvasDefaults.snapStrokes = data.snapStrokes;
+      }
+      if (data && typeof data.showOrderNumbers === 'boolean') {
+        serverCanvasDefaults.showOrderNumbers = data.showOrderNumbers;
+      }
+      if (data && typeof data.thinStylusInk === 'boolean') {
+        serverCanvasDefaults.thinStylusInk = data.thinStylusInk;
+      }
+      emitCanvasSettingsChanged();
+      return getCanvasSettings().strokeAnimationMode;
     })
-    .catch(() => defaultStrokeAnimationMode);
+    .catch(() => getCanvasSettings().strokeAnimationMode);
   return configLoadPromise;
 }
 
@@ -198,6 +363,108 @@ export function computeStrokeDrawDurationMs(medianLength) {
 }
 
 /**
+ * Computes unobstructed badge and directional arrow geometry for a stroke start cue.
+ * The arrow shaft starts cleanly outside the badge radius so it never crosses or obscures the number.
+ * @param {Array<{x: number, y: number}> | null | undefined} medianPoints
+ * @param {boolean} [showOrderNumbers]
+ * @returns {{
+ *   start: {x: number, y: number},
+ *   badgeRadius: number,
+ *   arrow: {
+ *     from: {x: number, y: number},
+ *     to: {x: number, y: number},
+ *     leftWing: {x: number, y: number},
+ *     rightWing: {x: number, y: number}
+ *   } | null
+ * } | null}
+ */
+export function computeStrokeOrderCueGeometry(medianPoints, showOrderNumbers = true) {
+  if (!Array.isArray(medianPoints) || medianPoints.length < 2) {
+    return null;
+  }
+  const p0 = medianPoints[0];
+  if (!p0 || !Number.isFinite(p0.x) || !Number.isFinite(p0.y)) {
+    return null;
+  }
+  const start = {
+    x: Math.max(44, Math.min(980, p0.x)),
+    y: Math.max(44, Math.min(980, p0.y)),
+  };
+  const badgeRadius = showOrderNumbers ? 30 : 10;
+
+  let dirTarget = null;
+  let medianLen = 0;
+  for (let i = 1; i < medianPoints.length; i += 1) {
+    const prev = medianPoints[i - 1];
+    const curr = medianPoints[i];
+    if (!curr || !Number.isFinite(curr.x) || !Number.isFinite(curr.y)) {
+      continue;
+    }
+    if (prev && Number.isFinite(prev.x) && Number.isFinite(prev.y)) {
+      medianLen += Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    }
+    const distFromStart = Math.hypot(curr.x - p0.x, curr.y - p0.y);
+    if (!dirTarget && distFromStart >= 24) {
+      dirTarget = curr;
+    }
+  }
+  if (!dirTarget) {
+    for (let i = medianPoints.length - 1; i >= 1; i -= 1) {
+      const curr = medianPoints[i];
+      if (curr && Number.isFinite(curr.x) && Number.isFinite(curr.y)
+        && Math.hypot(curr.x - p0.x, curr.y - p0.y) >= 0.01) {
+        dirTarget = curr;
+        break;
+      }
+    }
+  }
+  if (!dirTarget) {
+    return { start, badgeRadius, arrow: null };
+  }
+
+  const dx = dirTarget.x - p0.x;
+  const dy = dirTarget.y - p0.y;
+  const dirLen = Math.hypot(dx, dy);
+  if (dirLen < 0.01) {
+    return { start, badgeRadius, arrow: null };
+  }
+  const ux = dx / dirLen;
+  const uy = dy / dirLen;
+
+  const arrowOffset = badgeRadius + 6;
+  const arrowLength = Math.min(Math.max(medianLen * 0.42, 48), 96);
+  const from = {
+    x: start.x + ux * arrowOffset,
+    y: start.y + uy * arrowOffset,
+  };
+  const to = {
+    x: start.x + ux * (arrowOffset + arrowLength),
+    y: start.y + uy * (arrowOffset + arrowLength),
+  };
+
+  const headLen = 22;
+  const headHalfAngle = 0.48;
+  const bx = -ux;
+  const by = -uy;
+  const cosA = Math.cos(headHalfAngle);
+  const sinA = Math.sin(headHalfAngle);
+  const leftWing = {
+    x: to.x + (bx * cosA - by * sinA) * headLen,
+    y: to.y + (bx * sinA + by * cosA) * headLen,
+  };
+  const rightWing = {
+    x: to.x + (bx * cosA + by * sinA) * headLen,
+    y: to.y + (-bx * sinA + by * cosA) * headLen,
+  };
+
+  return {
+    start,
+    badgeRadius,
+    arrow: { from, to, leftWing, rightWing },
+  };
+}
+
+/**
  * Interactive 1024x1024 Pointer-Events handwriting canvas controller tailored for
  * iPad (touch + Apple Pencil), iPhone, and desktop pointers.
  */
@@ -207,7 +474,10 @@ export class HanziCanvas {
    * @param {{
    *   onStrokeComplete?: (strokeIndex: number, points: Array<{x:number,y:number}>) => void,
    *   onPointerDown?: () => void,
-   *   strokeAnimationMode?: 'smooth' | 'instant'
+   *   strokeAnimationMode?: 'smooth' | 'instant',
+   *   snapStrokes?: boolean,
+   *   showOrderNumbers?: boolean,
+   *   thinStylusInk?: boolean
    * }} [hooks]
    */
   constructor(canvas, hooks = {}) {
@@ -215,26 +485,31 @@ export class HanziCanvas {
     this.ctx = canvas.getContext('2d');
     this.hooks = hooks;
 
-    this.gridStyle = 'mizige'; // 'mizige' | 'tianzige' | 'none'
+    const initialSettings = getCanvasSettings();
+    this.gridStyle = initialSettings.gridStyle; // 'mizige' | 'tianzige' | 'none'
     this.showGuide = true;
     this.svgPaths = [];
     this.compiledPaths = [];
     this.medians = [];
     this.compiledAnimationPaths = [];
     this.strokeComponents = [];
-    this.colorByComponent = false;
+    this.colorByComponent = initialSettings.colorByComponent;
     this.cachedPalette = null;
     this.strokeAnimationModeOverride = hooks.strokeAnimationMode
       ? normalizeStrokeAnimationMode(hooks.strokeAnimationMode)
       : null;
+    this.snapStrokesOverride = typeof hooks.snapStrokes === 'boolean' ? hooks.snapStrokes : null;
+    this.showOrderNumbersOverride = typeof hooks.showOrderNumbers === 'boolean' ? hooks.showOrderNumbers : null;
+    this.thinStylusInkOverride = typeof hooks.thinStylusInk === 'boolean' ? hooks.thinStylusInk : null;
 
-    this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad' }
+    this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad', snappedAt?: number }
     this.activeStroke = null;
     this.activePointerId = null;
     this.animatingIndex = -1;
     this.animProgress = 1;
     this.animTimer = null;
     this.animFrameId = null;
+    this.snapFrameId = null;
 
     if (typeof window !== 'undefined' && typeof fetch === 'function' && !configLoadPromise) {
       loadHandwritingConfig();
@@ -259,7 +534,33 @@ export class HanziCanvas {
    * @returns {'smooth' | 'instant'}
    */
   getStrokeAnimationMode() {
-    return this.strokeAnimationModeOverride || defaultStrokeAnimationMode;
+    return this.strokeAnimationModeOverride || getCanvasSettings().strokeAnimationMode || defaultStrokeAnimationMode;
+  }
+
+  /**
+   * Returns whether accepted strokes snap into crisp calligraphy glyphs on this canvas.
+   * @returns {boolean}
+   */
+  getSnapStrokes() {
+    return this.snapStrokesOverride !== null ? this.snapStrokesOverride : getCanvasSettings().snapStrokes;
+  }
+
+  /**
+   * Returns whether numbered stroke-order badges are displayed on this canvas.
+   * @returns {boolean}
+   */
+  getShowOrderNumbers() {
+    return this.showOrderNumbersOverride !== null
+      ? this.showOrderNumbersOverride
+      : getCanvasSettings().showOrderNumbers;
+  }
+
+  /**
+   * Returns whether thinner Apple Pencil raw ink widths are active on this canvas.
+   * @returns {boolean}
+   */
+  getThinStylusInk() {
+    return this.thinStylusInkOverride !== null ? this.thinStylusInkOverride : getCanvasSettings().thinStylusInk;
   }
 
   /**
@@ -279,6 +580,7 @@ export class HanziCanvas {
    */
   setCharacter(charData) {
     this.stopAnimation();
+    this.stopSnapTransitions();
     this.svgPaths = charData?.svgPaths || [];
     this.medians = charData?.medians || [];
     this.strokeComponents = Array.isArray(charData?.strokeComponents) ? charData.strokeComponents : [];
@@ -314,6 +616,7 @@ export class HanziCanvas {
    * @param {'neutral'|'ok'|'bad'} [status]
    */
   setStrokes(canonicalStrokes, status = 'neutral') {
+    this.stopSnapTransitions();
     this.activeStroke = null;
     this.activePointerId = null;
     const restored = [];
@@ -340,7 +643,7 @@ export class HanziCanvas {
   }
 
   /**
-   * Cycles between Mi-zi-ge, Tian-zi-ge, and blank practice grids.
+   * Cycles between Mi-zi-ge, Tian-zi-ge, and blank practice grids and persists the selection.
    * @returns {string}
    */
   cycleGrid() {
@@ -351,6 +654,7 @@ export class HanziCanvas {
     } else {
       this.gridStyle = 'mizige';
     }
+    updateCanvasSettings({ gridStyle: this.gridStyle });
     this.render();
     return this.gridStyle;
   }
@@ -359,6 +663,7 @@ export class HanziCanvas {
    * Clears all user-drawn strokes.
    */
   clear() {
+    this.stopSnapTransitions();
     this.strokes = [];
     this.activeStroke = null;
     this.activePointerId = null;
@@ -376,14 +681,79 @@ export class HanziCanvas {
   }
 
   /**
-   * Marks a stroke index with validation status ('ok' | 'bad' | 'neutral').
+   * Marks a stroke index with validation status ('ok' | 'bad' | 'neutral') and triggers a smooth
+   * calligraphy snap cross-fade when enabled.
    * @param {number} index
    * @param {'ok'|'bad'|'neutral'} status
    */
   setStrokeStatus(index, status) {
-    if (this.strokes[index]) {
-      this.strokes[index].status = status;
+    const stroke = this.strokes[index];
+    if (!stroke) {
+      return;
+    }
+    const prevStatus = stroke.status;
+    stroke.status = status;
+    const hasGlyph = Boolean(this.compiledPaths[index] || this.svgPaths[index]);
+    if (status === 'ok' && prevStatus !== 'ok' && this.getSnapStrokes() && hasGlyph) {
+      stroke.snappedAt = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : 0;
+      this.startSnapTransitionLoop();
+      return;
+    }
+    if (status !== 'ok') {
+      delete stroke.snappedAt;
+    }
+    this.render();
+  }
+
+  /**
+   * Runs a lightweight RAF loop while any accepted stroke is still cross-fading into its glyph.
+   */
+  startSnapTransitionLoop() {
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
       this.render();
+      return;
+    }
+    if (this.snapFrameId !== null) {
+      this.render();
+      return;
+    }
+    const tick = () => {
+      if (!this.canvas.isConnected) {
+        this.snapFrameId = null;
+        return;
+      }
+      const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+      let hasActive = false;
+      for (const s of this.strokes) {
+        if (s.status === 'ok' && typeof s.snappedAt === 'number' && (now - s.snappedAt) < SNAP_TRANSITION_MS) {
+          hasActive = true;
+          break;
+        }
+      }
+      this.render();
+      if (hasActive) {
+        this.snapFrameId = window.requestAnimationFrame(tick);
+      } else {
+        this.snapFrameId = null;
+      }
+    };
+    this.render();
+    this.snapFrameId = window.requestAnimationFrame(tick);
+  }
+
+  /**
+   * Cancels any active stroke-snap cross-fade animation loop.
+   */
+  stopSnapTransitions() {
+    if (this.snapFrameId !== null) {
+      if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.snapFrameId);
+      }
+      this.snapFrameId = null;
     }
   }
 
@@ -520,8 +890,12 @@ export class HanziCanvas {
    */
   dispose() {
     this.stopAnimation();
+    this.stopSnapTransitions();
     if (this.handleThemeChange) {
       window.removeEventListener('hsk:theme-changed', this.handleThemeChange);
+    }
+    if (this.handleCanvasSettingsChange) {
+      window.removeEventListener('hsk:canvas-settings-changed', this.handleCanvasSettingsChange);
     }
   }
 
@@ -580,7 +954,7 @@ export class HanziCanvas {
       ev.preventDefault();
       const pts = this.activeStroke.points;
       const last = pts[pts.length - 1];
-      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 4) {
+      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
         pts.push(pt);
         this.render();
       }
@@ -631,6 +1005,19 @@ export class HanziCanvas {
       this.render();
     };
     window.addEventListener('hsk:theme-changed', this.handleThemeChange);
+
+    this.handleCanvasSettingsChange = () => {
+      if (!this.canvas.isConnected) {
+        window.removeEventListener('hsk:canvas-settings-changed', this.handleCanvasSettingsChange);
+        return;
+      }
+      const next = getCanvasSettings();
+      this.gridStyle = next.gridStyle;
+      this.colorByComponent = next.colorByComponent;
+      this.cachedPalette = null;
+      this.render();
+    };
+    window.addEventListener('hsk:canvas-settings-changed', this.handleCanvasSettingsChange);
   }
 
   /**
@@ -647,18 +1034,20 @@ export class HanziCanvas {
       return val || fallback;
     };
     this.cachedPalette = {
+      bg: pick('--canvas-bg', '#fffdf8'),
       grid: pick('--canvas-grid', '#e4ddd0'),
       ink: pick('--canvas-ink', '#1f1c18'),
-      inkOk: pick('--canvas-ink-ok', '#1f7a4c'),
+      inkOk: pick('--canvas-ink-ok', '#17826c'),
       inkBad: pick('--canvas-ink-bad', '#b91c1c'),
+      snapInk: pick('--canvas-snap-ink', '#2c3a42'),
       guide: pick('--canvas-guide', 'rgba(120, 110, 98, 0.14)'),
       guideStatic: pick('--canvas-guide-static', 'rgba(120, 110, 98, 0.25)'),
       guideDone: pick('--canvas-guide-done', 'rgba(31, 122, 76, 0.14)'),
       guideNext: pick('--canvas-guide-next', 'rgba(180, 43, 35, 0.25)'),
       guideAnim: pick('--canvas-guide-anim', 'rgba(180, 43, 35, 0.72)'),
-      dot: pick('--canvas-dot', '#b42b23'),
+      dot: pick('--canvas-dot', '#c0392b'),
       dotText: pick('--canvas-dot-text', '#ffffff'),
-      dir: pick('--canvas-dir', 'rgba(180, 43, 35, 0.55)'),
+      dir: pick('--canvas-dir', '#c0392b'),
       compColors: [
         pick('--stroke-comp-0', 'rgba(37, 99, 235, 0.42)'),
         pick('--stroke-comp-1', 'rgba(217, 119, 6, 0.45)'),
@@ -670,7 +1059,8 @@ export class HanziCanvas {
   }
 
   /**
-   * Redraws grid, ghost strokes, animation highlight, and user ink strokes.
+   * Redraws grid, ghost strokes, animation highlight, snapped or raw user strokes, and the
+   * unobstructed stroke-order cue on top.
    */
   render() {
     const ctx = this.ctx;
@@ -680,11 +1070,35 @@ export class HanziCanvas {
     this.drawGrid(ctx, palette);
     this.drawGuidePaths(ctx, palette);
 
-    for (const stroke of this.strokes) {
-      this.drawUserStroke(ctx, stroke.points, stroke.status, palette);
+    const now = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+    const canRaf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function';
+    const snapEnabled = this.getSnapStrokes();
+
+    for (let i = 0; i < this.strokes.length; i += 1) {
+      const stroke = this.strokes[i];
+      const hasGlyph = Boolean(this.compiledPaths[i] || this.svgPaths[i]);
+      if (stroke.status === 'ok' && snapEnabled && hasGlyph) {
+        const snapAlpha = (typeof stroke.snappedAt === 'number' && canRaf)
+          ? Math.min(1, Math.max(0, (now - stroke.snappedAt) / SNAP_TRANSITION_MS))
+          : 1;
+        if (snapAlpha < 1) {
+          this.drawUserStroke(ctx, stroke.points, stroke.status, palette, 1 - snapAlpha);
+        }
+        this.drawSnappedGlyph(ctx, i, palette, snapAlpha);
+      } else {
+        this.drawUserStroke(ctx, stroke.points, stroke.status, palette, 1);
+      }
     }
+
     if (this.activeStroke) {
-      this.drawUserStroke(ctx, this.activeStroke.points, 'neutral', palette);
+      this.drawUserStroke(ctx, this.activeStroke.points, 'neutral', palette, 1);
+    }
+
+    const nextIdx = this.animatingIndex >= 0 ? this.animatingIndex : this.strokes.length;
+    if ((this.showGuide || this.animatingIndex >= 0) && this.medians[nextIdx]?.length >= 2) {
+      this.drawStrokeOrderCue(ctx, nextIdx, palette);
     }
   }
 
@@ -722,7 +1136,28 @@ export class HanziCanvas {
   }
 
   /**
-   * Renders Make Me a Hanzi ghost calligraphy shapes and next-stroke cue.
+   * Renders a snapped Make Me a Hanzi calligraphy glyph for an accepted stroke.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} strokeIndex
+   * @param {Record<string, string>} palette
+   * @param {number} [alpha]
+   */
+  drawSnappedGlyph(ctx, strokeIndex, palette, alpha = 1) {
+    const path = this.compiledPaths[strokeIndex] || (this.svgPaths[strokeIndex] ? new Path2D(this.svgPaths[strokeIndex]) : null);
+    if (!path || alpha <= 0) {
+      return;
+    }
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.translate(0, 900);
+    ctx.scale(1, -1);
+    ctx.fillStyle = palette.snapInk;
+    ctx.fill(path);
+    ctx.restore();
+  }
+
+  /**
+   * Renders Make Me a Hanzi ghost calligraphy shapes and active animation highlight.
    * @param {CanvasRenderingContext2D} ctx
    * @param {Record<string, string>} palette
    */
@@ -748,6 +1183,7 @@ export class HanziCanvas {
       && this.getStrokeAnimationMode() === 'smooth'
       && this.animProgress < 1
       && Boolean(this.compiledAnimationPaths[this.animatingIndex]);
+    const snapEnabled = this.getSnapStrokes();
 
     ctx.save();
     // Make Me a Hanzi coordinates are Y-up with baseline y=900
@@ -756,6 +1192,13 @@ export class HanziCanvas {
 
     if (this.showGuide) {
       for (let i = 0; i < this.svgPaths.length; i++) {
+        const isAlreadySnapped = i !== this.animatingIndex
+          && i < this.strokes.length
+          && this.strokes[i]?.status === 'ok'
+          && snapEnabled;
+        if (isAlreadySnapped) {
+          continue;
+        }
         const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
         const compColor = resolveComponentColor(i);
         if (i === this.animatingIndex) {
@@ -797,33 +1240,61 @@ export class HanziCanvas {
     if (isSmoothInProgress) {
       this.drawSmoothAnimatedStroke(ctx, this.animatingIndex, this.animProgress, palette);
     }
+  }
 
-    // Draw stroke start dot for next expected stroke in Guided mode
-    const nextIdx = this.animatingIndex >= 0 ? this.animatingIndex : this.strokes.length;
-    if ((this.showGuide || this.animatingIndex >= 0) && this.medians[nextIdx]?.length >= 2) {
-      const start = this.medians[nextIdx][0];
-      const nextPt = this.medians[nextIdx][1];
-      ctx.save();
-      ctx.fillStyle = palette.dot;
+  /**
+   * Draws an unobstructed directional arrow starting outside the badge, followed by a crisp
+   * haloed order badge (or minimal start dot when order numbers are hidden) on top.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} strokeIndex
+   * @param {Record<string, string>} palette
+   */
+  drawStrokeOrderCue(ctx, strokeIndex, palette) {
+    const showNumbers = this.getShowOrderNumbers();
+    const cue = computeStrokeOrderCueGeometry(this.medians[strokeIndex], showNumbers);
+    if (!cue) {
+      return;
+    }
+
+    ctx.save();
+    // Draw directional arrow first so it starts cleanly outside the badge edge.
+    if (cue.arrow) {
+      ctx.strokeStyle = palette.dir;
+      ctx.lineWidth = 8;
+      ctx.lineCap = 'round';
       ctx.beginPath();
-      ctx.arc(start.x, start.y, 16, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.moveTo(cue.arrow.from.x, cue.arrow.from.y);
+      ctx.lineTo(cue.arrow.to.x, cue.arrow.to.y);
+      ctx.stroke();
 
+      ctx.fillStyle = palette.dir;
+      ctx.beginPath();
+      ctx.moveTo(cue.arrow.to.x, cue.arrow.to.y);
+      ctx.lineTo(cue.arrow.leftWing.x, cue.arrow.leftWing.y);
+      ctx.lineTo(cue.arrow.rightWing.x, cue.arrow.rightWing.y);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // Draw contrast halo and start badge on top.
+    ctx.beginPath();
+    ctx.arc(cue.start.x, cue.start.y, cue.badgeRadius, 0, Math.PI * 2);
+    ctx.fillStyle = palette.dot;
+    ctx.fill();
+    ctx.lineWidth = showNumbers ? 6 : 4;
+    ctx.strokeStyle = palette.bg;
+    ctx.stroke();
+
+    if (showNumbers) {
+      const label = String(strokeIndex + 1);
+      const fontSize = strokeIndex + 1 >= 10 ? 28 : 34;
       ctx.fillStyle = palette.dotText;
-      ctx.font = 'bold 18px sans-serif';
+      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(String(nextIdx + 1), start.x, start.y + 1);
-
-      // Subtle direction indicator
-      ctx.strokeStyle = palette.dir;
-      ctx.lineWidth = 6;
-      ctx.beginPath();
-      ctx.moveTo(start.x, start.y);
-      ctx.lineTo(nextPt.x, nextPt.y);
-      ctx.stroke();
-      ctx.restore();
+      ctx.fillText(label, cue.start.x, cue.start.y + 1.5);
     }
+    ctx.restore();
   }
 
   /**
@@ -865,31 +1336,70 @@ export class HanziCanvas {
   }
 
   /**
-   * Renders a user-drawn polyline with pressure-sensitive thickness.
+   * Renders a user-drawn polyline with quadratic midpoint smoothing and refined pressure-sensitive width.
    * @param {CanvasRenderingContext2D} ctx
    * @param {Array<{x:number,y:number,p:number}>} points
    * @param {'neutral'|'ok'|'bad'} status
    * @param {Record<string, string>} palette
+   * @param {number} [alpha]
    */
-  drawUserStroke(ctx, points, status, palette = this.getPalette()) {
-    if (points.length < 2) {
+  drawUserStroke(ctx, points, status, palette = this.getPalette(), alpha = 1) {
+    if (points.length < 2 || alpha <= 0) {
       return;
     }
+    const thin = this.getThinStylusInk();
     ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.strokeStyle = status === 'ok' ? palette.inkOk : status === 'bad' ? palette.inkBad : palette.ink;
 
-    for (let i = 1; i < points.length; i++) {
-      const prev = points[i - 1];
-      const curr = points[i];
-      const pressure = curr.p || 0.5;
-      ctx.lineWidth = 18 + pressure * 24;
+    if (points.length === 2) {
+      const p0 = points[0];
+      const p1 = points[1];
+      const pressure = p1.p || p0.p || 0.5;
+      ctx.lineWidth = thin ? 7 + pressure * 12 : 12 + pressure * 14;
       ctx.beginPath();
-      ctx.moveTo(prev.x, prev.y);
-      ctx.lineTo(curr.x, curr.y);
+      ctx.moveTo(p0.x, p0.y);
+      ctx.lineTo(p1.x, p1.y);
       ctx.stroke();
+      ctx.restore();
+      return;
     }
+
+    let prevMid = {
+      x: (points[0].x + points[1].x) / 2,
+      y: (points[0].y + points[1].y) / 2,
+    };
+    ctx.lineWidth = thin ? 7 + (points[0].p || 0.5) * 12 : 12 + (points[0].p || 0.5) * 14;
+    ctx.beginPath();
+    ctx.moveTo(points[0].x, points[0].y);
+    ctx.lineTo(prevMid.x, prevMid.y);
+    ctx.stroke();
+
+    for (let i = 1; i < points.length - 1; i += 1) {
+      const curr = points[i];
+      const next = points[i + 1];
+      const mid = {
+        x: (curr.x + next.x) / 2,
+        y: (curr.y + next.y) / 2,
+      };
+      const pressure = curr.p || 0.5;
+      ctx.lineWidth = thin ? 7 + pressure * 12 : 12 + pressure * 14;
+      ctx.beginPath();
+      ctx.moveTo(prevMid.x, prevMid.y);
+      ctx.quadraticCurveTo(curr.x, curr.y, mid.x, mid.y);
+      ctx.stroke();
+      prevMid = mid;
+    }
+
+    const last = points[points.length - 1];
+    const lastPressure = last.p || 0.5;
+    ctx.lineWidth = thin ? 7 + lastPressure * 12 : 12 + lastPressure * 14;
+    ctx.beginPath();
+    ctx.moveTo(prevMid.x, prevMid.y);
+    ctx.lineTo(last.x, last.y);
+    ctx.stroke();
     ctx.restore();
   }
 }

@@ -9,6 +9,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
+### Added
+- **Skritter-Inspired Writing Presentation, Stroke Snapping & Canvas Settings Drawer** (`HandwritingProperties`, `HandwritingModels`, `HandwritingService`, `application.yml`, `canvas.js`, `canvas-settings.js`, `index.html`, `app.js`, `lessons.js`, `multi-char-writer.js`, `styles.css`, `compose.yaml`, `templates/hsk-revision.xml`):
+  - Enlarged, contrast-haloed stroke-order badges rendered on top of separated directional arrows (starting outside the badge edge and drawn above user ink so numbers are never obscured), toggleable down to a minimal dot + arrow.
+  - Stroke snapping enabled by default (`snapStrokes: true`), cross-fading accepted strokes over 180 ms into crisp Make Me a Hanzi calligraphy glyphs while preserving raw stroke points; quadratic midpoint smoothing with refined stroke widths and an optional Apple Pencil **Thin stylus ink** toggle when raw ink is displayed.
+  - Native `<dialog>` **Writing Canvas Settings** drawer/bottom sheet (gear button across Handwriting Studio, Lesson Step 4, and Multi-Char Writer) with accessible switches and segmented controls, persisted in `localStorage` with server defaults configurable via `hsk.handwriting.snap-strokes`, `hsk.handwriting.show-order-numbers`, and `hsk.handwriting.thin-stylus-ink` (`HSK_HANDWRITING_*`).
+
+### Changed
+- Bumped offline PWA Service Worker cache version to `hsk-pwa-v15` and added `/js/canvas-settings.js` to `APP_SHELL_ASSETS` (`sw.js`).
+
 ## [0.6.0] - 2027-01-01
 
 ### Added

@@ -15,10 +15,15 @@ The **Handwriting** tab provides a touch- and stylus-optimized drawing pad backe
   - **Off:** Blank canvas for unassisted recall.
 - **Canvas Controls:**
   - **Animate Order:** Plays a smooth directional stroke-order animation that progressively fills each stroke `1..N` along its writing direction inside the calligraphy outline (default). Can be overridden to `instant` whole-stroke highlighting via `hsk.handwriting.stroke-animation-mode` (`HSK_HANDWRITING_STROKE_ANIMATION_MODE`) in `application.yml`.
+  - **Writing Canvas Settings (gear button):** Opens a Skritter-style drawer/sheet across Handwriting Studio, Lesson Step 4, and Multi-Char Writer with `localStorage`-persisted toggles whose server defaults live in `application.yml`:
+    - **Snap strokes (`HSK_HANDWRITING_SNAP_STROKES`, default `true`):** Smoothly cross-fades accepted strokes into crisp calligraphy glyphs; toggle off to keep sleek quadratic-smoothed raw pen strokes ("raw squigs"). Original raw stroke points are preserved so toggling switches immediately.
+    - **Stroke order numbers (`HSK_HANDWRITING_SHOW_ORDER_NUMBERS`, default `true`):** Shows an enlarged, contrast-haloed numbered badge on top of a directional arrow starting cleanly outside the badge edge; toggle off for a minimal start dot + arrow cue.
+    - **Thin stylus ink (`HSK_HANDWRITING_THIN_STYLUS_INK`, default `false`):** Thinner pressure-sensitive raw stroke widths tailored for Apple Pencil.
+    - **Smooth stroke animation**, **Color parts by radical**, **Practice grid**, **Auto-advance**, and **Reset defaults**.
   - **Undo:** Removes the last completed stroke.
   - **Clear:** Resets the pad for a fresh attempt.
   - **Auto-advance:** Cycles the palm/stylus auto-advance delay (`Off` → `0.8s` → `1.4s`), synced across Handwriting, Flashcards, and Lessons.
-  - **Check Strict Order:** Evaluates your drawing against the character's reference geometry and colors each stroke green (matched) or red (mismatch).
+  - **Check Strict Order:** Evaluates your drawing against the character's reference geometry and colors each stroke green/teal (matched) or red (mismatch).
 
 ---
 
