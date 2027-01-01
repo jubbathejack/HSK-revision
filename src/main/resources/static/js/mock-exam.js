@@ -131,6 +131,7 @@ export function createMockExamController(options = {}) {
   let returnedFromReview = false;
   let reviewFilter = 'all';
   let flaggedIndices = new Set();
+  let audioPlaysByIndex = new Map();
   let activeWriter = null;
   let lastResult = null;
   let missedEnrolled = false;
@@ -299,6 +300,7 @@ export function createMockExamController(options = {}) {
     returnedFromReview = false;
     reviewFilter = 'all';
     flaggedIndices = new Set();
+    audioPlaysByIndex = new Map();
   }
 
   /**
@@ -406,6 +408,7 @@ export function createMockExamController(options = {}) {
       }
       if (q.questionType === 'handwriting') {
         answers.push({
+          questionIndex: q.questionIndex,
           entryId: q.entryId,
           questionType: 'handwriting',
           promptText: q.promptText,
@@ -417,6 +420,7 @@ export function createMockExamController(options = {}) {
         });
       } else {
         answers.push({
+          questionIndex: q.questionIndex,
           entryId: q.entryId,
           questionType: q.questionType,
           promptText: q.promptText,
@@ -730,23 +734,43 @@ export function createMockExamController(options = {}) {
     ];
 
     if (question.questionType === 'listening' && question.audioClipKey) {
+      const MAX_REPLAYS = 2;
+      const getUsedPlays = () => audioPlaysByIndex.get(currentQuestionIndex) || 0;
+      const replayBadge = el('span', { className: 'pill mock-exam-replay-badge' });
       const playBtn = el('button', {
         type: 'button',
         className: 'btn primary',
       }, ['▶ Play Audio']);
-      playBtn.addEventListener('click', () => {
-        audio.play(question.audioClipKey, { rate: 1.0, buttonEl: playBtn });
-      });
-
       const slowBtn = el('button', {
         type: 'button',
         className: 'btn secondary',
       }, ['0.75× Slow']);
-      slowBtn.addEventListener('click', () => {
-        audio.play(question.audioClipKey, { rate: 0.75, buttonEl: slowBtn });
-      });
 
-      bodyChildren.push(el('div', { className: 'mock-exam-audio-row' }, [playBtn, slowBtn]));
+      const syncReplayUi = () => {
+        const used = getUsedPlays();
+        const remaining = Math.max(0, MAX_REPLAYS - used);
+        replayBadge.textContent = `Plays left: ${remaining}/${MAX_REPLAYS}`;
+        replayBadge.classList.toggle('mock-exam-badge-warn', remaining === 0);
+        playBtn.disabled = remaining === 0;
+        slowBtn.disabled = remaining === 0;
+      };
+      syncReplayUi();
+
+      const triggerPlay = (rate, buttonEl) => {
+        const used = getUsedPlays();
+        if (used >= MAX_REPLAYS) {
+          syncReplayUi();
+          return;
+        }
+        audioPlaysByIndex.set(currentQuestionIndex, used + 1);
+        syncReplayUi();
+        audio.play(question.audioClipKey, { rate, buttonEl });
+      };
+
+      playBtn.addEventListener('click', () => triggerPlay(1.0, playBtn));
+      slowBtn.addEventListener('click', () => triggerPlay(0.75, slowBtn));
+
+      bodyChildren.push(el('div', { className: 'mock-exam-audio-row' }, [playBtn, slowBtn, replayBadge]));
     }
 
     if (question.questionType === 'handwriting') {
@@ -1068,6 +1092,7 @@ export function createMockExamController(options = {}) {
     clearNode(containerEl);
 
     const scorePct = Math.round(Number(result.score || 0) * 100);
+    const hasScaledScore = typeof result.scaledScore === 'number' && typeof result.maxScaledScore === 'number' && result.maxScaledScore > 0;
     const missedEntries = Array.isArray(result.missedEntries) ? result.missedEntries : [];
 
     const summaryCard = el('section', { className: 'card mock-exam-results-summary' }, [
@@ -1077,11 +1102,15 @@ export function createMockExamController(options = {}) {
             `${formatHskLevel(result.hskLevel)} Mock Exam Results`,
           ]),
           el('p', { className: 'muted' }, [
-            `Score: ${result.correctCount} / ${result.totalQuestions} (${scorePct}%) · `
+            (hasScaledScore ? `HSK Score: ${result.scaledScore} / ${result.maxScaledScore} · ` : '')
+              + `Raw: ${result.correctCount} / ${result.totalQuestions} (${scorePct}%) · `
               + `Time: ${formatClock(result.elapsedSeconds)} / ${formatClock(result.timeLimitSeconds)}`,
           ]),
         ]),
         el('div', { className: 'pill-row' }, [
+          hasScaledScore
+            ? el('span', { className: 'pill' }, [`${result.scaledScore} / ${result.maxScaledScore}`])
+            : null,
           el('span', {
             className: `pill ${result.passed ? 'exam-badge-pass' : 'exam-badge-fail'}`,
           }, [result.passed ? 'PASSED (≥ 60%)' : 'NEEDS REVIEW (< 60%)']),

@@ -117,7 +117,11 @@ public class MockExamService {
         int listeningTarget = Math.max(2, (int) Math.round(questionCount * 0.20));
         int clozeTarget = Math.max(2, (int) Math.round(questionCount * 0.20));
         int toneTarget = Math.max(2, (int) Math.round(questionCount * 0.15));
-        int writingTarget = Math.max(2, (int) Math.round(questionCount * 0.15));
+        // Live HSK 3.0 has no Writing exam at Level 1 (Listening + Reading only).
+        int writingTarget = level == 1 ? 0 : Math.max(2, (int) Math.round(questionCount * 0.15));
+        if (level == 1) {
+            listeningTarget = Math.max(2, (int) Math.round(questionCount * 0.25));
+        }
         int readingTarget = Math.max(2,
                 questionCount - listeningTarget - clozeTarget - toneTarget - writingTarget);
 
@@ -125,7 +129,9 @@ public class MockExamService {
 
         List<BuiltQuestion> listeningQuestions = buildListeningSection(level, listeningTarget, usedEntryIds);
         List<BuiltQuestion> clozeQuestions = buildClozeSection(level, clozeTarget, usedEntryIds);
-        List<BuiltQuestion> writingQuestions = buildWritingSection(level, writingTarget, usedEntryIds);
+        List<BuiltQuestion> writingQuestions = writingTarget > 0
+                ? buildWritingSection(level, writingTarget, usedEntryIds)
+                : List.of();
         List<BuiltQuestion> toneQuestions = buildToneSection(level, toneTarget, usedEntryIds);
 
         int shortfall = (listeningTarget - listeningQuestions.size())
@@ -588,6 +594,19 @@ public class MockExamService {
             StoredExamQuestion stored,
             List<QuizAnswerSubmission> submitted,
             boolean[] consumed) {
+        // 0. Exact match on client-supplied questionIndex + entryId
+        for (int i = 0; i < submitted.size(); i++) {
+            if (consumed[i]) {
+                continue;
+            }
+            QuizAnswerSubmission sub = submitted.get(i);
+            if (sub.questionIndex() != null
+                    && sub.questionIndex() == stored.questionIndex()
+                    && sub.entryId() == stored.entryId()) {
+                consumed[i] = true;
+                return sub;
+            }
+        }
         // 1. Exact match on entryId + questionType + promptText
         for (int i = 0; i < submitted.size(); i++) {
             if (consumed[i]) {

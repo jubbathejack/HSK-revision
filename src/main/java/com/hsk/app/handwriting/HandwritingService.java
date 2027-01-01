@@ -418,11 +418,13 @@ public class HandwritingService {
      * @return optional stroke validation response, empty if character stroke data is unavailable
      */
     public Optional<StrokeCheckResponse> checkStroke(StrokeCheckRequest request) {
+        String mode = "freehand".equals(request.mode()) ? "freehand" : "guided";
         return repository.findCharacter(request.character().trim())
                 .map(dto -> strokeMatcher.checkSingleStroke(
                         request.strokeIndex(),
                         request.points(),
-                        dto.medians()));
+                        dto.medians(),
+                        mode));
     }
 
     /**

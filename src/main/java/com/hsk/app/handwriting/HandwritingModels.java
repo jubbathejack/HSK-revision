@@ -125,16 +125,29 @@ public final class HandwritingModels {
     }
 
     /**
-     * Request validating a single stroke at a specific stroke-order index during Guided mode.
+     * Request validating a single stroke at a specific stroke-order index during Guided or Freehand live mode.
      *
      * @param character target single UTF-8 CJK character
      * @param strokeIndex zero-based expected stroke index
      * @param points captured pointer polyline in {@code 1024x1024} canvas coordinates
+     * @param mode optional practice mode ({@code guided} or {@code freehand}; defaults to {@code guided})
      */
     public record StrokeCheckRequest(
             @NotBlank @Size(min = 1, max = 4) String character,
             @Min(0) @Max(63) int strokeIndex,
-            @NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto> points) {
+            @NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto> points,
+            @Pattern(regexp = "guided|freehand") String mode) {
+
+        /**
+         * Backward-compatible constructor defaulting {@code mode} to {@code guided}.
+         *
+         * @param character target single UTF-8 CJK character
+         * @param strokeIndex zero-based expected stroke index
+         * @param points captured pointer polyline in {@code 1024x1024} canvas coordinates
+         */
+        public StrokeCheckRequest(String character, int strokeIndex, List<PointDto> points) {
+            this(character, strokeIndex, points, "guided");
+        }
     }
 
     /**
@@ -145,13 +158,35 @@ public final class HandwritingModels {
      * @param score similarity score in {@code [0.0, 1.0]}
      * @param reason machine-readable diagnostic code
      * @param message user-facing guidance message
+     * @param hintDx optional horizontal nudge toward the canonical stroke centroid in {@code 1024x1024} space
+     * @param hintDy optional vertical nudge toward the canonical stroke centroid in {@code 1024x1024} space
      */
     public record StrokeCheckResponse(
             boolean accepted,
             int strokeIndex,
             double score,
             String reason,
-            String message) {
+            String message,
+            Double hintDx,
+            Double hintDy) {
+
+        /**
+         * Backward-compatible constructor omitting hint nudge offsets.
+         *
+         * @param accepted {@code true} if stroke matched
+         * @param strokeIndex zero-based stroke index
+         * @param score similarity score
+         * @param reason machine-readable diagnostic code
+         * @param message user-facing guidance message
+         */
+        public StrokeCheckResponse(
+                boolean accepted,
+                int strokeIndex,
+                double score,
+                String reason,
+                String message) {
+            this(accepted, strokeIndex, score, reason, message, null, null);
+        }
     }
 
     /**

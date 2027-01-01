@@ -165,6 +165,8 @@ public final class MockExamModels {
      * @param results ordered per-question grading feedback
      * @param missedEntries deduplicated list of missed vocabulary entries for rapid SRS enrollment
      * @param timedOut {@code true} when server-observed or submitted elapsed time exceeded the limit plus 15s grace
+     * @param scaledScore HSK 3.0 scaled score computed from {@code score * maxScaledScore}
+     * @param maxScaledScore maximum HSK 3.0 scale points ({@code 200} for L1–2, {@code 300} for L3–9)
      */
     public record MockExamResultDto(
             long sessionId,
@@ -178,10 +180,13 @@ public final class MockExamModels {
             List<MockExamSectionScoreDto> sectionScores,
             List<QuizAnswerResult> results,
             List<MissedEntryDto> missedEntries,
-            boolean timedOut) {
+            boolean timedOut,
+            int scaledScore,
+            int maxScaledScore) {
 
         /**
-         * Backward-compatible constructor defaulting {@code timedOut} to {@code false}.
+         * Backward-compatible constructor defaulting {@code timedOut} to {@code false} and deriving
+         * HSK 3.0 scaled points.
          *
          * @param sessionId persisted mock exam session ID
          * @param hskLevel HSK level tested ({@code 1..7})
@@ -208,7 +213,44 @@ public final class MockExamModels {
                 List<QuizAnswerResult> results,
                 List<MissedEntryDto> missedEntries) {
             this(sessionId, hskLevel, totalQuestions, correctCount, score, passed,
-                    elapsedSeconds, timeLimitSeconds, sectionScores, results, missedEntries, false);
+                    elapsedSeconds, timeLimitSeconds, sectionScores, results, missedEntries, false,
+                    (int) Math.round(score * (hskLevel <= 2 ? 200 : 300)),
+                    hskLevel <= 2 ? 200 : 300);
+        }
+
+        /**
+         * Backward-compatible constructor deriving HSK 3.0 scaled points from {@code score} and {@code hskLevel}.
+         *
+         * @param sessionId persisted mock exam session ID
+         * @param hskLevel HSK level tested ({@code 1..7})
+         * @param totalQuestions total questions in the exam
+         * @param correctCount total questions answered correctly
+         * @param score overall accuracy fraction in {@code [0.0, 1.0]}
+         * @param passed {@code true} when {@code score >= 0.60}
+         * @param elapsedSeconds recorded elapsed duration in seconds
+         * @param timeLimitSeconds configured time limit in seconds
+         * @param sectionScores ordered per-section accuracy breakdown
+         * @param results ordered per-question grading feedback
+         * @param missedEntries deduplicated missed vocabulary entries
+         * @param timedOut whether the attempt exceeded the time limit
+         */
+        public MockExamResultDto(
+                long sessionId,
+                int hskLevel,
+                int totalQuestions,
+                int correctCount,
+                double score,
+                boolean passed,
+                int elapsedSeconds,
+                int timeLimitSeconds,
+                List<MockExamSectionScoreDto> sectionScores,
+                List<QuizAnswerResult> results,
+                List<MissedEntryDto> missedEntries,
+                boolean timedOut) {
+            this(sessionId, hskLevel, totalQuestions, correctCount, score, passed,
+                    elapsedSeconds, timeLimitSeconds, sectionScores, results, missedEntries, timedOut,
+                    (int) Math.round(score * (hskLevel <= 2 ? 200 : 300)),
+                    hskLevel <= 2 ? 200 : 300);
         }
     }
 }

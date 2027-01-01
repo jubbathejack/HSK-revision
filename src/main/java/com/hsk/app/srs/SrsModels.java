@@ -9,6 +9,7 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.List;
+import java.util.Map;
 
 /**
  * Immutable DTOs and request payloads for spaced-repetition flashcards, learner settings,
@@ -81,6 +82,7 @@ public final class SrsModels {
      * @param buriedUntil optional UTC date ({@code YYYY-MM-DD}) until which the card is buried
      * @param fsrsStability optional persisted FSRS memory stability in days
      * @param fsrsDifficulty optional persisted FSRS difficulty in {@code [1.0, 10.0]}
+     * @param intervalPreviews predicted interval labels keyed by rating ({@code 1..4})
      */
     public record FlashcardItem(
             long cardId,
@@ -100,7 +102,54 @@ public final class SrsModels {
             boolean suspended,
             String buriedUntil,
             Double fsrsStability,
-            Double fsrsDifficulty) {
+            Double fsrsDifficulty,
+            Map<Integer, String> intervalPreviews) {
+
+        /**
+         * Backward-compatible constructor omitting {@code intervalPreviews}.
+         *
+         * @param cardId SRS card ID
+         * @param entryId linked HSK entry ID
+         * @param cardType card mode
+         * @param state current SRS state
+         * @param intervalDays current scheduled interval in days
+         * @param easeFactor current SM-2 ease factor
+         * @param repetitions consecutive successful reviews
+         * @param lapses historical lapse count
+         * @param simplified simplified Chinese word
+         * @param hskLevel HSK 3.0 level
+         * @param readings word readings and definitions
+         * @param characters single CJK characters within the word
+         * @param phrases up to two example phrases
+         * @param leech whether the card has reached the active profile's leech threshold
+         * @param suspended whether the card is currently suspended
+         * @param buriedUntil optional UTC date until which the card is buried
+         * @param fsrsStability optional persisted FSRS memory stability in days
+         * @param fsrsDifficulty optional persisted FSRS difficulty
+         */
+        public FlashcardItem(
+                long cardId,
+                long entryId,
+                String cardType,
+                String state,
+                int intervalDays,
+                double easeFactor,
+                int repetitions,
+                int lapses,
+                String simplified,
+                int hskLevel,
+                List<ReadingDto> readings,
+                List<String> characters,
+                List<PhraseDto> phrases,
+                boolean leech,
+                boolean suspended,
+                String buriedUntil,
+                Double fsrsStability,
+                Double fsrsDifficulty) {
+            this(cardId, entryId, cardType, state, intervalDays, easeFactor, repetitions, lapses,
+                    simplified, hskLevel, readings, characters, phrases, leech, suspended, buriedUntil,
+                    fsrsStability, fsrsDifficulty, Map.of());
+        }
     }
 
     /**
@@ -222,6 +271,8 @@ public final class SrsModels {
      * @param buriedCount total currently buried cards for the active profile
      * @param leechCount total cards meeting or exceeding the leech threshold for the active profile
      * @param burySiblings whether reviewing a card automatically buries its sibling modes until tomorrow UTC
+     * @param rolloverHour local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
      */
     public record SrsSettingsDto(
             int dailyNewLimit,
@@ -233,10 +284,13 @@ public final class SrsModels {
             long suspendedCount,
             long buriedCount,
             long leechCount,
-            boolean burySiblings) {
+            boolean burySiblings,
+            int rolloverHour,
+            int timezoneOffsetMinutes) {
 
         /**
-         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true} and rollover
+         * fields to UTC midnight.
          *
          * @param dailyNewLimit daily cap for new cards
          * @param dailyReviewLimit daily cap for review cards
@@ -259,26 +313,59 @@ public final class SrsModels {
                 long buriedCount,
                 long leechCount) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    reviewsDoneToday, newStudiedToday, suspendedCount, buriedCount, leechCount, true);
+                    reviewsDoneToday, newStudiedToday, suspendedCount, buriedCount, leechCount, true, 0, 0);
+        }
+
+        /**
+         * Backward-compatible constructor defaulting rollover fields to UTC midnight.
+         *
+         * @param dailyNewLimit daily cap for new cards
+         * @param dailyReviewLimit daily cap for review cards
+         * @param preferredScheduler selected scheduler
+         * @param leechThreshold lapse threshold
+         * @param reviewsDoneToday total reviews completed today
+         * @param newStudiedToday distinct cards first reviewed today
+         * @param suspendedCount total suspended cards
+         * @param buriedCount total buried cards
+         * @param leechCount total leech cards
+         * @param burySiblings whether reviewing a card automatically buries its sibling modes
+         */
+        public SrsSettingsDto(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                long reviewsDoneToday,
+                long newStudiedToday,
+                long suspendedCount,
+                long buriedCount,
+                long leechCount,
+                boolean burySiblings) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    reviewsDoneToday, newStudiedToday, suspendedCount, buriedCount, leechCount, burySiblings, 0, 0);
         }
     }
 
     /**
      * Request updating the active profile's SRS daily caps, scheduler choice, leech threshold,
-     * and automatic sibling burying preference.
+     * automatic sibling burying preference, and daily study rollover configuration.
      *
      * @param dailyNewLimit daily cap for new cards ({@code 0..200})
      * @param dailyReviewLimit daily cap for reviews ({@code 1..500})
      * @param preferredScheduler scheduler identifier ({@code sm2} or {@code fsrs})
      * @param leechThreshold lapse threshold flagging leech cards ({@code 2..30})
      * @param burySiblings optional flag controlling automatic sibling burying (defaults to {@code true})
+     * @param rolloverHour optional local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes optional client timezone offset in minutes ({@code -720..840})
      */
     public record UpdateSrsSettingsRequest(
             @Min(0) @Max(200) int dailyNewLimit,
             @Min(1) @Max(500) int dailyReviewLimit,
             @NotNull @Pattern(regexp = "sm2|fsrs") String preferredScheduler,
             @Min(2) @Max(30) int leechThreshold,
-            Boolean burySiblings) {
+            Boolean burySiblings,
+            @Min(0) @Max(6) Integer rolloverHour,
+            @Min(-720) @Max(840) Integer timezoneOffsetMinutes) {
 
         /**
          * Compact constructor defaulting omitted {@code burySiblings} to {@code true}.
@@ -288,6 +375,8 @@ public final class SrsModels {
          * @param preferredScheduler scheduler identifier
          * @param leechThreshold lapse threshold
          * @param burySiblings optional sibling burying preference
+         * @param rolloverHour optional local daily rollover hour
+         * @param timezoneOffsetMinutes optional client timezone offset in minutes
          */
         public UpdateSrsSettingsRequest {
             if (burySiblings == null) {
@@ -296,7 +385,8 @@ public final class SrsModels {
         }
 
         /**
-         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true} and preserving
+         * rollover defaults.
          *
          * @param dailyNewLimit daily cap for new cards
          * @param dailyReviewLimit daily cap for reviews
@@ -308,8 +398,45 @@ public final class SrsModels {
                 int dailyReviewLimit,
                 String preferredScheduler,
                 int leechThreshold) {
-            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, Boolean.TRUE);
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, Boolean.TRUE, null, null);
         }
+
+        /**
+         * Backward-compatible constructor omitting rollover configuration.
+         *
+         * @param dailyNewLimit daily cap for new cards
+         * @param dailyReviewLimit daily cap for reviews
+         * @param preferredScheduler scheduler identifier
+         * @param leechThreshold lapse threshold
+         * @param burySiblings optional sibling burying preference
+         */
+        public UpdateSrsSettingsRequest(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                Boolean burySiblings) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, burySiblings, null, null);
+        }
+    }
+
+    /**
+     * Snapshot returned after undoing the active profile's most recent flashcard review.
+     *
+     * @param cardId restored SRS card ID
+     * @param state restored lifecycle state
+     * @param intervalDays restored interval in days
+     * @param repetitions restored repetition count
+     * @param lapses restored lapse count
+     * @param siblingsUnburied count of sibling cards unburied as part of the undo
+     */
+    public record UndoReviewResponse(
+            long cardId,
+            String state,
+            int intervalDays,
+            int repetitions,
+            int lapses,
+            int siblingsUnburied) {
     }
 
     /**

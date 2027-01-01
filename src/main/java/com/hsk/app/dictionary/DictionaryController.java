@@ -85,6 +85,21 @@ public class DictionaryController {
     }
 
     /**
+     * Finds multi-character HSK compound words grouped by whether they start with, contain, or end
+     * with the specified character.
+     *
+     * @param ch target single Chinese character
+     * @param limit maximum compounds per bucket (1–50)
+     * @return grouped compound word response
+     */
+    @GetMapping("/dictionary/compounds")
+    public DictionaryModels.CompoundWordsResponse getCompounds(
+            @RequestParam @Size(min = 1, max = 4) String ch,
+            @RequestParam(defaultValue = "20") @Min(1) @Max(50) int limit) {
+        return dictionaryService.findCompounds(ch, limit);
+    }
+
+    /**
      * Searches or browses bundled example phrases.
      *
      * @param level HSK level filter ({@code 0} for all, or {@code 1..9})

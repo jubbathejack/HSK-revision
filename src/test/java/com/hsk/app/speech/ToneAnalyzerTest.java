@@ -81,6 +81,8 @@ class ToneAnalyzerTest {
         SyllableToneResult uncalibrated = analyzer.evaluateSyllable(refPitch, 0.0, 0.5, 2, false);
         assertTrue(uncalibrated.toneScore() < 0.65,
                 "Expected uncalibrated baseline to miss connected T2, got " + uncalibrated.toneScore());
+        assertEquals("canonical", uncalibrated.referenceSource());
+        assertEquals(7, uncalibrated.referencePitchContour().size());
 
         SyllableObservation obs = analyzer.extractSyllableObservation(refPitch, 0.0, 0.5);
         assertTrue(obs.voiced());

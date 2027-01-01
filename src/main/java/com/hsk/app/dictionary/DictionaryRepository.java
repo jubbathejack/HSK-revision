@@ -184,6 +184,127 @@ public class DictionaryRepository {
     }
 
     /**
+     * Searches HSK entries using a pre-translated SQL {@code LIKE} wildcard pattern (with backslash
+     * escaping) against simplified Hanzi, plain pinyin, and tone-marked pinyin.
+     *
+     * @param likePattern SQL LIKE pattern using {@code %}, {@code _}, and {@code \} escaping
+     * @param level HSK level filter ({@code 0} for all)
+     * @param type entry type filter
+     * @param limit maximum results
+     * @param offset pagination offset
+     * @return matching HSK entry summaries
+     */
+    public List<HskEntrySummary> searchHskWildcard(
+            String likePattern,
+            int level,
+            String type,
+            int limit,
+            int offset) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT DISTINCT e.id, e.simplified, e.hsk_level, e.entry_type, e.source_order "
+                        + "FROM hsk_entries e "
+                        + "LEFT JOIN hsk_entry_readings r ON r.entry_id = e.id "
+                        + "WHERE (e.simplified LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_plain) LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_numbered) LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_tone) LIKE ? ESCAPE '\\')");
+        List<Object> params = new ArrayList<>();
+        String lower = likePattern.toLowerCase(java.util.Locale.ROOT);
+        params.add(likePattern);
+        params.add(lower);
+        params.add(lower);
+        params.add(lower);
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        if ("character".equals(type) || "word".equals(type)) {
+            sql.append(" AND e.entry_type = ?");
+            params.add(type);
+        }
+        sql.append(" ORDER BY e.hsk_level ASC, LENGTH(e.simplified) ASC, e.source_order ASC LIMIT ? OFFSET ?");
+        params.add(limit);
+        params.add(offset);
+        List<HskRow> rows = jdbcTemplate.query(sql.toString(), this::mapHskRow, params.toArray());
+        return hydrateEntries(rows);
+    }
+
+    /**
+     * Counts HSK entries matching a SQL {@code LIKE} wildcard pattern.
+     *
+     * @param likePattern SQL LIKE pattern using {@code %}, {@code _}, and {@code \} escaping
+     * @param level HSK level filter ({@code 0} for all)
+     * @param type entry type filter
+     * @return total matching entry count
+     */
+    public long countSearchHskWildcard(String likePattern, int level, String type) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT COUNT(DISTINCT e.id) FROM hsk_entries e "
+                        + "LEFT JOIN hsk_entry_readings r ON r.entry_id = e.id "
+                        + "WHERE (e.simplified LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_plain) LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_numbered) LIKE ? ESCAPE '\\' "
+                        + "OR LOWER(r.pinyin_tone) LIKE ? ESCAPE '\\')");
+        List<Object> params = new ArrayList<>();
+        String lower = likePattern.toLowerCase(java.util.Locale.ROOT);
+        params.add(likePattern);
+        params.add(lower);
+        params.add(lower);
+        params.add(lower);
+        if (level > 0) {
+            sql.append(" AND e.hsk_level = ?");
+            params.add(level);
+        }
+        if ("character".equals(type) || "word".equals(type)) {
+            sql.append(" AND e.entry_type = ?");
+            params.add(type);
+        }
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count == null ? 0L : count;
+    }
+
+    /**
+     * Finds multi-character HSK words containing a given character, ordered by HSK level and length.
+     *
+     * @param ch target Chinese character
+     * @param pattern SQL LIKE pattern (for example {@code 学%}, {@code %学%}, or {@code %学})
+     * @param interiorOnly {@code true} to exclude words starting or ending with {@code ch}
+     * @param limit maximum entries to return
+     * @return hydrated matching HSK entry summaries
+     */
+    public List<HskEntrySummary> findCompoundRows(
+            String ch,
+            String pattern,
+            boolean interiorOnly,
+            int limit) {
+        StringBuilder sql = new StringBuilder(
+                "SELECT id, simplified, hsk_level, entry_type FROM hsk_entries "
+                        + "WHERE LENGTH(simplified) > 1 AND simplified LIKE ? ESCAPE '\\'");
+        List<Object> params = new ArrayList<>();
+        params.add(pattern);
+        if (interiorOnly) {
+            String escaped = escapeLike(ch);
+            sql.append(" AND simplified NOT LIKE ? ESCAPE '\\' AND simplified NOT LIKE ? ESCAPE '\\'");
+            params.add(escaped + "%");
+            params.add("%" + escaped);
+        }
+        sql.append(" ORDER BY hsk_level ASC, LENGTH(simplified) ASC, source_order ASC LIMIT ?");
+        params.add(limit);
+        List<HskRow> rows = jdbcTemplate.query(sql.toString(), this::mapHskRow, params.toArray());
+        return hydrateEntries(rows);
+    }
+
+    /**
+     * Escapes SQL {@code LIKE} metacharacters using backslash.
+     *
+     * @param raw raw literal text
+     * @return escaped literal safe for {@code LIKE ... ESCAPE '\'}
+     */
+    public static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    /**
      * Searches secondary CC-CEDICT entries by exact Chinese, pinyin prefix, or FTS5 English keywords.
      *
      * @param rawQuery raw search query
@@ -500,6 +621,22 @@ public class DictionaryRepository {
                 },
                 srsParams.toArray());
 
+        Map<Long, PhraseDto> exampleByEntry = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT ep.entry_id, p.id, p.hsk_level, p.chinese_text, p.pinyin_tone, "
+                        + "p.english_translation, p.tokens_json, p.audio_clip_key "
+                        + "FROM entry_phrases ep "
+                        + "INNER JOIN example_phrases p ON p.id = ep.phrase_id "
+                        + "WHERE ep.entry_id IN (" + placeholders + ") "
+                        + "ORDER BY p.hsk_level ASC, LENGTH(p.chinese_text) ASC",
+                rs -> {
+                    long entryId = rs.getLong("entry_id");
+                    if (!exampleByEntry.containsKey(entryId)) {
+                        exampleByEntry.put(entryId, mapPhraseRow(rs, 0));
+                    }
+                },
+                ids.toArray());
+
         List<HskEntrySummary> summaries = new ArrayList<>(rows.size());
         for (HskRow row : rows) {
             summaries.add(new HskEntrySummary(
@@ -508,7 +645,8 @@ public class DictionaryRepository {
                     row.hskLevel(),
                     row.entryType(),
                     readingsByEntry.getOrDefault(row.id(), List.of()),
-                    srsEnrolled.getOrDefault(row.id(), Boolean.FALSE)));
+                    srsEnrolled.getOrDefault(row.id(), Boolean.FALSE),
+                    exampleByEntry.get(row.id())));
         }
         return summaries;
     }

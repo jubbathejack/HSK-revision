@@ -7,6 +7,7 @@ import {
   createMultiCharWriter,
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
+import { playRejectThud, playStrokeSnap } from './sfx.js';
 
 const STEP_DEFS = [
   { num: '1', full: '1. Overview', short: 'Intro' },
@@ -65,6 +66,7 @@ export function createLessonsController(deps) {
     createSpeakToggle,
     disposeSpeechWidgets,
     onDailyPlanAction,
+    onComponentClick,
   } = deps;
 
   const formatHskLevel = formatLevelDep || ((lvl) => (Number(lvl) === 7 ? '7–9' : String(lvl)));
@@ -820,6 +822,7 @@ export function createLessonsController(deps) {
           entryId: entry.id,
           expectedText: entry.simplified,
           expectedPinyin: primaryReading?.pinyinTone || primaryReading?.pinyinNumbered || '',
+          audioClipKey: primaryReading?.audioClipKey || null,
         }, { scope: 'lessons', compact: true, label: 'Speak' })
         : null;
 
@@ -958,6 +961,7 @@ export function createLessonsController(deps) {
             targetType: 'lesson_phrase',
             expectedText: ex.chinese,
             expectedPinyin: ex.pinyin,
+            audioClipKey: ex.audioClipKey || null,
           }, { scope: 'lessons', compact: true, label: 'Speak' })
           : null;
         return el('div', {
@@ -1217,13 +1221,19 @@ export function createLessonsController(deps) {
           });
           if (res.accepted) {
             canvas.setStrokeStatus(strokeIndex, 'ok');
+            playStrokeSnap();
             if (canvas.getStrokeCount() === state.hwActiveCharData.strokeCount) {
               await evaluateLessonCanvas();
             } else {
               setFeedback('ok', `${res.message} Draw stroke ${strokeIndex + 2}.`);
             }
           } else {
-            canvas.rejectLastStroke();
+            playRejectThud();
+            if (typeof canvas.flashRejectLastStroke === 'function') {
+              canvas.flashRejectLastStroke();
+            } else {
+              canvas.rejectLastStroke();
+            }
             setFeedback('bad', res.message);
           }
         } catch (err) {
@@ -1264,7 +1274,9 @@ export function createLessonsController(deps) {
         metaEl.appendChild(document.createTextNode(`Strokes: ${data.strokeCount} · Radical: ${data.radical || '—'} · `));
         metaEl.appendChild(renderIdsDecomposition(data.decomposition, { prefix: 'Decomposition: ' }));
         clearNode(etymologyPanel);
-        const etyCard = buildEtymologyCard(el, data);
+        const etyCard = buildEtymologyCard(el, data, {
+          onComponentClick: typeof onComponentClick === 'function' ? onComponentClick : undefined,
+        });
         if (etyCard) {
           etymologyPanel.appendChild(etyCard);
         }
