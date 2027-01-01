@@ -9,6 +9,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ## [Unreleased]
 
+## [0.7.0] - 2027-01-01
+
 ### Added
 - **Skritter-Inspired Writing Presentation, Stroke Snapping & Canvas Settings Drawer** (`HandwritingProperties`, `HandwritingModels`, `HandwritingService`, `application.yml`, `canvas.js`, `canvas-settings.js`, `index.html`, `app.js`, `lessons.js`, `multi-char-writer.js`, `styles.css`, `compose.yaml`, `templates/hsk-revision.xml`):
   - Enlarged, contrast-haloed stroke-order badges rendered on top of separated directional arrows (starting outside the badge edge and drawn above user ink so numbers are never obscured), toggleable down to a minimal dot + arrow.
