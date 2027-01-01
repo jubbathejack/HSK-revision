@@ -1,7 +1,13 @@
 import { createAnalyticsController } from './analytics.js';
 import { apiRequest } from './api.js';
 import { audioPlayer, createAudioControls } from './audio.js';
-import { HanziCanvas, loadHandwritingConfig } from './canvas.js';
+import { openCanvasSettingsDialog } from './canvas-settings.js';
+import {
+  HanziCanvas,
+  getCanvasSettings,
+  loadHandwritingConfig,
+  updateCanvasSettings,
+} from './canvas.js';
 import {
   buildEtymologyCard,
   createComponentExplorerController,
@@ -917,7 +923,7 @@ async function selectHandwritingChar(ch) {
     });
 
     hwState.canvas.setShowGuide(hwState.mode === 'guided');
-    hwState.canvas.setColorByComponent(Boolean(hwState.colorByComponent));
+    hwState.canvas.setColorByComponent(Boolean(getCanvasSettings().colorByComponent));
     hwState.canvas.setCharacter(data);
     setHwFeedback('info', hwState.mode === 'guided'
       ? `Guided strict order: draw stroke 1 of ${data.strokeCount}.`
@@ -1055,20 +1061,34 @@ document.getElementById('hw-clear-btn').addEventListener('click', () => {
     setHwFeedback('info', `Cleared. Ready for '${hwState.activeCharData.character}'.`);
   }
 });
-document.getElementById('hw-grid-btn').addEventListener('click', (ev) => {
+const hwGridBtn = document.getElementById('hw-grid-btn');
+const formatGridLabel = (style) => (style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off');
+hwGridBtn.addEventListener('click', () => {
   const style = hwState.canvas.cycleGrid();
-  const label = style === 'mizige' ? 'Grid: 米' : style === 'tianzige' ? 'Grid: 田' : 'Grid: Off';
-  ev.target.textContent = label;
+  hwGridBtn.textContent = formatGridLabel(style);
 });
 const hwColorCompBtn = document.getElementById('hw-color-comp-btn');
-if (hwColorCompBtn) {
-  hwColorCompBtn.addEventListener('click', () => {
-    hwState.colorByComponent = !hwState.colorByComponent;
+const syncHwCanvasControls = () => {
+  const settings = getCanvasSettings();
+  hwGridBtn.textContent = formatGridLabel(settings.gridStyle);
+  hwState.colorByComponent = Boolean(settings.colorByComponent);
+  if (hwColorCompBtn) {
     hwColorCompBtn.textContent = hwState.colorByComponent ? 'Color Parts: On' : 'Color Parts: Off';
     hwColorCompBtn.classList.toggle('is-on', hwState.colorByComponent);
     hwColorCompBtn.setAttribute('aria-pressed', hwState.colorByComponent ? 'true' : 'false');
-    hwState.canvas.setColorByComponent(hwState.colorByComponent);
+  }
+};
+if (hwColorCompBtn) {
+  hwColorCompBtn.addEventListener('click', () => {
+    const nextColor = !getCanvasSettings().colorByComponent;
+    updateCanvasSettings({ colorByComponent: nextColor });
   });
+}
+window.addEventListener('hsk:canvas-settings-changed', syncHwCanvasControls);
+syncHwCanvasControls();
+const hwCanvasSettingsBtn = document.getElementById('hw-canvas-settings-btn');
+if (hwCanvasSettingsBtn) {
+  hwCanvasSettingsBtn.addEventListener('click', () => openCanvasSettingsDialog());
 }
 const hwAutoAdvanceBtn = document.getElementById('hw-auto-advance-btn');
 if (hwAutoAdvanceBtn) {

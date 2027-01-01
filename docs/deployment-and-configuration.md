@@ -97,6 +97,9 @@ Use `nginx.conf.example` as a starting point when placing the container behind y
 | `HSK_SPEECH_MAX_DURATION_SECONDS` | `15` | Maximum accepted speech recording length in seconds |
 | `HSK_SPEECH_PASS_THRESHOLD` | `0.75` | Combined score threshold (`0.0–1.0`) to pass speaking evaluation |
 | `HSK_HANDWRITING_STROKE_ANIMATION_MODE` | `smooth` | Stroke-order animation style on the handwriting canvas: `smooth` (progressive directional fill, default) or `instant` (whole-stroke highlight; also accepts `step`/`discrete`) |
+| `HSK_HANDWRITING_SNAP_STROKES` | `true` | Snap accepted handwriting strokes into crisp calligraphy glyphs by default (`false` = raw smoothed pen strokes) |
+| `HSK_HANDWRITING_SHOW_ORDER_NUMBERS` | `true` | Show enlarged numbered start badges on guided strokes by default |
+| `HSK_HANDWRITING_THIN_STYLUS_INK` | `false` | Use thinner pressure-sensitive raw pen strokes tailored for Apple Pencil by default |
 | `HSK_METRICS_ENABLED` | `true` | Enables the Prometheus metrics exporter (`/metrics` and `/actuator/prometheus`) |
 | `HSK_METRICS_TOKEN` | _(empty)_ | Optional bearer token required on `Authorization: Bearer <token>` for metrics scrapes |
 
