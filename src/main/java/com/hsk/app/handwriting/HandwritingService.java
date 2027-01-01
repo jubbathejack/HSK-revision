@@ -6,6 +6,7 @@ import com.hsk.app.handwriting.HandwritingModels.ComponentLevelGroup;
 import com.hsk.app.handwriting.HandwritingModels.ComponentLookupResponse;
 import com.hsk.app.handwriting.HandwritingModels.ConfusableItemDto;
 import com.hsk.app.handwriting.HandwritingModels.ConfusableLookupResponse;
+import com.hsk.app.handwriting.HandwritingModels.HandwritingConfigDto;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateRequest;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingEvaluateResponse;
 import com.hsk.app.handwriting.HandwritingModels.HandwritingTargetSummary;
@@ -20,6 +21,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -81,14 +83,46 @@ public class HandwritingService {
     private final StrictStrokeMatcher strokeMatcher;
 
     /**
-     * Constructs the handwriting service.
+     * Configuration properties controlling handwriting canvas behavior.
+     */
+    private final HandwritingProperties properties;
+
+    /**
+     * Constructs the handwriting service with default handwriting properties.
      *
      * @param repository handwriting repository
      * @param strokeMatcher strict stroke matcher
      */
     public HandwritingService(HandwritingRepository repository, StrictStrokeMatcher strokeMatcher) {
+        this(repository, strokeMatcher, new HandwritingProperties());
+    }
+
+    /**
+     * Constructs the handwriting service.
+     *
+     * @param repository handwriting repository
+     * @param strokeMatcher strict stroke matcher
+     * @param properties handwriting configuration properties
+     */
+    @Autowired
+    public HandwritingService(
+            HandwritingRepository repository,
+            StrictStrokeMatcher strokeMatcher,
+            HandwritingProperties properties) {
         this.repository = repository;
         this.strokeMatcher = strokeMatcher;
+        this.properties = properties;
+    }
+
+    /**
+     * Returns client-readable handwriting canvas configuration derived from application settings.
+     *
+     * @return handwriting configuration DTO
+     */
+    public HandwritingConfigDto getConfig() {
+        return new HandwritingConfigDto(
+                properties.getNormalizedStrokeAnimationMode(),
+                properties.isSmoothStrokeAnimation());
     }
 
     /**

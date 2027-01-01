@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v13';
+const CACHE_VERSION = 'hsk-pwa-v14';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -17,6 +17,7 @@ const EXPECTED_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, PROFILE_CACHE, AUDI
 
 const SHARED_CURRICULUM_API_PREFIXES = [
   '/api/handwriting/components',
+  '/api/handwriting/config',
   '/api/handwriting/confusables',
   '/api/handwriting/radicals',
   '/api/phrases',

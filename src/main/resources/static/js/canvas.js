@@ -1,3 +1,202 @@
+const INSTANT_ANIMATION_MODES = new Set(['instant', 'step', 'discrete']);
+const STROKE_HOLD_MS = 160;
+const FALLBACK_STROKE_HOLD_MS = 650;
+
+let defaultStrokeAnimationMode = 'smooth';
+let configLoadPromise = null;
+
+/**
+ * Normalizes a configured handwriting stroke animation mode to 'smooth' or 'instant'.
+ * @param {string | null | undefined} mode
+ * @returns {'smooth' | 'instant'}
+ */
+export function normalizeStrokeAnimationMode(mode) {
+  if (typeof mode !== 'string') {
+    return 'smooth';
+  }
+  const normalized = mode.trim().toLowerCase();
+  return INSTANT_ANIMATION_MODES.has(normalized) ? 'instant' : 'smooth';
+}
+
+/**
+ * Returns the currently cached default stroke animation mode.
+ * @returns {'smooth' | 'instant'}
+ */
+export function getDefaultStrokeAnimationMode() {
+  return defaultStrokeAnimationMode;
+}
+
+/**
+ * Updates the default stroke animation mode used by HanziCanvas instances without an override.
+ * @param {string | null | undefined} mode
+ */
+export function setDefaultStrokeAnimationMode(mode) {
+  defaultStrokeAnimationMode = normalizeStrokeAnimationMode(mode);
+}
+
+/**
+ * Loads server handwriting configuration once (unless forced) and caches the default animation mode.
+ * @param {boolean} [force]
+ * @returns {Promise<'smooth' | 'instant'>}
+ */
+export function loadHandwritingConfig(force = false) {
+  if (!force && configLoadPromise) {
+    return configLoadPromise;
+  }
+  if (typeof fetch !== 'function') {
+    return Promise.resolve(defaultStrokeAnimationMode);
+  }
+  configLoadPromise = fetch('/api/handwriting/config', { credentials: 'same-origin' })
+    .then(async (res) => {
+      if (!res.ok) {
+        return defaultStrokeAnimationMode;
+      }
+      const data = await res.json();
+      if (data && typeof data.strokeAnimationMode === 'string') {
+        defaultStrokeAnimationMode = normalizeStrokeAnimationMode(data.strokeAnimationMode);
+      } else if (data && data.smoothStrokeAnimation === false) {
+        defaultStrokeAnimationMode = 'instant';
+      } else if (data && data.smoothStrokeAnimation === true) {
+        defaultStrokeAnimationMode = 'smooth';
+      }
+      return defaultStrokeAnimationMode;
+    })
+    .catch(() => defaultStrokeAnimationMode);
+  return configLoadPromise;
+}
+
+/**
+ * Builds an extended median polyline with tangent start/end padding so a clipped brush covers
+ * the full calligraphy outline tips while preserving exact arc-length cumulative distances.
+ * @param {Array<{x: number, y: number}> | null | undefined} medianPoints
+ * @param {number} [startPad]
+ * @param {number} [endPad]
+ * @returns {{
+ *   points: Array<{x: number, y: number}>,
+ *   cumLengths: number[],
+ *   totalLength: number,
+ *   medianLength: number
+ * } | null}
+ */
+export function buildExtendedStrokePath(medianPoints, startPad = 56, endPad = 128) {
+  if (!Array.isArray(medianPoints) || medianPoints.length < 2) {
+    return null;
+  }
+  const deduped = [];
+  for (const pt of medianPoints) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      continue;
+    }
+    if (deduped.length === 0) {
+      deduped.push({ x: pt.x, y: pt.y });
+    } else {
+      const prev = deduped[deduped.length - 1];
+      if (Math.hypot(pt.x - prev.x, pt.y - prev.y) >= 0.01) {
+        deduped.push({ x: pt.x, y: pt.y });
+      }
+    }
+  }
+  if (deduped.length < 2) {
+    return null;
+  }
+
+  let medianLength = 0;
+  for (let i = 1; i < deduped.length; i += 1) {
+    medianLength += Math.hypot(deduped[i].x - deduped[i - 1].x, deduped[i].y - deduped[i - 1].y);
+  }
+
+  const first = deduped[0];
+  const second = deduped[1];
+  const startLen = Math.hypot(second.x - first.x, second.y - first.y);
+  const ux0 = (second.x - first.x) / startLen;
+  const uy0 = (second.y - first.y) / startLen;
+
+  const last = deduped[deduped.length - 1];
+  const prevLast = deduped[deduped.length - 2];
+  const endLen = Math.hypot(last.x - prevLast.x, last.y - prevLast.y);
+  const ux1 = (last.x - prevLast.x) / endLen;
+  const uy1 = (last.y - prevLast.y) / endLen;
+
+  const points = [
+    { x: first.x - ux0 * startPad, y: first.y - uy0 * startPad },
+    ...deduped,
+    { x: last.x + ux1 * endPad, y: last.y + uy1 * endPad },
+  ];
+
+  const cumLengths = [0];
+  let totalLength = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    totalLength += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y);
+    cumLengths.push(totalLength);
+  }
+
+  return {
+    points,
+    cumLengths,
+    totalLength,
+    medianLength,
+  };
+}
+
+/**
+ * Returns the prefix of a polyline path up to the requested cumulative arc length.
+ * @param {{ points: Array<{x: number, y: number}>, cumLengths: number[], totalLength: number } | null | undefined} pathData
+ * @param {number} targetDistance
+ * @returns {Array<{x: number, y: number}>}
+ */
+export function samplePolylineToDistance(pathData, targetDistance) {
+  if (!pathData || !Array.isArray(pathData.points) || pathData.points.length < 2 || targetDistance <= 0) {
+    return [];
+  }
+  if (targetDistance >= pathData.totalLength) {
+    return pathData.points.slice();
+  }
+  const result = [pathData.points[0]];
+  for (let i = 1; i < pathData.points.length; i += 1) {
+    const segStart = pathData.cumLengths[i - 1];
+    const segEnd = pathData.cumLengths[i];
+    if (segEnd <= targetDistance) {
+      result.push(pathData.points[i]);
+      if (segEnd === targetDistance) {
+        return result;
+      }
+    } else {
+      const segLen = segEnd - segStart;
+      const ratio = segLen > 0 ? (targetDistance - segStart) / segLen : 0;
+      const p0 = pathData.points[i - 1];
+      const p1 = pathData.points[i];
+      result.push({
+        x: p0.x + (p1.x - p0.x) * ratio,
+        y: p0.y + (p1.y - p0.y) * ratio,
+      });
+      return result;
+    }
+  }
+  return result;
+}
+
+/**
+ * Quadratic ease-in-out curve clamped to [0, 1].
+ * @param {number} t
+ * @returns {number}
+ */
+export function easeInOutQuad(t) {
+  const clamped = Math.max(0, Math.min(1, t));
+  return clamped < 0.5
+    ? 2 * clamped * clamped
+    : 1 - ((-2 * clamped + 2) ** 2) / 2;
+}
+
+/**
+ * Computes stroke draw duration in milliseconds scaled to canonical median length.
+ * @param {number} medianLength
+ * @returns {number}
+ */
+export function computeStrokeDrawDurationMs(medianLength) {
+  const safeLen = Number.isFinite(medianLength) && medianLength > 0 ? medianLength : 0;
+  return Math.round(Math.max(260, Math.min(720, 220 + safeLen * 0.55)));
+}
+
 /**
  * Interactive 1024x1024 Pointer-Events handwriting canvas controller tailored for
  * iPad (touch + Apple Pencil), iPhone, and desktop pointers.
@@ -7,7 +206,8 @@ export class HanziCanvas {
    * @param {HTMLCanvasElement} canvas
    * @param {{
    *   onStrokeComplete?: (strokeIndex: number, points: Array<{x:number,y:number}>) => void,
-   *   onPointerDown?: () => void
+   *   onPointerDown?: () => void,
+   *   strokeAnimationMode?: 'smooth' | 'instant'
    * }} [hooks]
    */
   constructor(canvas, hooks = {}) {
@@ -20,27 +220,57 @@ export class HanziCanvas {
     this.svgPaths = [];
     this.compiledPaths = [];
     this.medians = [];
+    this.compiledAnimationPaths = [];
     this.strokeComponents = [];
     this.colorByComponent = false;
     this.cachedPalette = null;
+    this.strokeAnimationModeOverride = hooks.strokeAnimationMode
+      ? normalizeStrokeAnimationMode(hooks.strokeAnimationMode)
+      : null;
 
     this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad' }
     this.activeStroke = null;
     this.activePointerId = null;
     this.animatingIndex = -1;
+    this.animProgress = 1;
     this.animTimer = null;
+    this.animFrameId = null;
+
+    if (typeof window !== 'undefined' && typeof fetch === 'function' && !configLoadPromise) {
+      loadHandwritingConfig();
+    }
 
     this.bindEvents();
     this.render();
   }
 
   /**
-   * Pre-compiles Make Me a Hanzi SVG path strings into reusable Path2D objects.
+   * Sets an instance-level stroke animation mode override, or clears it to inherit the default.
+   * @param {'smooth' | 'instant' | null | undefined} mode
+   */
+  setStrokeAnimationMode(mode) {
+    this.strokeAnimationModeOverride = mode === null || mode === undefined
+      ? null
+      : normalizeStrokeAnimationMode(mode);
+  }
+
+  /**
+   * Returns the effective stroke animation mode for this canvas instance.
+   * @returns {'smooth' | 'instant'}
+   */
+  getStrokeAnimationMode() {
+    return this.strokeAnimationModeOverride || defaultStrokeAnimationMode;
+  }
+
+  /**
+   * Pre-compiles Make Me a Hanzi SVG path strings into reusable Path2D objects and extended
+   * median animation paths.
    */
   compilePaths() {
     this.compiledPaths = typeof Path2D !== 'undefined'
       ? this.svgPaths.map((d) => new Path2D(d))
       : [];
+    this.compiledAnimationPaths = this.medians.map((m) => buildExtendedStrokePath(m));
   }
 
   /**
@@ -187,23 +417,83 @@ export class HanziCanvas {
   }
 
   /**
-   * Plays a step-by-step animation highlighting strokes 1..N in strict order.
+   * Plays a step-by-step animation of strokes 1..N in strict order using either smooth
+   * directional stroke fill (default) or instant whole-stroke highlighting.
    */
   playStrokeOrderAnimation() {
     this.stopAnimation();
     if (this.svgPaths.length === 0) {
       return;
     }
+    if (this.compiledPaths.length !== this.svgPaths.length
+      || this.compiledAnimationPaths.length !== this.medians.length) {
+      this.compilePaths();
+    }
+
+    const useSmooth = this.getStrokeAnimationMode() === 'smooth'
+      && typeof window.requestAnimationFrame === 'function';
+    if (!useSmooth) {
+      this.animatingIndex = 0;
+      this.animProgress = 1;
+      this.render();
+      this.animTimer = window.setInterval(() => {
+        this.animatingIndex += 1;
+        if (this.animatingIndex >= this.svgPaths.length) {
+          this.stopAnimation();
+        } else {
+          this.render();
+        }
+      }, FALLBACK_STROKE_HOLD_MS);
+      return;
+    }
+
     this.animatingIndex = 0;
-    this.render();
-    this.animTimer = window.setInterval(() => {
-      this.animatingIndex += 1;
-      if (this.animatingIndex >= this.svgPaths.length) {
+    this.animProgress = 0;
+    let strokeStartTime = null;
+    let holdRendered = false;
+
+    const tick = (timestamp) => {
+      if (this.animatingIndex < 0 || !this.canvas.isConnected) {
         this.stopAnimation();
-      } else {
+        return;
+      }
+      const now = Number.isFinite(timestamp) ? timestamp : performance.now();
+      if (strokeStartTime === null) {
+        strokeStartTime = now;
+      }
+      const elapsed = Math.max(0, now - strokeStartTime);
+      const animPath = this.compiledAnimationPaths[this.animatingIndex];
+      const drawDurationMs = animPath ? computeStrokeDrawDurationMs(animPath.medianLength) : 0;
+      const totalStrokeMs = animPath ? drawDurationMs + STROKE_HOLD_MS : FALLBACK_STROKE_HOLD_MS;
+
+      if (elapsed >= totalStrokeMs) {
+        this.animatingIndex += 1;
+        if (this.animatingIndex >= this.svgPaths.length) {
+          this.stopAnimation();
+          return;
+        }
+        strokeStartTime = now;
+        holdRendered = false;
+        this.animProgress = this.compiledAnimationPaths[this.animatingIndex] ? 0 : 1;
+        this.render();
+      } else if (animPath && elapsed < drawDurationMs) {
+        this.animProgress = easeInOutQuad(elapsed / drawDurationMs);
+        holdRendered = false;
+        this.render();
+      } else if (!holdRendered) {
+        this.animProgress = 1;
+        holdRendered = true;
         this.render();
       }
-    }, 650);
+
+      this.animFrameId = window.requestAnimationFrame(tick);
+    };
+
+    const initialPath = this.compiledAnimationPaths[0];
+    this.animProgress = initialPath ? 0 : 1;
+    holdRendered = !initialPath;
+    this.render();
+    this.animFrameId = window.requestAnimationFrame(tick);
   }
 
   /**
@@ -214,7 +504,14 @@ export class HanziCanvas {
       window.clearInterval(this.animTimer);
       this.animTimer = null;
     }
+    if (this.animFrameId !== null) {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(this.animFrameId);
+      }
+      this.animFrameId = null;
+    }
     this.animatingIndex = -1;
+    this.animProgress = 1;
     this.render();
   }
 
@@ -433,7 +730,8 @@ export class HanziCanvas {
     if (this.svgPaths.length === 0) {
       return;
     }
-    if (this.compiledPaths.length !== this.svgPaths.length) {
+    if (this.compiledPaths.length !== this.svgPaths.length
+      || this.compiledAnimationPaths.length !== this.medians.length) {
       this.compilePaths();
     }
     const resolveComponentColor = (strokeIdx) => {
@@ -446,6 +744,11 @@ export class HanziCanvas {
       }
       return palette.compColors[compIdx % palette.compColors.length];
     };
+    const isSmoothInProgress = this.animatingIndex >= 0
+      && this.getStrokeAnimationMode() === 'smooth'
+      && this.animProgress < 1
+      && Boolean(this.compiledAnimationPaths[this.animatingIndex]);
+
     ctx.save();
     // Make Me a Hanzi coordinates are Y-up with baseline y=900
     ctx.translate(0, 900);
@@ -456,7 +759,13 @@ export class HanziCanvas {
         const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
         const compColor = resolveComponentColor(i);
         if (i === this.animatingIndex) {
-          ctx.fillStyle = palette.guideAnim;
+          if (isSmoothInProgress) {
+            ctx.fillStyle = i < this.strokes.length
+              ? palette.guideDone
+              : (compColor || palette.guide);
+          } else {
+            ctx.fillStyle = palette.guideAnim;
+          }
         } else if (i < this.strokes.length) {
           ctx.fillStyle = palette.guideDone;
         } else if (compColor) {
@@ -472,13 +781,22 @@ export class HanziCanvas {
       for (let i = 0; i <= this.animatingIndex && i < this.svgPaths.length; i++) {
         const path = this.compiledPaths[i] || new Path2D(this.svgPaths[i]);
         const compColor = resolveComponentColor(i);
-        ctx.fillStyle = i === this.animatingIndex
-          ? palette.guideAnim
-          : (compColor || palette.guideStatic);
-        ctx.fill(path);
+        if (i === this.animatingIndex) {
+          if (!isSmoothInProgress) {
+            ctx.fillStyle = palette.guideAnim;
+            ctx.fill(path);
+          }
+        } else {
+          ctx.fillStyle = compColor || palette.guideStatic;
+          ctx.fill(path);
+        }
       }
     }
     ctx.restore();
+
+    if (isSmoothInProgress) {
+      this.drawSmoothAnimatedStroke(ctx, this.animatingIndex, this.animProgress, palette);
+    }
 
     // Draw stroke start dot for next expected stroke in Guided mode
     const nextIdx = this.animatingIndex >= 0 ? this.animatingIndex : this.strokes.length;
@@ -506,6 +824,44 @@ export class HanziCanvas {
       ctx.stroke();
       ctx.restore();
     }
+  }
+
+  /**
+   * Progressively strokes the active animation highlight along its median direction, clipped to
+   * the stroke's exact Make Me a Hanzi calligraphy outline.
+   * @param {CanvasRenderingContext2D} ctx
+   * @param {number} strokeIndex
+   * @param {number} progress
+   * @param {Record<string, string>} palette
+   */
+  drawSmoothAnimatedStroke(ctx, strokeIndex, progress, palette) {
+    const path = this.compiledPaths[strokeIndex] || new Path2D(this.svgPaths[strokeIndex]);
+    const animPath = this.compiledAnimationPaths[strokeIndex];
+    if (!path || !animPath || progress <= 0) {
+      return;
+    }
+    const pts = samplePolylineToDistance(animPath, animPath.totalLength * Math.min(1, progress));
+    if (pts.length < 2) {
+      return;
+    }
+    ctx.save();
+    ctx.translate(0, 900);
+    ctx.scale(1, -1);
+    ctx.clip(path);
+    ctx.scale(1, -1);
+    ctx.translate(0, -900);
+
+    ctx.strokeStyle = palette.guideAnim;
+    ctx.lineWidth = 200;
+    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(pts[0].x, pts[0].y);
+    for (let j = 1; j < pts.length; j += 1) {
+      ctx.lineTo(pts[j].x, pts[j].y);
+    }
+    ctx.stroke();
+    ctx.restore();
   }
 
   /**
