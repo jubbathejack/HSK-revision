@@ -341,10 +341,22 @@ export function createSpeechPracticeWidget(el, opts) {
     type: 'button',
     className: 'btn-record',
   }, ['● Speak & Check']);
+  const nativeBtn = opts.audioClipKey
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+    }, ['▶ Native'])
+    : null;
   const replayBtn = el('button', {
     type: 'button',
     className: 'btn secondary small hidden',
   }, ['▶ My Recording']);
+  const abBtn = opts.audioClipKey
+    ? el('button', {
+      type: 'button',
+      className: 'btn secondary small hidden',
+    }, ['⇄ A/B Compare'])
+    : null;
   const saveRefBtn = allowSaveReference
     ? el('button', {
       type: 'button',
@@ -359,7 +371,13 @@ export function createSpeechPracticeWidget(el, opts) {
   });
 
   controlsRow.appendChild(recordBtn);
+  if (nativeBtn) {
+    controlsRow.appendChild(nativeBtn);
+  }
   controlsRow.appendChild(replayBtn);
+  if (abBtn) {
+    controlsRow.appendChild(abBtn);
+  }
   if (saveRefBtn) {
     controlsRow.appendChild(saveRefBtn);
   }
@@ -376,9 +394,14 @@ export function createSpeechPracticeWidget(el, opts) {
   let localAudio = null;
   let localBlobUrl = null;
   let localWavBlob = null;
+  let abTimer = null;
   let busy = false;
 
   const stopLocalPlayback = () => {
+    if (abTimer !== null) {
+      window.clearTimeout(abTimer);
+      abTimer = null;
+    }
     if (localAudio) {
       localAudio.pause();
       localAudio = null;
@@ -393,6 +416,9 @@ export function createSpeechPracticeWidget(el, opts) {
     }
     localWavBlob = null;
     replayBtn.classList.add('hidden');
+    if (abBtn) {
+      abBtn.classList.add('hidden');
+    }
     if (saveRefBtn) {
       saveRefBtn.classList.add('hidden');
       saveRefBtn.disabled = false;
@@ -400,12 +426,43 @@ export function createSpeechPracticeWidget(el, opts) {
     }
   };
 
+  if (nativeBtn && opts.audioClipKey) {
+    nativeBtn.addEventListener('click', () => {
+      stopLocalPlayback();
+      localAudio = new Audio(`/api/audio/${encodeURIComponent(opts.audioClipKey)}`);
+      localAudio.play().catch(() => {});
+    });
+  }
+
   replayBtn.addEventListener('click', () => {
     if (!localBlobUrl) return;
     stopLocalPlayback();
     localAudio = new Audio(localBlobUrl);
     localAudio.play().catch(() => {});
   });
+
+  if (abBtn && opts.audioClipKey) {
+    abBtn.addEventListener('click', () => {
+      if (!localBlobUrl) return;
+      stopLocalPlayback();
+      const nativeClip = new Audio(`/api/audio/${encodeURIComponent(opts.audioClipKey)}`);
+      localAudio = nativeClip;
+      nativeClip.addEventListener('ended', () => {
+        abTimer = window.setTimeout(() => {
+          abTimer = null;
+          if (!localBlobUrl) return;
+          localAudio = new Audio(localBlobUrl);
+          localAudio.play().catch(() => {});
+        }, 400);
+      }, { once: true });
+      nativeClip.play().catch(() => {
+        if (localBlobUrl) {
+          localAudio = new Audio(localBlobUrl);
+          localAudio.play().catch(() => {});
+        }
+      });
+    });
+  }
 
   if (saveRefBtn) {
     saveRefBtn.addEventListener('click', async () => {
@@ -460,6 +517,9 @@ export function createSpeechPracticeWidget(el, opts) {
       localWavBlob = wavBlob;
       localBlobUrl = URL.createObjectURL(wavBlob);
       replayBtn.classList.remove('hidden');
+      if (abBtn) {
+        abBtn.classList.remove('hidden');
+      }
       if (saveRefBtn) {
         saveRefBtn.classList.remove('hidden');
         saveRefBtn.disabled = false;
@@ -613,8 +673,11 @@ function renderEvaluationResult(el, container, res) {
     drawPitchContours(pitchCanvas, res.syllables);
 
     if (res.syllables.some((s) => s.referencePitchContour?.length >= 2)) {
+      const hasNative = res.syllables.some((s) => s.referenceSource === 'phrase' || s.referenceSource === 'profile');
       container.appendChild(el('div', { className: 'muted pitch-legend' }, [
-        'Solid: your pitch · Dashed: native reference',
+        hasNative
+          ? 'Solid: your pitch · Dashed: native reference'
+          : 'Solid: your pitch · Dashed: canonical tone target (5 High · 3 Mid · 1 Low)',
       ]));
     }
   }
@@ -635,8 +698,30 @@ if (typeof window !== 'undefined') {
 }
 
 /**
- * Draws Chao 1–5 pitch contours onto a canvas element, optionally overlaying dashed native
- * reference contours behind the learner's curve.
+ * Draws a smooth quadratic curve connecting normalized pitch points.
+ * @param {CanvasRenderingContext2D} ctx
+ * @param {Array<{x: number, y: number}>} pts
+ */
+function traceSmoothLine(ctx, pts) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0].x, pts[0].y);
+  if (pts.length === 2) {
+    ctx.lineTo(pts[1].x, pts[1].y);
+    return;
+  }
+  for (let i = 1; i < pts.length - 1; i++) {
+    const mx = (pts[i].x + pts[i + 1].x) / 2;
+    const my = (pts[i].y + pts[i + 1].y) / 2;
+    ctx.quadraticCurveTo(pts[i].x, pts[i].y, mx, my);
+  }
+  const last = pts[pts.length - 1];
+  ctx.lineTo(last.x, last.y);
+}
+
+/**
+ * Draws Chao 1–5 pitch contours onto a DPR-scaled Retina canvas, overlaying dashed canonical
+ * or native reference contours behind the learner's curve.
  * @param {HTMLCanvasElement} canvas
  * @param {Array<{pitchContour?: Array<{timeFraction: number, chaoValue: number}>, referencePitchContour?: Array<{timeFraction: number, chaoValue: number}>, toneCorrect?: boolean}>} syllables
  */
@@ -644,6 +729,16 @@ export function drawPitchContours(canvas, syllables) {
   const ctx = canvas.getContext('2d');
   if (!ctx || !syllables.length) return;
   activePitchCanvases.set(canvas, syllables);
+
+  const dpr = Math.min(3, Math.max(1, window.devicePixelRatio || 1));
+  const logicalW = 360;
+  const logicalH = 120;
+  if (canvas.width !== Math.round(logicalW * dpr) || canvas.height !== Math.round(logicalH * dpr)) {
+    canvas.width = Math.round(logicalW * dpr);
+    canvas.height = Math.round(logicalH * dpr);
+  }
+  ctx.save();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
   const styles = window.getComputedStyle ? window.getComputedStyle(canvas) : null;
   const pick = (name, fallback) => {
@@ -656,26 +751,27 @@ export function drawPitchContours(canvas, syllables) {
   const okColor = pick('--pitch-ok', '#216e43');
   const badColor = pick('--pitch-bad', '#b42b23');
 
-  const w = canvas.width;
-  const h = canvas.height;
+  const w = logicalW;
+  const h = logicalH;
   ctx.clearRect(0, 0, w, h);
 
-  const padX = 24;
-  const padY = 12;
-  const plotW = w - padX * 2;
+  const padX = 34;
+  const padY = 14;
+  const plotW = w - padX - 16;
   const plotH = h - padY * 2;
 
   ctx.strokeStyle = gridColor;
   ctx.lineWidth = 1;
   ctx.font = '10px sans-serif';
   ctx.fillStyle = labelColor;
+  const guideLabels = { 5: '5 Hi', 4: '4', 3: '3 Mid', 2: '2', 1: '1 Lo' };
   for (let chao = 1; chao <= 5; chao++) {
     const y = padY + plotH - ((chao - 1) / 4) * plotH;
     ctx.beginPath();
     ctx.moveTo(padX, y);
-    ctx.lineTo(w - padX, y);
+    ctx.lineTo(w - 16, y);
     ctx.stroke();
-    ctx.fillText(String(chao), 6, y + 3);
+    ctx.fillText(guideLabels[chao], 4, y + 3);
   }
 
   const slotW = plotW / syllables.length;
@@ -688,14 +784,11 @@ export function drawPitchContours(canvas, syllables) {
       ctx.save();
       ctx.setLineDash([4, 3]);
       ctx.strokeStyle = refColor;
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      refPts.forEach((pt, pIdx) => {
-        const px = x0 + pt.timeFraction * xSpan;
-        const py = padY + plotH - ((pt.chaoValue - 1) / 4) * plotH;
-        if (pIdx === 0) ctx.moveTo(px, py);
-        else ctx.lineTo(px, py);
-      });
+      ctx.lineWidth = 1.9;
+      traceSmoothLine(ctx, refPts.map((pt) => ({
+        x: x0 + pt.timeFraction * xSpan,
+        y: padY + plotH - ((pt.chaoValue - 1) / 4) * plotH,
+      })));
       ctx.stroke();
       ctx.restore();
     }
@@ -704,14 +797,12 @@ export function drawPitchContours(canvas, syllables) {
     if (pts.length < 2) return;
 
     ctx.strokeStyle = syl.toneCorrect ? okColor : badColor;
-    ctx.lineWidth = 2.5;
-    ctx.beginPath();
-    pts.forEach((pt, pIdx) => {
-      const px = x0 + pt.timeFraction * xSpan;
-      const py = padY + plotH - ((pt.chaoValue - 1) / 4) * plotH;
-      if (pIdx === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
+    ctx.lineWidth = 2.6;
+    traceSmoothLine(ctx, pts.map((pt) => ({
+      x: x0 + pt.timeFraction * xSpan,
+      y: padY + plotH - ((pt.chaoValue - 1) / 4) * plotH,
+    })));
     ctx.stroke();
   });
+  ctx.restore();
 }

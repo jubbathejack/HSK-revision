@@ -138,7 +138,20 @@ public class SrsController {
     }
 
     /**
-     * Buries a card until tomorrow (UTC) so it is skipped for the rest of today's sessions.
+     * Undoes the active profile's most recent flashcard review, restoring its previous schedule,
+     * removing the review log entry, and unburying siblings buried by that review.
+     *
+     * @return restored card summary or HTTP 404 when no undo snapshot is available
+     */
+    @PostMapping("/review/undo")
+    public ResponseEntity<SrsModels.UndoReviewResponse> undoLastReview() {
+        return srsService.undoLastReview()
+                .map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.notFound().build());
+    }
+
+    /**
+     * Buries a card until tomorrow (logical study day) so it is skipped for the rest of today's sessions.
      *
      * @param cardId card primary key
      * @return updated card status or HTTP 404 if card ID does not exist in active profile
@@ -194,10 +207,12 @@ public class SrsController {
 
     /**
      * Lists enrolled flashcards filtered by management category ({@code all}, {@code leeches},
-     * {@code suspended}, or {@code buried}) for the active profile.
+     * {@code suspended}, or {@code buried}), optional keyword query, and sort mode.
      *
      * @param filter category filter
      * @param level HSK level filter ({@code 0} for all)
+     * @param q optional keyword query matching simplified Hanzi, pinyin, or definition
+     * @param sort optional sort mode ({@code lapses}, {@code difficulty}, {@code due}, or {@code alpha})
      * @param limit page size ({@code 1..200})
      * @param offset zero-based pagination offset
      * @return paginated managed cards response
@@ -206,9 +221,11 @@ public class SrsController {
     public CardManageListResponse manageCards(
             @RequestParam(defaultValue = "all") @Size(max = 20) String filter,
             @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level,
+            @RequestParam(defaultValue = "") @Size(max = 100) String q,
+            @RequestParam(defaultValue = "") @Size(max = 20) String sort,
             @RequestParam(defaultValue = "50") @Min(1) @Max(200) int limit,
             @RequestParam(defaultValue = "0") @Min(0) int offset) {
-        return srsService.listManagedCards(filter, level, limit, offset);
+        return srsService.listManagedCards(filter, level, q, sort, limit, offset);
     }
 
     /**

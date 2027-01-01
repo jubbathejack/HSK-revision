@@ -211,6 +211,7 @@ public class ReaderService {
                 continue;
             }
             int hskWordCount = 0;
+            int nonHskUnknownCount = 0;
             Map<Long, HskLexiconEntry> unknownHsk = new LinkedHashMap<>();
             for (String tok : phraseTokens) {
                 if (!containsHan(tok)) {
@@ -218,6 +219,7 @@ public class ReaderService {
                 }
                 HskLexiconEntry entry = cache.hskLexicon().get(tok);
                 if (entry == null) {
+                    nonHskUnknownCount++;
                     continue;
                 }
                 hskWordCount++;
@@ -225,7 +227,7 @@ public class ReaderService {
                     unknownHsk.putIfAbsent(entry.id(), entry);
                 }
             }
-            if (hskWordCount < 3) {
+            if (hskWordCount < 3 || nonHskUnknownCount > 0) {
                 continue;
             }
             if (unknownHsk.size() == 1) {
@@ -269,7 +271,8 @@ public class ReaderService {
 
     /**
      * Partitions segmented reader tokens on sentence boundaries ({@code 。！？\n}) and returns
-     * sentences containing at least 3 HSK word tokens and exactly 1 unseen HSK word.
+     * sentences containing at least 3 HSK word tokens, zero unknown non-HSK CJK tokens, and
+     * exactly 1 unseen HSK word.
      *
      * @param tokens ordered segmented reader tokens
      * @return list of {@code i+1} sentence DTOs
@@ -278,6 +281,7 @@ public class ReaderService {
         List<IPlusOneSentenceDto> results = new ArrayList<>();
         StringBuilder sentenceBuf = new StringBuilder();
         int hskWordCount = 0;
+        int nonHskUnknownCount = 0;
         Map<Long, ReaderTokenDto> unknownHsk = new LinkedHashMap<>();
 
         for (ReaderTokenDto tok : tokens) {
@@ -292,9 +296,10 @@ public class ReaderService {
                         } else {
                             sentenceBuf.append(text, start, i);
                         }
-                        flushIPlusOneSentence(sentenceBuf, hskWordCount, unknownHsk, results);
+                        flushIPlusOneSentence(sentenceBuf, hskWordCount, nonHskUnknownCount, unknownHsk, results);
                         sentenceBuf.setLength(0);
                         hskWordCount = 0;
+                        nonHskUnknownCount = 0;
                         unknownHsk.clear();
                         start = i + 1;
                     }
@@ -310,27 +315,32 @@ public class ReaderService {
                 if ("unseen".equals(tok.srsStatus())) {
                     unknownHsk.putIfAbsent(tok.entryId(), tok);
                 }
+            } else {
+                nonHskUnknownCount++;
             }
         }
-        flushIPlusOneSentence(sentenceBuf, hskWordCount, unknownHsk, results);
+        flushIPlusOneSentence(sentenceBuf, hskWordCount, nonHskUnknownCount, unknownHsk, results);
         return List.copyOf(results);
     }
 
     /**
      * Evaluates a completed sentence buffer and appends it to {@code results} when it qualifies as
-     * an {@code i+1} sentence ({@code hskWordCount >= 3} and {@code unknownHsk.size() == 1}).
+     * an {@code i+1} sentence ({@code hskWordCount >= 3}, {@code nonHskUnknownCount == 0}, and
+     * {@code unknownHsk.size() == 1}).
      *
      * @param buf accumulated sentence text
      * @param hskWordCount count of HSK word tokens in the sentence
+     * @param nonHskUnknownCount count of unknown non-HSK CJK tokens in the sentence
      * @param unknownHsk distinct unseen HSK tokens keyed by {@code entryId}
      * @param results output list updated in place
      */
     private void flushIPlusOneSentence(
             StringBuilder buf,
             int hskWordCount,
+            int nonHskUnknownCount,
             Map<Long, ReaderTokenDto> unknownHsk,
             List<IPlusOneSentenceDto> results) {
-        if (hskWordCount < 3 || unknownHsk.size() != 1) {
+        if (hskWordCount < 3 || nonHskUnknownCount > 0 || unknownHsk.size() != 1) {
             return;
         }
         String sentence = buf.toString().trim();

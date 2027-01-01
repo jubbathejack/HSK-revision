@@ -233,6 +233,13 @@ public class ToneAnalyzer {
             boolean baselineCorrect = baselineScore >= 0.65;
             String feedback = buildToneFeedback(expectedSpokenTone, baselineDetectedTone, baselineCorrect,
                     isFinalSyllable);
+            ToneCategory category = ToneCategory.from(expectedSpokenTone, isFinalSyllable);
+            List<double[]> templates = category != null ? CANONICAL_TEMPLATES.getOrDefault(category, List.of()) : List.of();
+            if (!templates.isEmpty()) {
+                List<PitchPointDto> canonicalContour = ReferenceContour.toPitchPoints(templates.get(0));
+                return new SyllableToneResult(baselineDetectedTone, round3(baselineScore), baselineCorrect, contour,
+                        feedback, canonicalContour, "canonical");
+            }
             return new SyllableToneResult(baselineDetectedTone, round3(baselineScore), baselineCorrect, contour,
                     feedback, List.of(), "none");
         }

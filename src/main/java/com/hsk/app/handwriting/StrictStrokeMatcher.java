@@ -58,7 +58,8 @@ public class StrictStrokeMatcher {
     }
 
     /**
-     * Evaluates a single user stroke strictly against canonical stroke {@code strokeIndex}.
+     * Evaluates a single user stroke strictly against canonical stroke {@code strokeIndex} using
+     * {@code guided} tolerance.
      *
      * @param strokeIndex zero-based expected stroke index
      * @param userPoints captured points for the user's stroke
@@ -69,11 +70,30 @@ public class StrictStrokeMatcher {
             int strokeIndex,
             List<PointDto> userPoints,
             List<List<PointDto>> canonicalMedians) {
+        return checkSingleStroke(strokeIndex, userPoints, canonicalMedians, "guided");
+    }
+
+    /**
+     * Evaluates a single user stroke strictly against canonical stroke {@code strokeIndex} using
+     * the requested practice mode tolerance ({@code guided} or {@code freehand}).
+     *
+     * @param strokeIndex zero-based expected stroke index
+     * @param userPoints captured points for the user's stroke
+     * @param canonicalMedians canonical median polylines for the target character
+     * @param mode practice mode ({@code guided} or {@code freehand})
+     * @return single-stroke validation response including optional centroid nudge offsets
+     */
+    public StrokeCheckResponse checkSingleStroke(
+            int strokeIndex,
+            List<PointDto> userPoints,
+            List<List<PointDto>> canonicalMedians,
+            String mode) {
         if (strokeIndex < 0 || strokeIndex >= canonicalMedians.size()) {
             return new StrokeCheckResponse(false, strokeIndex, 0.0,
                     "extra_stroke", "All expected strokes for this character are already complete.");
         }
-        StrokeEval eval = evaluateStroke(userPoints, canonicalMedians.get(strokeIndex), GUIDED_MAX_MEAN_DISTANCE);
+        double maxDist = "freehand".equals(mode) ? FREEHAND_MAX_MEAN_DISTANCE : GUIDED_MAX_MEAN_DISTANCE;
+        StrokeEval eval = evaluateStroke(userPoints, canonicalMedians.get(strokeIndex), maxDist);
         String message = switch (eval.reason()) {
             case "ok" -> "Stroke " + (strokeIndex + 1) + " matched.";
             case "wrong_direction" -> "Stroke " + (strokeIndex + 1)
@@ -83,11 +103,15 @@ public class StrictStrokeMatcher {
             default -> "Stroke " + (strokeIndex + 1)
                     + " did not match expected stroke order/position.";
         };
-        return new StrokeCheckResponse(eval.matched(), strokeIndex, eval.score(), eval.reason(), message);
+        return new StrokeCheckResponse(
+                eval.matched(), strokeIndex, eval.score(), eval.reason(), message, eval.hintDx(), eval.hintDy());
     }
 
     /**
      * Evaluates a complete multi-stroke drawing strictly in stroke order {@code 0..N-1}.
+     * In {@code freehand} mode, a soft bounding-box normalization (scale clamped to {@code [0.65, 1.55]},
+     * translation clamped to {@code <= 220px}) is applied so neatly proportioned smaller or slightly
+     * shifted characters are graded fairly without relaxing strict order or direction checks.
      *
      * @param character target character
      * @param mode practice mode ({@code guided} or {@code freehand})
@@ -102,7 +126,13 @@ public class StrictStrokeMatcher {
             List<List<PointDto>> canonicalMedians) {
         int expectedCount = canonicalMedians.size();
         int actualCount = userStrokes.size();
-        double maxDist = "guided".equals(mode) ? GUIDED_MAX_MEAN_DISTANCE : FREEHAND_MAX_MEAN_DISTANCE;
+        boolean freehand = !"guided".equals(mode);
+        double maxDist = freehand ? FREEHAND_MAX_MEAN_DISTANCE : GUIDED_MAX_MEAN_DISTANCE;
+
+        List<List<PointDto>> evalStrokes = userStrokes;
+        if (freehand && expectedCount == actualCount && expectedCount >= 2) {
+            evalStrokes = softNormalizeStrokes(userStrokes, canonicalMedians);
+        }
 
         int overlap = Math.min(expectedCount, actualCount);
         List<StrokeFeedback> feedbacks = new ArrayList<>(Math.max(expectedCount, actualCount));
@@ -110,10 +140,17 @@ public class StrictStrokeMatcher {
         boolean allMatched = (expectedCount == actualCount);
 
         for (int i = 0; i < overlap; i++) {
-            StrokeEval eval = evaluateStroke(userStrokes.get(i), canonicalMedians.get(i), maxDist);
-            feedbacks.add(new StrokeFeedback(i, eval.matched(), eval.score(), eval.reason()));
-            scoreSum += eval.score();
-            if (!eval.matched()) {
+            StrokeEval rawEval = evaluateStroke(userStrokes.get(i), canonicalMedians.get(i), maxDist);
+            StrokeEval chosen = rawEval;
+            if (evalStrokes != userStrokes) {
+                StrokeEval normEval = evaluateStroke(evalStrokes.get(i), canonicalMedians.get(i), maxDist);
+                if (normEval.matched() && (!rawEval.matched() || normEval.score() > rawEval.score())) {
+                    chosen = normEval;
+                }
+            }
+            feedbacks.add(new StrokeFeedback(i, chosen.matched(), chosen.score(), chosen.reason()));
+            scoreSum += chosen.score();
+            if (!chosen.matched()) {
                 allMatched = false;
             }
         }
@@ -154,30 +191,93 @@ public class StrictStrokeMatcher {
     }
 
     /**
-     * Evaluates one user stroke against one canonical median polyline.
+     * Applies a soft clamped scale and translation alignment mapping a user's multi-stroke drawing
+     * bounding box toward the canonical character bounding box without warping aspect ratios.
+     *
+     * @param userStrokes raw user strokes
+     * @param canonicalMedians canonical reference strokes
+     * @return softly normalized strokes, or the original list when drawing bounds are too tiny
+     */
+    private List<List<PointDto>> softNormalizeStrokes(
+            List<List<PointDto>> userStrokes,
+            List<List<PointDto>> canonicalMedians) {
+        BBox userBox = computeBoundingBox(userStrokes);
+        BBox canonBox = computeBoundingBox(canonicalMedians);
+        if (userBox == null || canonBox == null) {
+            return userStrokes;
+        }
+        double userSpan = Math.max(userBox.width(), userBox.height());
+        double canonSpan = Math.max(canonBox.width(), canonBox.height());
+        if (userSpan < 180.0 || canonSpan < 180.0) {
+            return userStrokes;
+        }
+        double scale = Math.clamp(canonSpan / userSpan, 0.65, 1.55);
+        double clampedShiftX = Math.clamp(canonBox.centerX() - userBox.centerX(), -220.0, 220.0);
+        double clampedShiftY = Math.clamp(canonBox.centerY() - userBox.centerY(), -220.0, 220.0);
+
+        List<List<PointDto>> normalized = new ArrayList<>(userStrokes.size());
+        for (List<PointDto> stroke : userStrokes) {
+            List<PointDto> pts = new ArrayList<>(stroke.size());
+            for (PointDto p : stroke) {
+                double nx = userBox.centerX() + clampedShiftX + (p.x() - userBox.centerX()) * scale;
+                double ny = userBox.centerY() + clampedShiftY + (p.y() - userBox.centerY()) * scale;
+                pts.add(new PointDto(nx, ny));
+            }
+            normalized.add(pts);
+        }
+        return normalized;
+    }
+
+    /**
+     * Computes the axis-aligned bounding box spanning all points in a collection of strokes.
+     *
+     * @param strokes collection of polylines
+     * @return bounding box, or {@code null} if no points exist
+     */
+    private BBox computeBoundingBox(List<List<PointDto>> strokes) {
+        double minX = Double.POSITIVE_INFINITY;
+        double minY = Double.POSITIVE_INFINITY;
+        double maxX = Double.NEGATIVE_INFINITY;
+        double maxY = Double.NEGATIVE_INFINITY;
+        boolean found = false;
+        for (List<PointDto> stroke : strokes) {
+            for (PointDto p : stroke) {
+                found = true;
+                minX = Math.min(minX, p.x());
+                minY = Math.min(minY, p.y());
+                maxX = Math.max(maxX, p.x());
+                maxY = Math.max(maxY, p.y());
+            }
+        }
+        return found ? new BBox(minX, minY, maxX, maxY) : null;
+    }
+
+    /**
+     * Evaluates one user stroke against one canonical median polyline using corner-aware segment
+     * direction checks.
      *
      * @param rawUser raw user points
      * @param rawCanonical canonical median points
      * @param maxMeanDistance maximum permissible mean point distance
-     * @return internal evaluation metrics
+     * @return internal evaluation metrics including optional position hint offset
      */
     private StrokeEval evaluateStroke(
             List<PointDto> rawUser,
             List<PointDto> rawCanonical,
             double maxMeanDistance) {
         if (rawUser == null || rawUser.size() < 2 || rawCanonical == null || rawCanonical.size() < 2) {
-            return new StrokeEval(false, 0.0, "too_short");
+            return new StrokeEval(false, 0.0, "too_short", null, null);
         }
 
         double userLength = pathLength(rawUser);
         double canonLength = pathLength(rawCanonical);
         if (canonLength < 1.0) {
-            return new StrokeEval(false, 0.0, "invalid_canonical");
+            return new StrokeEval(false, 0.0, "invalid_canonical", null, null);
         }
 
         double lengthRatio = userLength / canonLength;
         if (lengthRatio < MIN_LENGTH_RATIO || lengthRatio > MAX_LENGTH_RATIO) {
-            return new StrokeEval(false, 0.15, "wrong_length");
+            return new StrokeEval(false, 0.15, "wrong_length", null, null);
         }
 
         List<PointDto> user = resample(rawUser, RESAMPLE_POINTS);
@@ -186,19 +286,24 @@ public class StrictStrokeMatcher {
         double dirCos = directionCosine(user.get(0), user.get(user.size() - 1),
                 canon.get(0), canon.get(canon.size() - 1));
 
-        // For short/bent strokes where overall start->end is tiny, check half-stroke directions too
+        // For short/bent strokes where overall start->end is tiny, check segment directions too.
         double endToEndCanon = distance(canon.get(0), canon.get(canon.size() - 1));
         if (endToEndCanon > 40.0 && dirCos < MIN_DIRECTION_COSINE) {
-            return new StrokeEval(false, Math.max(0.0, dirCos * 0.4), "wrong_direction");
+            return new StrokeEval(false, Math.max(0.0, dirCos * 0.4), "wrong_direction", null, null);
         }
 
-        // Also check first-half direction vs second-half direction for L-shaped/hooked strokes
-        int mid = RESAMPLE_POINTS / 2;
-        double firstHalfCos = directionCosine(user.get(0), user.get(mid), canon.get(0), canon.get(mid));
+        // Split bent/hooked strokes at their dominant turning point instead of rigid 50% midpoint.
+        int canonCorner = findTurningPointIndex(canon);
+        int userCorner = findTurningPointIndex(user);
+        int splitCanon = canonCorner >= 0 ? canonCorner : RESAMPLE_POINTS / 2;
+        int splitUser = canonCorner >= 0 ? (userCorner >= 0 ? userCorner : splitCanon) : RESAMPLE_POINTS / 2;
+        double firstHalfCos = directionCosine(
+                user.get(0), user.get(splitUser), canon.get(0), canon.get(splitCanon));
         double secondHalfCos = directionCosine(
-                user.get(mid), user.get(user.size() - 1), canon.get(mid), canon.get(canon.size() - 1));
+                user.get(splitUser), user.get(user.size() - 1),
+                canon.get(splitCanon), canon.get(canon.size() - 1));
         if (firstHalfCos < -0.15 || secondHalfCos < -0.15) {
-            return new StrokeEval(false, 0.25, "wrong_direction");
+            return new StrokeEval(false, 0.25, "wrong_direction", null, null);
         }
 
         double distSum = 0.0;
@@ -213,9 +318,53 @@ public class StrictStrokeMatcher {
         double roundedScore = Math.round(normalizedScore * 1000.0) / 1000.0;
 
         if (meanDist > maxMeanDistance || startDist > MAX_ENDPOINT_DISTANCE || endDist > MAX_ENDPOINT_DISTANCE) {
-            return new StrokeEval(false, roundedScore, "wrong_position");
+            PointDto uCenter = centroid(user);
+            PointDto cCenter = centroid(canon);
+            double hintDx = Math.round((cCenter.x() - uCenter.x()) * 10.0) / 10.0;
+            double hintDy = Math.round((cCenter.y() - uCenter.y()) * 10.0) / 10.0;
+            return new StrokeEval(false, roundedScore, "wrong_position", hintDx, hintDy);
         }
-        return new StrokeEval(true, roundedScore, "ok");
+        return new StrokeEval(true, roundedScore, "ok", null, null);
+    }
+
+    /**
+     * Detects the dominant corner/turning-point vertex index along a resampled polyline when the
+     * bend exceeds approximately 35 degrees ({@code cos < 0.82}).
+     *
+     * @param pts resampled polyline of length {@link #RESAMPLE_POINTS}
+     * @return interior vertex index in {@code [3, RESAMPLE_POINTS - 4]}, or {@code -1} if roughly straight
+     */
+    private int findTurningPointIndex(List<PointDto> pts) {
+        if (pts.size() < 8) {
+            return -1;
+        }
+        double minCos = 0.82;
+        int bestIdx = -1;
+        int look = 2;
+        for (int i = 3; i <= pts.size() - 4; i++) {
+            double cos = directionCosine(pts.get(i - look), pts.get(i), pts.get(i), pts.get(i + look));
+            if (cos < minCos) {
+                minCos = cos;
+                bestIdx = i;
+            }
+        }
+        return bestIdx;
+    }
+
+    /**
+     * Computes the arithmetic centroid of a list of points.
+     *
+     * @param pts input points
+     * @return centroid coordinate
+     */
+    private PointDto centroid(List<PointDto> pts) {
+        double sx = 0.0;
+        double sy = 0.0;
+        for (PointDto p : pts) {
+            sx += p.x();
+            sy += p.y();
+        }
+        return new PointDto(sx / pts.size(), sy / pts.size());
     }
 
     /**
@@ -314,12 +463,61 @@ public class StrictStrokeMatcher {
     }
 
     /**
+     * Axis-aligned 2D bounding box helper.
+     *
+     * @param minX minimum X coordinate
+     * @param minY minimum Y coordinate
+     * @param maxX maximum X coordinate
+     * @param maxY maximum Y coordinate
+     */
+    private record BBox(double minX, double minY, double maxX, double maxY) {
+
+        /**
+         * Returns bounding box width.
+         *
+         * @return width span
+         */
+        double width() {
+            return maxX - minX;
+        }
+
+        /**
+         * Returns bounding box height.
+         *
+         * @return height span
+         */
+        double height() {
+            return maxY - minY;
+        }
+
+        /**
+         * Returns bounding box horizontal center.
+         *
+         * @return center X coordinate
+         */
+        double centerX() {
+            return (minX + maxX) / 2.0;
+        }
+
+        /**
+         * Returns bounding box vertical center.
+         *
+         * @return center Y coordinate
+         */
+        double centerY() {
+            return (minY + maxY) / 2.0;
+        }
+    }
+
+    /**
      * Internal stroke match evaluation outcome.
      *
      * @param matched whether the stroke passed validation
      * @param score similarity score
      * @param reason diagnostic reason code
+     * @param hintDx optional horizontal centroid nudge offset
+     * @param hintDy optional vertical centroid nudge offset
      */
-    private record StrokeEval(boolean matched, double score, String reason) {
+    private record StrokeEval(boolean matched, double score, String reason, Double hintDx, Double hintDy) {
     }
 }

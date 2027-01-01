@@ -1,9 +1,13 @@
+import { setSfxEnabled } from './sfx.js';
+
 const INSTANT_ANIMATION_MODES = new Set(['instant', 'step', 'discrete']);
 const GRID_STYLES = new Set(['mizige', 'tianzige', 'none']);
 const CANVAS_SETTINGS_STORAGE_KEY = 'hsk_canvas_settings';
 const STROKE_HOLD_MS = 160;
 const FALLBACK_STROKE_HOLD_MS = 650;
 const SNAP_TRANSITION_MS = 180;
+const REJECT_FLASH_MS = 250;
+const HINT_PULSE_MS = 1400;
 
 const serverCanvasDefaults = {
   strokeAnimationMode: 'smooth',
@@ -11,11 +15,15 @@ const serverCanvasDefaults = {
   thinStylusInk: false,
   gridStyle: 'mizige',
   colorByComponent: false,
+  liveStrokeRecognition: true,
+  pencilOnly: false,
+  soundEffects: false,
 };
 
 let userCanvasOverrides = readStoredCanvasOverrides();
 let defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
 let configLoadPromise = null;
+setSfxEnabled(getCanvasSettings().soundEffects);
 
 /**
  * Safely reads and validates sparse user canvas setting overrides from localStorage.
@@ -50,6 +58,15 @@ function readStoredCanvasOverrides() {
     if (typeof parsed.colorByComponent === 'boolean') {
       validated.colorByComponent = parsed.colorByComponent;
     }
+    if (typeof parsed.liveStrokeRecognition === 'boolean') {
+      validated.liveStrokeRecognition = parsed.liveStrokeRecognition;
+    }
+    if (typeof parsed.pencilOnly === 'boolean') {
+      validated.pencilOnly = parsed.pencilOnly;
+    }
+    if (typeof parsed.soundEffects === 'boolean') {
+      validated.soundEffects = parsed.soundEffects;
+    }
     return validated;
   } catch {
     return {};
@@ -78,10 +95,12 @@ function persistCanvasOverrides() {
  * Dispatches the global canvas-settings-changed event with current effective settings.
  */
 function emitCanvasSettingsChanged() {
-  defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
+  const effective = getCanvasSettings();
+  defaultStrokeAnimationMode = effective.strokeAnimationMode;
+  setSfxEnabled(effective.soundEffects);
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
     window.dispatchEvent(new CustomEvent('hsk:canvas-settings-changed', {
-      detail: getCanvasSettings(),
+      detail: effective,
     }));
   }
 }
@@ -93,7 +112,10 @@ function emitCanvasSettingsChanged() {
  *   snapStrokes: boolean,
  *   thinStylusInk: boolean,
  *   gridStyle: 'mizige' | 'tianzige' | 'none',
- *   colorByComponent: boolean
+ *   colorByComponent: boolean,
+ *   liveStrokeRecognition: boolean,
+ *   pencilOnly: boolean,
+ *   soundEffects: boolean
  * }}
  */
 export function getCanvasSettings() {
@@ -110,7 +132,10 @@ export function getCanvasSettings() {
  *   snapStrokes: boolean,
  *   thinStylusInk: boolean,
  *   gridStyle: 'mizige' | 'tianzige' | 'none',
- *   colorByComponent: boolean
+ *   colorByComponent: boolean,
+ *   liveStrokeRecognition: boolean,
+ *   pencilOnly: boolean,
+ *   soundEffects: boolean
  * }>} partial
  * @returns {ReturnType<typeof getCanvasSettings>}
  */
@@ -132,6 +157,15 @@ export function updateCanvasSettings(partial) {
   }
   if (typeof partial.colorByComponent === 'boolean') {
     userCanvasOverrides.colorByComponent = partial.colorByComponent;
+  }
+  if (typeof partial.liveStrokeRecognition === 'boolean') {
+    userCanvasOverrides.liveStrokeRecognition = partial.liveStrokeRecognition;
+  }
+  if (typeof partial.pencilOnly === 'boolean') {
+    userCanvasOverrides.pencilOnly = partial.pencilOnly;
+  }
+  if (typeof partial.soundEffects === 'boolean') {
+    userCanvasOverrides.soundEffects = partial.soundEffects;
   }
   persistCanvasOverrides();
   emitCanvasSettingsChanged();
@@ -389,6 +423,13 @@ export class HanziCanvas {
     this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad', snappedAt?: number }
     this.activeStroke = null;
     this.activePointerId = null;
+    this.hoverPoint = null;
+    this.rejectFlash = null;
+    this.rejectFlashFrameId = null;
+    this.hintPulse = null;
+    this.hintPulseFrameId = null;
+    this.activeTouches = new Map();
+    this.twoFingerGesture = null;
     this.animatingIndex = -1;
     this.animProgress = 1;
     this.animTimer = null;
@@ -642,6 +683,96 @@ export class HanziCanvas {
   }
 
   /**
+   * Briefly flashes the last stroke in red and fades it away before removing it.
+   */
+  flashRejectLastStroke() {
+    if (this.strokes.length === 0) {
+      return;
+    }
+    const popped = this.strokes.pop();
+    this.stopRejectFlash();
+    const canRaf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function';
+    const start = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+    if (!canRaf) {
+      this.render();
+      return;
+    }
+    this.rejectFlash = { points: popped.points, start };
+    const tick = (ts) => {
+      if (!this.rejectFlash) return;
+      const now = Number.isFinite(ts) ? ts : performance.now();
+      if (now - this.rejectFlash.start >= REJECT_FLASH_MS || !this.canvas.isConnected) {
+        this.rejectFlash = null;
+        this.rejectFlashFrameId = null;
+        this.render();
+        return;
+      }
+      this.render();
+      this.rejectFlashFrameId = window.requestAnimationFrame(tick);
+    };
+    this.render();
+    this.rejectFlashFrameId = window.requestAnimationFrame(tick);
+  }
+
+  /**
+   * Cancels any active red rejection flash animation.
+   */
+  stopRejectFlash() {
+    if (this.rejectFlashFrameId !== null && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+      window.cancelAnimationFrame(this.rejectFlashFrameId);
+    }
+    this.rejectFlashFrameId = null;
+    this.rejectFlash = null;
+  }
+
+  /**
+   * Temporarily pulses a single stroke's ghost outline as a non-spoiling nudge (even when showGuide is false).
+   * @param {number} strokeIndex
+   */
+  pulseStrokeHint(strokeIndex) {
+    if (!Number.isInteger(strokeIndex) || strokeIndex < 0 || strokeIndex >= this.svgPaths.length) {
+      return;
+    }
+    this.stopHintPulse();
+    const canRaf = typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function';
+    const start = typeof performance !== 'undefined' && typeof performance.now === 'function'
+      ? performance.now()
+      : Date.now();
+    this.hintPulse = { index: strokeIndex, start };
+    if (!canRaf) {
+      this.render();
+      return;
+    }
+    const tick = (ts) => {
+      if (!this.hintPulse) return;
+      const now = Number.isFinite(ts) ? ts : performance.now();
+      if (now - this.hintPulse.start >= HINT_PULSE_MS || !this.canvas.isConnected) {
+        this.hintPulse = null;
+        this.hintPulseFrameId = null;
+        this.render();
+        return;
+      }
+      this.render();
+      this.hintPulseFrameId = window.requestAnimationFrame(tick);
+    };
+    this.render();
+    this.hintPulseFrameId = window.requestAnimationFrame(tick);
+  }
+
+  /**
+   * Cancels any active single-stroke hint pulse animation.
+   */
+  stopHintPulse() {
+    if (this.hintPulseFrameId !== null && typeof window !== 'undefined' && window.cancelAnimationFrame) {
+      window.cancelAnimationFrame(this.hintPulseFrameId);
+    }
+    this.hintPulseFrameId = null;
+    this.hintPulse = null;
+  }
+
+  /**
    * Returns user strokes in canonical 1024x1024 format expected by the Java backend.
    * @returns {Array<Array<{x: number, y: number}>>}
    */
@@ -765,6 +896,8 @@ export class HanziCanvas {
   dispose() {
     this.stopAnimation();
     this.stopSnapTransitions();
+    this.stopRejectFlash();
+    this.stopHintPulse();
     if (this.handleThemeChange) {
       window.removeEventListener('hsk:theme-changed', this.handleThemeChange);
     }
@@ -774,7 +907,8 @@ export class HanziCanvas {
   }
 
   /**
-   * Binds Pointer Events with touch-action suppression for iPad & iPhone Safari.
+   * Binds Pointer Events with touch-action suppression, Apple Pencil hover/coalesced samples,
+   * optional palm rejection, and two-finger tap undo for iPad & iPhone Safari.
    */
   bindEvents() {
     const toCanvasPoint = (ev) => {
@@ -792,7 +926,54 @@ export class HanziCanvas {
       };
     };
 
+    const appendPointerSamples = (ev) => {
+      const samples = typeof ev.getCoalescedEvents === 'function' ? ev.getCoalescedEvents() : [ev];
+      let added = false;
+      for (const sample of samples) {
+        const pt = toCanvasPoint(sample);
+        if (!pt || !this.activeStroke) continue;
+        const pts = this.activeStroke.points;
+        const last = pts[pts.length - 1];
+        if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
+          pts.push(pt);
+          added = true;
+        }
+      }
+      if (added) {
+        this.render();
+      }
+    };
+
     this.canvas.addEventListener('pointerdown', (ev) => {
+      const isTouch = ev.pointerType === 'touch';
+      if (isTouch) {
+        this.activeTouches.set(ev.pointerId, {
+          startX: ev.clientX,
+          startY: ev.clientY,
+          lastX: ev.clientX,
+          lastY: ev.clientY,
+          startTime: performance.now(),
+        });
+        if (this.activeTouches.size === 2) {
+          // Begin tracking potential two-finger tap undo and cancel any half-started touch stroke.
+          this.twoFingerGesture = {
+            startTime: performance.now(),
+            maxMove: 0,
+            pointerIds: Array.from(this.activeTouches.keys()),
+          };
+          if (this.activeStroke && this.activeTouches.has(this.activePointerId)) {
+            this.activeStroke = null;
+            this.activePointerId = null;
+            this.render();
+          }
+          return;
+        }
+      }
+
+      if (isTouch && getCanvasSettings().pencilOnly) {
+        return;
+      }
+
       if (this.activePointerId !== null) {
         return;
       }
@@ -801,7 +982,9 @@ export class HanziCanvas {
         return;
       }
       ev.preventDefault();
+      this.hoverPoint = null;
       this.stopAnimation();
+      this.stopHintPulse();
       if (this.hooks.onPointerDown) {
         this.hooks.onPointerDown();
       }
@@ -818,23 +1001,57 @@ export class HanziCanvas {
     });
 
     this.canvas.addEventListener('pointermove', (ev) => {
+      if (ev.pointerType === 'touch' && this.activeTouches.has(ev.pointerId)) {
+        const entry = this.activeTouches.get(ev.pointerId);
+        entry.lastX = ev.clientX;
+        entry.lastY = ev.clientY;
+        if (this.twoFingerGesture) {
+          const move = Math.hypot(ev.clientX - entry.startX, ev.clientY - entry.startY);
+          this.twoFingerGesture.maxMove = Math.max(this.twoFingerGesture.maxMove, move);
+        }
+      }
+
+      // Apple Pencil Hover preview when stylus floats above the canvas.
+      if (ev.pointerType === 'pen' && ev.buttons === 0 && this.activePointerId === null) {
+        const hoverPt = toCanvasPoint(ev);
+        if (hoverPt) {
+          this.hoverPoint = hoverPt;
+          this.render();
+        }
+        return;
+      }
+
       if (ev.pointerId !== this.activePointerId || !this.activeStroke) {
         return;
       }
-      const pt = toCanvasPoint(ev);
-      if (!pt) {
-        return;
-      }
       ev.preventDefault();
-      const pts = this.activeStroke.points;
-      const last = pts[pts.length - 1];
-      if (Math.hypot(pt.x - last.x, pt.y - last.y) >= 3) {
-        pts.push(pt);
+      appendPointerSamples(ev);
+    });
+
+    this.canvas.addEventListener('pointerleave', (ev) => {
+      if (ev.pointerType === 'pen' && this.hoverPoint !== null) {
+        this.hoverPoint = null;
         this.render();
       }
     });
 
     const finishStroke = (ev) => {
+      if (ev.pointerType === 'touch' && this.activeTouches.has(ev.pointerId)) {
+        const gesture = this.twoFingerGesture;
+        this.activeTouches.delete(ev.pointerId);
+        if (gesture && this.activeTouches.size === 0) {
+          const elapsed = performance.now() - gesture.startTime;
+          this.twoFingerGesture = null;
+          if (elapsed <= 280 && gesture.maxMove < 24 && this.strokes.length > 0) {
+            this.undo();
+            if (this.hooks.onUndoGesture) {
+              this.hooks.onUndoGesture();
+            }
+            return;
+          }
+        }
+      }
+
       if (ev.pointerId !== this.activePointerId || !this.activeStroke) {
         return;
       }
@@ -859,6 +1076,12 @@ export class HanziCanvas {
     };
 
     const cancelStroke = (ev) => {
+      if (ev.pointerType === 'touch') {
+        this.activeTouches.delete(ev.pointerId);
+        if (this.activeTouches.size === 0) {
+          this.twoFingerGesture = null;
+        }
+      }
       if (ev.pointerId !== this.activePointerId && !this.activeStroke) {
         return;
       }
@@ -961,8 +1184,43 @@ export class HanziCanvas {
       }
     }
 
+    if (this.hintPulse && !this.showGuide) {
+      const pulseElapsed = Math.max(0, now - this.hintPulse.start);
+      const pulsePhase = Math.min(1, pulseElapsed / HINT_PULSE_MS);
+      const pulseAlpha = Math.sin(pulsePhase * Math.PI) * 0.72;
+      const hintPath = this.compiledPaths[this.hintPulse.index]
+        || (this.svgPaths[this.hintPulse.index] ? new Path2D(this.svgPaths[this.hintPulse.index]) : null);
+      if (hintPath && pulseAlpha > 0.02) {
+        ctx.save();
+        ctx.globalAlpha = pulseAlpha;
+        ctx.translate(0, 900);
+        ctx.scale(1, -1);
+        ctx.fillStyle = palette.guideAnim;
+        ctx.fill(hintPath);
+        ctx.restore();
+      }
+    }
+
+    if (this.rejectFlash) {
+      const elapsed = Math.max(0, now - this.rejectFlash.start);
+      const flashAlpha = Math.max(0, 1 - elapsed / REJECT_FLASH_MS);
+      if (flashAlpha > 0.01) {
+        this.drawUserStroke(ctx, this.rejectFlash.points, 'bad', palette, flashAlpha);
+      }
+    }
+
     if (this.activeStroke) {
       this.drawUserStroke(ctx, this.activeStroke.points, 'neutral', palette, 1);
+    }
+
+    if (this.hoverPoint && !this.activeStroke) {
+      ctx.save();
+      ctx.strokeStyle = palette.guideAnim;
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(this.hoverPoint.x, this.hoverPoint.y, 16, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
     }
   }
 

@@ -903,14 +903,17 @@ public class ProgressRepository {
      */
     public BackupUserSettings exportUserSettings() {
         List<BackupUserSettings> rows = jdbcTemplate.query(
-                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, updated_at "
+                "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
+                        + "rollover_hour, timezone_offset_minutes, updated_at "
                         + "FROM user_settings WHERE profile_id = ?",
                 (rs, rowNum) -> new BackupUserSettings(
                         rs.getInt("daily_new_limit"),
                         rs.getInt("daily_review_limit"),
                         rs.getString("preferred_scheduler"),
                         rs.getInt("leech_threshold"),
-                        rs.getString("updated_at")),
+                        rs.getString("updated_at"),
+                        rs.getInt("rollover_hour"),
+                        rs.getInt("timezone_offset_minutes")),
                 ProfileContext.currentProfileId());
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -925,22 +928,30 @@ public class ProgressRepository {
         String updatedAt = (settings.updatedAt() == null || settings.updatedAt().isBlank())
                 ? Instant.now().toString()
                 : settings.updatedAt().trim();
+        int rolloverHour = settings.rolloverHour() == null ? 0 : Math.clamp(settings.rolloverHour(), 0, 6);
+        int tzOffset = settings.timezoneOffsetMinutes() == null
+                ? 0
+                : Math.clamp(settings.timezoneOffsetMinutes(), -720, 840);
         return jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
-                        + "leech_threshold, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?) "
+                        + "leech_threshold, rollover_hour, timezone_offset_minutes, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
                         + "preferred_scheduler = excluded.preferred_scheduler, "
                         + "leech_threshold = excluded.leech_threshold, "
+                        + "rollover_hour = excluded.rollover_hour, "
+                        + "timezone_offset_minutes = excluded.timezone_offset_minutes, "
                         + "updated_at = excluded.updated_at",
                 ProfileContext.currentProfileId(),
                 Math.clamp(settings.dailyNewLimit(), 0, 200),
                 Math.clamp(settings.dailyReviewLimit(), 1, 500),
                 settings.preferredScheduler(),
                 Math.clamp(settings.leechThreshold(), 2, 30),
+                rolloverHour,
+                tzOffset,
                 updatedAt);
     }
 

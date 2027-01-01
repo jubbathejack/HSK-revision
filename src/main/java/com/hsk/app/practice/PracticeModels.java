@@ -148,6 +148,7 @@ public final class PracticeModels {
      * @param speechAttemptId optional persisted speech attempt ID for {@code speaking} questions
      * @param characterStrokes optional per-character captured strokes for multi-character {@code handwriting},
      *                         {@code dictation}, or {@code confusable_handwriting} questions
+     * @param questionIndex optional zero-based question index for exact mock exam answer matching
      */
     public record QuizAnswerSubmission(
             @Min(1) long entryId,
@@ -159,7 +160,33 @@ public final class PracticeModels {
             @Size(max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>> strokes,
             @Size(max = 4) String targetCharacter,
             @Min(1) Long speechAttemptId,
-            @Size(max = 8) List<@Size(max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>>> characterStrokes) {
+            @Size(max = 8) List<@Size(max = 64) List<@NotEmpty @Size(min = 2, max = 512) List<@Valid PointDto>>> characterStrokes,
+            @Min(0) @Max(100) Integer questionIndex) {
+
+        /**
+         * Backward-compatible constructor omitting {@code questionIndex}.
+         *
+         * @param entryId HSK entry ID
+         * @param questionType question format
+         * @param promptText original question prompt
+         * @param submittedAnswer submitted answer text
+         * @param strokes optional single-character strokes
+         * @param targetCharacter optional target character
+         * @param speechAttemptId optional speech attempt ID
+         * @param characterStrokes optional multi-character strokes
+         */
+        public QuizAnswerSubmission(
+                long entryId,
+                String questionType,
+                String promptText,
+                String submittedAnswer,
+                List<List<PointDto>> strokes,
+                String targetCharacter,
+                Long speechAttemptId,
+                List<List<List<PointDto>>> characterStrokes) {
+            this(entryId, questionType, promptText, submittedAnswer, strokes,
+                    targetCharacter, speechAttemptId, characterStrokes, null);
+        }
     }
 
     /**

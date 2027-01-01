@@ -1,4 +1,7 @@
 import { apiRequest } from './api.js';
+import { createAudioControls } from './audio.js';
+import { openLookupSheet } from './lookup-sheet.js';
+import { renderToneColoredPinyin, renderToneColoredText } from './tone-colors.js';
 
 const SAMPLE_PASSAGES = [
   {
@@ -11,6 +14,36 @@ const SAMPLE_PASSAGES = [
   },
 ];
 
+const READER_TARGET_LEVEL_KEY = 'hsk_reader_target_level';
+const READER_SEPIA_KEY = 'hsk_reader_sepia';
+
+/**
+ * Reads persisted reader preference safely.
+ * @param {string} key
+ * @param {string} fallback
+ * @returns {string}
+ */
+function readPref(key, fallback) {
+  try {
+    return window.localStorage.getItem(key) || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/**
+ * Persists a reader preference safely.
+ * @param {string} key
+ * @param {string} value
+ */
+function writePref(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
 /**
  * Controller for the offline "Paste & Read" Chinese Reader tab.
  */
@@ -20,12 +53,16 @@ export function createReaderController({
   formatHskLevel,
   openEntryDetailModal,
   showWordLookupModal,
+  onPracticeWrite,
+  onNotify,
 }) {
   let rootEl = null;
   let initialized = false;
   let lastAnalysis = null;
   let highlightLevels = true;
   let rubyMode = 'adaptive'; // 'adaptive' | 'all' | 'off'
+  let targetHskLevel = Math.max(1, Math.min(7, Number(readPref(READER_TARGET_LEVEL_KEY, '1')) || 1));
+  let sepiaEnabled = readPref(READER_SEPIA_KEY, '0') === '1';
   let miningFilter = 'all'; // 'all' | 'i1'
   let selectedMiningIds = new Set();
   let feedLevel = '0';
@@ -37,8 +74,8 @@ export function createReaderController({
   let statusEl = null;
   let textareaEl = null;
   let charCounterEl = null;
-  let inputCardEl = null;
-  let inputCollapsed = false;
+  let inputDisclosureEl = null;
+  let inputSummaryLabelEl = null;
 
   function init() {
     rootEl = document.getElementById('reader-root');
@@ -46,6 +83,11 @@ export function createReaderController({
       return;
     }
     initialized = true;
+    window.addEventListener('hsk:tone-palette-changed', () => {
+      if (lastAnalysis) {
+        renderTokensOnly();
+      }
+    });
     renderShell();
   }
 
@@ -57,6 +99,14 @@ export function createReaderController({
     if (!textareaEl || !charCounterEl) return;
     const len = textareaEl.value.length;
     charCounterEl.textContent = `${len.toLocaleString()} / 5,000`;
+  }
+
+  function setInputDisclosureOpen(isOpen) {
+    if (!inputDisclosureEl) return;
+    inputDisclosureEl.open = Boolean(isOpen);
+    if (inputSummaryLabelEl) {
+      inputSummaryLabelEl.textContent = isOpen ? 'Hide Passage Editor' : 'Edit / New Passage';
+    }
   }
 
   async function analyzePassage() {
@@ -78,10 +128,8 @@ export function createReaderController({
       selectedMiningIds = new Set();
       statusEl.className = 'feedback-banner hidden';
       statusEl.textContent = '';
-      if (window.innerWidth <= 640 && inputCardEl) {
-        inputCollapsed = true;
-        inputCardEl.classList.add('is-mobile-collapsed');
-      }
+      // Auto-collapse paste editor after analysis so the passage claims the viewport.
+      setInputDisclosureOpen(false);
       renderAnalysis();
     } catch (err) {
       statusEl.className = 'feedback-banner bad';
@@ -115,50 +163,65 @@ export function createReaderController({
       },
     }, [sample.label]));
 
-    const inputCard = el('div', { className: 'card reader-input-card' }, [
-      el('div', { className: 'entry-top' }, [
-        el('div', {}, [
-          el('h2', { className: 'lesson-section-heading' }, ['Offline Chinese Reader']),
-          el('p', { className: 'muted reader-subtitle' }, [
-            'Paste any Simplified Chinese paragraph for offline word segmentation, HSK readability analysis, adaptive pinyin, tap-to-define lookup, and i+1 flashcard mining.',
-          ]),
-        ]),
-        charCounterEl,
-      ]),
-      textareaEl,
-      el('div', { className: 'toolbar-actions reader-input-actions' }, [
-        el('button', {
-          id: 'reader-analyze-btn',
-          type: 'button',
-          className: 'btn primary',
-          onClick: analyzePassage,
-        }, ['Analyze Passage']),
-        ...sampleBtns,
-        el('button', {
-          type: 'button',
-          className: 'btn secondary small',
-          onClick: () => {
-            textareaEl.value = '';
-            lastAnalysis = null;
-            selectedMiningIds = new Set();
-            updateCharCounter();
-            statusEl.className = 'feedback-banner hidden';
-            clearNode(summaryHost);
-            clearNode(passageHost);
-            clearNode(miningHost);
-          },
-        }, ['Clear']),
-      ]),
-      statusEl,
+    inputSummaryLabelEl = el('span', { className: 'reader-disclosure-action' }, ['Hide Passage Editor']);
+    const summaryEl = el('summary', { className: 'reader-input-summary' }, [
+      el('span', { className: 'reader-input-summary-title' }, ['Offline Chinese Reader']),
+      inputSummaryLabelEl,
     ]);
 
-    inputCardEl = inputCard;
+    inputDisclosureEl = el('details', {
+      className: 'card reader-input-card reader-input-disclosure',
+      open: true,
+    }, [
+      summaryEl,
+      el('div', { className: 'reader-input-body' }, [
+        el('div', { className: 'entry-top' }, [
+          el('p', { className: 'muted reader-subtitle' }, [
+            'Paste any Simplified Chinese paragraph for offline word segmentation, comprehension scoring, adaptive pinyin, non-modal tap-to-define lookup, and i+1 mining.',
+          ]),
+          charCounterEl,
+        ]),
+        textareaEl,
+        el('div', { className: 'toolbar-actions reader-input-actions' }, [
+          el('button', {
+            id: 'reader-analyze-btn',
+            type: 'button',
+            className: 'btn primary',
+            onClick: analyzePassage,
+          }, ['Analyze Passage']),
+          ...sampleBtns,
+          el('button', {
+            type: 'button',
+            className: 'btn secondary small',
+            onClick: () => {
+              textareaEl.value = '';
+              lastAnalysis = null;
+              selectedMiningIds = new Set();
+              updateCharCounter();
+              statusEl.className = 'feedback-banner hidden';
+              clearNode(summaryHost);
+              clearNode(passageHost);
+              clearNode(miningHost);
+              setInputDisclosureOpen(true);
+            },
+          }, ['Clear']),
+        ]),
+        statusEl,
+      ]),
+    ]);
+
+    inputDisclosureEl.addEventListener('toggle', () => {
+      if (inputSummaryLabelEl) {
+        inputSummaryLabelEl.textContent = inputDisclosureEl.open ? 'Hide Passage Editor' : 'Edit / New Passage';
+      }
+    });
+
     summaryHost = el('div', { className: 'reader-summary-host' });
     passageHost = el('div', { className: 'reader-passage-host' });
     miningHost = el('div', { className: 'reader-mining-host' });
     feedHost = el('div', { className: 'reader-feed-host' });
 
-    rootEl.appendChild(inputCard);
+    rootEl.appendChild(inputDisclosureEl);
     rootEl.appendChild(summaryHost);
     rootEl.appendChild(passageHost);
     rootEl.appendChild(miningHost);
@@ -176,6 +239,17 @@ export function createReaderController({
     }
 
     const r = lastAnalysis.readability || {};
+    const totalSrs = (r.masteredCount ?? 0) + (r.learningCount ?? 0) + (r.unseenCount ?? 0);
+    const knownCount = r.knownCount ?? ((r.masteredCount ?? 0) + (r.learningCount ?? 0));
+    const knownPct = r.knownPercent ?? (totalSrs > 0 ? Math.round((knownCount * 100) / totalSrs) : 0);
+    const difficultyLabel = r.difficultyLabel
+      || (knownPct >= 95 ? 'Comfortable' : knownPct >= 85 ? 'i+1 Sweet Spot' : 'Challenging');
+    const diffClass = knownPct >= 95
+      ? 'reader-comprehension-good'
+      : knownPct >= 85
+        ? 'reader-comprehension-mid'
+        : 'reader-comprehension-hard';
+
     const highlightCheckbox = el('input', {
       id: 'reader-highlight-toggle',
       type: 'checkbox',
@@ -186,11 +260,25 @@ export function createReaderController({
       renderTokensOnly();
     });
 
+    const sepiaBtn = el('button', {
+      type: 'button',
+      className: `btn secondary small${sepiaEnabled ? ' is-on' : ''}`,
+      'aria-pressed': sepiaEnabled ? 'true' : 'false',
+      onClick: () => {
+        sepiaEnabled = !sepiaEnabled;
+        writePref(READER_SEPIA_KEY, sepiaEnabled ? '1' : '0');
+        sepiaBtn.classList.toggle('is-on', sepiaEnabled);
+        sepiaBtn.setAttribute('aria-pressed', sepiaEnabled ? 'true' : 'false');
+        sepiaBtn.textContent = sepiaEnabled ? 'Paper: Sepia' : 'Paper: Default';
+        renderTokensOnly();
+      },
+    }, [sepiaEnabled ? 'Paper: Sepia' : 'Paper: Default']);
+
     const rubySelect = el('select', {
       id: 'reader-ruby-mode',
       'aria-label': 'Pinyin annotation mode',
     }, [
-      el('option', { value: 'adaptive' }, ['Adaptive Pinyin (HSK 4+ & Non-HSK)']),
+      el('option', { value: 'adaptive' }, ['Adaptive Pinyin (Unseen & Above Target)']),
       el('option', { value: 'all' }, ['Pinyin: All Words']),
       el('option', { value: 'off' }, ['Pinyin: Off']),
     ]);
@@ -200,38 +288,40 @@ export function createReaderController({
       renderTokensOnly();
     });
 
-    const editPassageBtn = el('button', {
-      type: 'button',
-      className: 'btn secondary small reader-edit-toggle-btn',
-      onClick: () => {
-        inputCollapsed = !inputCollapsed;
-        if (inputCardEl) {
-          inputCardEl.classList.toggle('is-mobile-collapsed', inputCollapsed);
-        }
-        editPassageBtn.textContent = inputCollapsed ? 'Edit Passage' : 'Hide Editor';
-        if (!inputCollapsed && textareaEl) {
-          textareaEl.focus();
-        }
-      },
-    }, [inputCollapsed ? 'Edit Passage' : 'Hide Editor']);
+    const targetSelect = el('select', {
+      id: 'reader-target-level',
+      'aria-label': 'Target HSK level for adaptive pinyin',
+    }, [
+      el('option', { value: '1' }, ['Target: HSK 1']),
+      el('option', { value: '2' }, ['Target: HSK 2']),
+      el('option', { value: '3' }, ['Target: HSK 3']),
+      el('option', { value: '4' }, ['Target: HSK 4']),
+      el('option', { value: '5' }, ['Target: HSK 5']),
+      el('option', { value: '6' }, ['Target: HSK 6']),
+      el('option', { value: '7' }, ['Target: HSK 7–9']),
+    ]);
+    targetSelect.value = String(targetHskLevel);
+    targetSelect.addEventListener('change', () => {
+      targetHskLevel = Math.max(1, Math.min(7, Number(targetSelect.value) || 1));
+      writePref(READER_TARGET_LEVEL_KEY, String(targetHskLevel));
+      renderTokensOnly();
+    });
 
     const controlsCard = el('div', { className: 'card reader-controls-card' }, [
       el('div', { className: 'reader-controls-row' }, [
-        editPassageBtn,
+        el('span', { className: `pill reader-comprehension-pill ${diffClass}` }, [
+          `${knownPct}% Known · ${difficultyLabel}`,
+        ]),
         el('label', { className: 'checkbox-label' }, [
           highlightCheckbox,
-          'Highlight HSK Levels',
+          'Level Underlines',
         ]),
         el('div', { className: 'toolbar-group' }, [
           el('label', { for: 'reader-ruby-mode' }, ['Pinyin']),
           rubySelect,
         ]),
-        el('div', { className: 'reader-legend' }, [
-          el('span', { className: 'reader-legend-chip reader-hsk-1-3' }, ['HSK 1–3']),
-          el('span', { className: 'reader-legend-chip reader-hsk-4-6' }, ['HSK 4–6']),
-          el('span', { className: 'reader-legend-chip reader-hsk-7-9' }, ['HSK 7–9']),
-          el('span', { className: 'reader-legend-chip reader-non-hsk' }, ['Non-HSK']),
-        ]),
+        targetSelect,
+        sepiaBtn,
       ]),
       el('div', { className: 'pill-row reader-readability-row' }, [
         el('span', { className: 'pill reader-pill-1-3' }, [`${r.hsk1To3Pct ?? 0}% HSK 1–3 (${r.hsk1To3Count ?? 0})`]),
@@ -372,10 +462,12 @@ export function createReaderController({
         });
         return el('label', { className: 'reader-mining-row' }, [
           cb,
-          el('span', { className: 'reader-mining-word', lang: 'zh-Hans' }, [cand.simplified]),
+          el('span', { className: 'reader-mining-word', lang: 'zh-Hans' }, [
+            renderToneColoredText(cand.simplified, cand.pinyin || ''),
+          ]),
           el('span', { className: 'pill' }, [`HSK ${formatHskLevel(cand.hskLevel)}`]),
           cand.inIPlusOne ? el('span', { className: 'pill reader-i1-pill' }, ['i+1']) : null,
-          el('span', { className: 'pinyin-text' }, [cand.pinyin || '']),
+          el('span', { className: 'pinyin-text' }, [renderToneColoredPinyin(cand.pinyin || '')]),
           el('span', { className: 'muted reader-mining-def' }, [cand.definition || '']),
           cand.frequency > 1 ? el('span', { className: 'pill' }, [`×${cand.frequency}`]) : null,
         ]);
@@ -437,7 +529,7 @@ export function createReaderController({
         el('div', {}, [
           el('h3', { className: 'lesson-section-heading' }, ['Corpus i+1 Reading Feed']),
           el('p', { className: 'muted' }, [
-            'Discover offline example sentences with exactly 1 unseen HSK word (falling back to i+2 when needed).',
+            'Discover offline example sentences with exactly 1 unseen HSK word and zero unknown non-HSK words (with optional offline audio playback).',
           ]),
         ]),
         el('div', { className: 'toolbar-actions' }, [levelSelect, loadBtn]),
@@ -491,10 +583,14 @@ export function createReaderController({
             textareaEl.value = item.sentenceText;
             updateCharCounter();
             analyzePassage();
-            textareaEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            rootEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
           }
         },
       }, ['Open in Reader']);
+
+      const audioControls = item.audioClipKey
+        ? createAudioControls(el, item.audioClipKey, { compact: true })
+        : null;
 
       feedListHost.appendChild(el('div', { className: 'reader-feed-item' }, [
         el('div', { className: 'entry-top' }, [
@@ -507,10 +603,14 @@ export function createReaderController({
         el('div', { className: 'pill-row reader-feed-meta' }, [
           el('span', { className: 'pill', lang: 'zh-Hans' }, [`Target: ${item.targetWord}`]),
           el('span', { className: 'pill' }, [`HSK ${formatHskLevel(item.targetHskLevel)}`]),
-          item.targetPinyin ? el('span', { className: 'pinyin-text' }, [item.targetPinyin]) : null,
+          item.targetPinyin ? el('span', { className: 'pinyin-text' }, [renderToneColoredPinyin(item.targetPinyin)]) : null,
           item.targetDefinition ? el('span', { className: 'muted' }, [item.targetDefinition]) : null,
         ]),
-        el('div', { className: 'toolbar-actions reader-feed-actions' }, [mineBtn, openBtn]),
+        el('div', { className: 'toolbar-actions reader-feed-actions' }, [
+          audioControls,
+          mineBtn,
+          openBtn,
+        ]),
       ]));
     }
   }
@@ -528,23 +628,31 @@ export function createReaderController({
     if (token.srsStatus === 'mastered') {
       return false;
     }
-    return token.hskLevel === null || token.hskLevel === undefined || token.hskLevel >= 4;
+    // Always show ruby on non-HSK words, words above the learner's target level,
+    // and unseen words inside or above the target level (fixes HSK 1-3 blind spot).
+    if (token.hskLevel === null || token.hskLevel === undefined) {
+      return true;
+    }
+    if (token.hskLevel > targetHskLevel) {
+      return true;
+    }
+    return token.srsStatus === 'unseen' && token.hskLevel >= targetHskLevel;
   }
 
-  function levelHighlightClass(token) {
+  function levelUnderlineClass(token) {
     if (!highlightLevels) {
       return '';
     }
     if (!token.hskLevel) {
-      return 'reader-hsk-none';
+      return 'reader-ul-none';
     }
     if (token.hskLevel <= 3) {
-      return 'reader-hsk-1-3';
+      return 'reader-ul-1-3';
     }
     if (token.hskLevel <= 6) {
-      return 'reader-hsk-4-6';
+      return 'reader-ul-4-6';
     }
-    return 'reader-hsk-7-9';
+    return 'reader-ul-7-9';
   }
 
   function srsStatusClass(token) {
@@ -562,13 +670,16 @@ export function createReaderController({
     if (!lastAnalysis) {
       return;
     }
-    const passageCard = el('div', { className: 'card reader-passage' });
-    let currentParagraph = el('p', { className: 'reader-paragraph' });
+    const surfaceClass = sepiaEnabled
+      ? 'card reader-passage reader-prose reader-surface-sepia'
+      : 'card reader-passage reader-prose';
+    const passageCard = el('div', { className: surfaceClass });
+    let currentParagraph = el('p', { className: 'reader-paragraph reader-prose-paragraph' });
 
     for (const token of (lastAnalysis.tokens || [])) {
       if (token.text === '\n') {
         passageCard.appendChild(currentParagraph);
-        currentParagraph = el('p', { className: 'reader-paragraph' });
+        currentParagraph = el('p', { className: 'reader-paragraph reader-prose-paragraph' });
         continue;
       }
       if (!token.cjk) {
@@ -577,7 +688,7 @@ export function createReaderController({
       }
 
       const showRuby = shouldShowRuby(token);
-      const classes = ['reader-token', levelHighlightClass(token), srsStatusClass(token)]
+      const classes = ['reader-token', 'reader-prose-token', levelUnderlineClass(token), srsStatusClass(token)]
         .filter(Boolean)
         .join(' ');
 
@@ -586,23 +697,32 @@ export function createReaderController({
       if (token.primaryPinyin) titleParts.push(token.primaryPinyin);
       if (token.primaryDefinition) titleParts.push(token.primaryDefinition);
 
+      const hanziNode = renderToneColoredText(token.text, token.primaryPinyin || '');
       const contentNode = showRuby
         ? el('ruby', { lang: 'zh-Hans' }, [
-            token.text,
-            el('rt', {}, [token.primaryPinyin]),
+            el('span', { className: 'reader-token-hanzi' }, [hanziNode]),
+            el('rt', {}, [renderToneColoredPinyin(token.primaryPinyin || '')]),
           ])
-        : el('span', { lang: 'zh-Hans' }, [token.text]);
+        : el('span', { className: 'reader-token-hanzi', lang: 'zh-Hans' }, [hanziNode]);
 
       const btn = el('button', {
         type: 'button',
         className: classes,
         title: titleParts.join(' · '),
         onClick: () => {
-          if (token.entryId) {
-            openEntryDetailModal(token.entryId);
-          } else {
-            showWordLookupModal(token.text);
-          }
+          openLookupSheet(token.text, {
+            onPracticeWrite,
+            onNotify,
+            onOpenFull: (word, entryId) => {
+              if (entryId) {
+                openEntryDetailModal(entryId);
+              } else if (token.entryId) {
+                openEntryDetailModal(token.entryId);
+              } else {
+                showWordLookupModal(word);
+              }
+            },
+          });
         },
       }, [contentNode]);
 

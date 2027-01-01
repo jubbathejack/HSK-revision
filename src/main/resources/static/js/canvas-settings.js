@@ -3,6 +3,7 @@ import {
   resetCanvasSettings,
   updateCanvasSettings,
 } from './canvas.js';
+import { getToneColorPalette, setToneColorPalette } from './tone-colors.js';
 
 const AUTO_ADVANCE_STORAGE_KEY = 'hsk-hw-auto-advance-ms';
 const AUTO_ADVANCE_PRESETS = [0, 800, 1400];
@@ -195,6 +196,12 @@ function ensureCanvasSettingsDialog() {
     return dialogEl;
   }
 
+  const liveRecRow = buildSwitchRow(
+    'canvas-opt-live-rec',
+    'Live stroke recognition',
+    'Skritter-style instant per-stroke check with adaptive hints (off = batch exam mode)',
+    (checked) => updateCanvasSettings({ liveStrokeRecognition: checked }),
+  );
   const snapRow = buildSwitchRow(
     'canvas-opt-snap',
     'Snap strokes',
@@ -206,6 +213,18 @@ function ensureCanvasSettingsDialog() {
     'Thin stylus ink',
     'Thinner, pressure-sensitive raw strokes for Apple Pencil',
     (checked) => updateCanvasSettings({ thinStylusInk: checked }),
+  );
+  const pencilOnlyRow = buildSwitchRow(
+    'canvas-opt-pencil-only',
+    'Apple Pencil only (palm rejection)',
+    'Ignore single-finger touch drawing while keeping two-finger tap undo',
+    (checked) => updateCanvasSettings({ pencilOnly: checked }),
+  );
+  const sfxRow = buildSwitchRow(
+    'canvas-opt-sfx',
+    'Sound effects',
+    'Subtle synthesized chimes on stroke snap, pass, and mismatch',
+    (checked) => updateCanvasSettings({ soundEffects: checked }),
   );
   const smoothAnimRow = buildSwitchRow(
     'canvas-opt-smooth-anim',
@@ -242,6 +261,18 @@ function ensureCanvasSettingsDialog() {
     (val) => writeAutoAdvanceDelayMs(val),
   );
 
+  const toneSeg = buildSegmentedRow(
+    'Tone colors',
+    'Highlight Hanzi & pinyin tones across Dictionary, Reader, and Cards',
+    [
+      { value: 'off', label: 'Off' },
+      { value: 'pleco', label: 'Pleco' },
+      { value: 'skritter', label: 'Skritter' },
+      { value: 'dummitt', label: 'Dummitt' },
+    ],
+    (val) => setToneColorPalette(val),
+  );
+
   const headerCloseBtn = el('button', {
     type: 'submit',
     className: 'btn secondary small',
@@ -259,6 +290,7 @@ function ensureCanvasSettingsDialog() {
     onClick: () => {
       resetCanvasSettings();
       writeAutoAdvanceDelayMs(0);
+      setToneColorPalette('off');
     },
   }, ['Reset defaults']);
 
@@ -280,21 +312,28 @@ function ensureCanvasSettingsDialog() {
     ]),
     el('div', { className: 'canvas-settings-body' }, [
       el('div', { className: 'canvas-settings-group-label' }, ['Writing Canvas']),
+      liveRecRow.row,
       snapRow.row,
       thinInkRow.row,
+      pencilOnlyRow.row,
       smoothAnimRow.row,
+      sfxRow.row,
       el('div', { className: 'canvas-settings-group-label canvas-settings-group-spaced' }, ['Practice Helpers']),
       colorPartsRow.row,
       gridSeg.row,
       autoAdvSeg.row,
+      toneSeg.row,
     ]),
     el('div', { className: 'canvas-settings-footer' }, [footerForm]),
   ]);
 
   syncControlsFn = () => {
     const s = getCanvasSettings();
+    liveRecRow.input.checked = Boolean(s.liveStrokeRecognition);
     snapRow.input.checked = Boolean(s.snapStrokes);
     thinInkRow.input.checked = Boolean(s.thinStylusInk);
+    pencilOnlyRow.input.checked = Boolean(s.pencilOnly);
+    sfxRow.input.checked = Boolean(s.soundEffects);
     smoothAnimRow.input.checked = s.strokeAnimationMode === 'smooth';
     colorPartsRow.input.checked = Boolean(s.colorByComponent);
     for (const [val, btn] of gridSeg.buttons.entries()) {
@@ -305,6 +344,12 @@ function ensureCanvasSettingsDialog() {
     const delayMs = readAutoAdvanceDelayMs();
     for (const [val, btn] of autoAdvSeg.buttons.entries()) {
       const active = val === delayMs;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+    const palette = getToneColorPalette();
+    for (const [val, btn] of toneSeg.buttons.entries()) {
+      const active = val === palette;
       btn.classList.toggle('is-active', active);
       btn.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
@@ -338,6 +383,11 @@ function ensureCanvasSettingsDialog() {
     }
   });
   window.addEventListener('hsk:auto-advance-changed', () => {
+    if (syncControlsFn) {
+      syncControlsFn();
+    }
+  });
+  window.addEventListener('hsk:tone-palette-changed', () => {
     if (syncControlsFn) {
       syncControlsFn();
     }

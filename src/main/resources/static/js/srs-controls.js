@@ -135,6 +135,8 @@ export function createSrsControlsController({
   let modalBodyEl = null;
   let manageFilter = 'leeches';
   let manageLevel = 0;
+  let manageQuery = '';
+  let manageSort = 'default';
   let manageOffset = 0;
   let bannerText = '';
   let bannerVariant = '';
@@ -292,6 +294,25 @@ export function createSrsControlsController({
     });
     burySiblingsInput.checked = settings.burySiblings !== false;
 
+    const rolloverHourInput = el('input', {
+      id: 'srs-setting-rollover-hour',
+      type: 'number',
+      min: '0',
+      max: '6',
+      required: 'required',
+      value: String(settings.rolloverHour ?? 0),
+    });
+    let timezoneOffsetMinutes = Number(settings.timezoneOffsetMinutes ?? 0);
+    const localFourAmBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: () => {
+        rolloverHourInput.value = '4';
+        timezoneOffsetMinutes = -new Date().getTimezoneOffset();
+        notify(`Configured 4:00 AM local rollover (UTC${timezoneOffsetMinutes >= 0 ? '+' : ''}${Math.round(timezoneOffsetMinutes / 60)}). Save to apply.`, 'info');
+      },
+    }, ['Use Local 4 AM']);
+
     const saveBtn = el('button', { type: 'submit', className: 'btn primary' }, ['Save Settings']);
     const form = el('form', {
       className: 'card srs-settings-form',
@@ -303,6 +324,8 @@ export function createSrsControlsController({
           preferredScheduler: schedulerSelect.value,
           leechThreshold: Number(leechThresholdInput.value),
           burySiblings: burySiblingsInput.checked,
+          rolloverHour: Math.max(0, Math.min(6, Number(rolloverHourInput.value) || 0)),
+          timezoneOffsetMinutes,
         };
         saveBtn.disabled = true;
         try {
@@ -341,12 +364,19 @@ export function createSrsControlsController({
         leechThresholdInput,
       ]),
       el('div', { className: 'srs-settings-field' }, [
+        el('label', { for: 'srs-setting-rollover-hour' }, ['Study-day rollover hour (0–6)']),
+        el('div', { className: 'toolbar-actions' }, [rolloverHourInput, localFourAmBtn]),
+        el('p', { className: 'muted srs-setting-help' }, [
+          'Choose when your study day resets so late-night reviews count toward the same day.',
+        ]),
+      ]),
+      el('div', { className: 'srs-settings-field' }, [
         el('label', { className: 'checkbox-label', for: 'srs-setting-bury-siblings' }, [
           burySiblingsInput,
           'Bury sibling cards until tomorrow',
         ]),
         el('p', { className: 'muted srs-setting-help' }, [
-          'When enabled, reviewing one card mode (e.g. recognition) hides other modes for the same word until tomorrow UTC.',
+          'When enabled, reviewing one card mode (e.g. recognition) hides other modes for the same word until your next study day.',
         ]),
       ]),
       el('div', { className: 'toolbar-actions srs-settings-actions' }, [
@@ -370,6 +400,8 @@ export function createSrsControlsController({
       ? initialFilter
       : 'leeches';
     manageLevel = 0;
+    manageQuery = '';
+    manageSort = 'default';
     manageOffset = 0;
     const modal = ensureModal();
     modal.classList.remove('hidden');
@@ -428,10 +460,53 @@ export function createSrsControlsController({
     ]);
     levelSelect.value = String(manageLevel);
 
+    const searchInput = el('input', {
+      type: 'search',
+      className: 'search-input',
+      placeholder: 'Filter by Hanzi, pinyin, or meaning...',
+      'aria-label': 'Search managed flashcards',
+      value: manageQuery,
+    });
+    const runManageSearch = () => {
+      manageQuery = searchInput.value.trim();
+      manageOffset = 0;
+      renderManageView();
+    };
+    searchInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        runManageSearch();
+      }
+    });
+    const searchBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary small',
+      onClick: runManageSearch,
+    }, ['Search']);
+
+    const sortSelect = el('select', {
+      'aria-label': 'Sort managed cards',
+      onChange: () => {
+        manageSort = sortSelect.value || 'default';
+        manageOffset = 0;
+        renderManageView();
+      },
+    }, [
+      el('option', { value: 'default' }, ['Sort: Default']),
+      el('option', { value: 'lapses' }, ['Sort: Most Lapses']),
+      el('option', { value: 'difficulty' }, ['Sort: Hardest']),
+      el('option', { value: 'due' }, ['Sort: Next Due']),
+      el('option', { value: 'alpha' }, ['Sort: Alphabetical']),
+    ]);
+    sortSelect.value = manageSort;
+
     stack.appendChild(el('div', { className: 'card srs-manage-toolbar' }, [
       filterTabs,
       el('div', { className: 'toolbar-actions' }, [
+        searchInput,
+        searchBtn,
         levelSelect,
+        sortSelect,
         el('button', {
           type: 'button',
           className: 'btn secondary small',
@@ -448,6 +523,12 @@ export function createSrsControlsController({
         limit: String(MANAGE_PAGE_SIZE),
         offset: String(manageOffset),
       });
+      if (manageQuery) {
+        params.set('q', manageQuery);
+      }
+      if (manageSort && manageSort !== 'default') {
+        params.set('sort', manageSort);
+      }
       data = await apiRequest(`/api/flashcards/manage?${params.toString()}`);
     } catch (err) {
       stack.appendChild(el('p', { className: 'muted' }, [
@@ -653,6 +734,7 @@ function isAnyModalOpen() {
  * Binds desktop keyboard shortcuts for active Flashcards study sessions:
  * - `Space`: reveal answer when not yet revealed
  * - `1`–`4`: rate Again / Hard / Good / Easy when revealed
+ * - `Z`: undo last review
  * - `R`: replay normal-speed audio
  * - `S`: replay slow-speed audio
  *
@@ -664,6 +746,7 @@ function isAnyModalOpen() {
  * @param {() => boolean} handlers.isRevealed
  * @param {() => void} handlers.onReveal
  * @param {(rating: number) => void} handlers.onRate
+ * @param {() => void} [handlers.onUndo]
  * @param {() => void} handlers.onPlayNormal
  * @param {() => void} handlers.onPlaySlow
  * @returns {() => void} unbind cleanup function
@@ -673,6 +756,7 @@ export function bindFlashcardShortcuts({
   isRevealed = () => false,
   onReveal = null,
   onRate = null,
+  onUndo = null,
   onPlayNormal = null,
   onPlaySlow = null,
 } = {}) {
@@ -703,6 +787,14 @@ export function bindFlashcardShortcuts({
       if (isRevealed() && typeof onRate === 'function') {
         event.preventDefault();
         onRate(Number(key));
+      }
+      return;
+    }
+
+    if (key === 'z' || key === 'Z') {
+      if (typeof onUndo === 'function') {
+        event.preventDefault();
+        onUndo();
       }
       return;
     }

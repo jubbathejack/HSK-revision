@@ -63,6 +63,9 @@ public final class ReaderModels {
      * @param masteredCount count of CJK tokens mapped to mastered SRS cards
      * @param learningCount count of CJK tokens mapped to learning SRS cards
      * @param unseenCount count of CJK tokens not yet seen in SRS
+     * @param knownCount count of known CJK tokens ({@code mastered + learning})
+     * @param knownPercent rounded percentage of known CJK tokens ({@code 0..100})
+     * @param difficultyLabel human-readable difficulty verdict ({@code Comfortable}, {@code i+1 Sweet Spot}, or {@code Challenging})
      */
     public record ReadabilitySummary(
             int hsk1To3Count,
@@ -76,7 +79,68 @@ public final class ReaderModels {
             Map<Integer, Integer> countsByLevel,
             int masteredCount,
             int learningCount,
-            int unseenCount) {
+            int unseenCount,
+            int knownCount,
+            int knownPercent,
+            String difficultyLabel) {
+
+        /**
+         * Backward-compatible constructor computing known counts and difficulty label from SRS totals.
+         *
+         * @param hsk1To3Count count of tokens in HSK Levels 1–3
+         * @param hsk4To6Count count of tokens in HSK Levels 4–6
+         * @param hsk7To9Count count of tokens in HSK Levels 7–9
+         * @param nonHskCount count of CJK tokens outside HSK 1–9
+         * @param hsk1To3Pct percentage for HSK Levels 1–3
+         * @param hsk4To6Pct percentage for HSK Levels 4–6
+         * @param hsk7To9Pct percentage for HSK Levels 7–9
+         * @param nonHskPct percentage for non-HSK tokens
+         * @param countsByLevel per-level token counts
+         * @param masteredCount count of mastered tokens
+         * @param learningCount count of learning tokens
+         * @param unseenCount count of unseen tokens
+         */
+        public ReadabilitySummary(
+                int hsk1To3Count,
+                int hsk4To6Count,
+                int hsk7To9Count,
+                int nonHskCount,
+                int hsk1To3Pct,
+                int hsk4To6Pct,
+                int hsk7To9Pct,
+                int nonHskPct,
+                Map<Integer, Integer> countsByLevel,
+                int masteredCount,
+                int learningCount,
+                int unseenCount) {
+            this(
+                    hsk1To3Count,
+                    hsk4To6Count,
+                    hsk7To9Count,
+                    nonHskCount,
+                    hsk1To3Pct,
+                    hsk4To6Pct,
+                    hsk7To9Pct,
+                    nonHskPct,
+                    countsByLevel,
+                    masteredCount,
+                    learningCount,
+                    unseenCount,
+                    masteredCount + learningCount,
+                    (masteredCount + learningCount + unseenCount) <= 0
+                            ? 0
+                            : (int) Math.round(((masteredCount + learningCount) * 100.0)
+                                    / (masteredCount + learningCount + unseenCount)),
+                    (masteredCount + learningCount + unseenCount) <= 0
+                            ? "Empty"
+                            : ((masteredCount + learningCount) * 100.0
+                                    / (masteredCount + learningCount + unseenCount)) >= 95.0
+                                    ? "Comfortable"
+                                    : ((masteredCount + learningCount) * 100.0
+                                            / (masteredCount + learningCount + unseenCount)) >= 85.0
+                                            ? "i+1 Sweet Spot"
+                                            : "Challenging");
+        }
     }
 
     /**

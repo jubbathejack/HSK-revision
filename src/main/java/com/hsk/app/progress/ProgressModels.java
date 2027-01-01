@@ -447,13 +447,35 @@ public final class ProgressModels {
      * @param preferredScheduler preferred scheduling algorithm ({@code sm2} or {@code fsrs})
      * @param leechThreshold lapse count threshold flagging a card as a leech ({@code 2..30})
      * @param updatedAt optional ISO-8601 UTC last-modified timestamp
+     * @param rolloverHour optional local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes optional client timezone offset in minutes ({@code -720..840})
      */
     public record BackupUserSettings(
             @Min(0) @Max(200) int dailyNewLimit,
             @Min(1) @Max(500) int dailyReviewLimit,
             @NotBlank @Pattern(regexp = "sm2|fsrs") String preferredScheduler,
             @Min(2) @Max(30) int leechThreshold,
-            @Size(max = 64) String updatedAt) {
+            @Size(max = 64) String updatedAt,
+            @Min(0) @Max(6) Integer rolloverHour,
+            @Min(-720) @Max(840) Integer timezoneOffsetMinutes) {
+
+        /**
+         * Backward-compatible constructor omitting rollover hour and timezone offset.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduling algorithm
+         * @param leechThreshold leech lapse threshold
+         * @param updatedAt optional ISO-8601 UTC update timestamp
+         */
+        public BackupUserSettings(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                String updatedAt) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, updatedAt, null, null);
+        }
     }
 
     /**

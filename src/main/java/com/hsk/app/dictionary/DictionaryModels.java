@@ -46,6 +46,7 @@ public final class DictionaryModels {
      * @param entryType {@code "character"} or {@code "word"}
      * @param readings primary and alternate readings
      * @param enrolledInSrs whether this entry already has at least one SRS flashcard
+     * @param examplePhrase optional top example phrase for inline display, or {@code null}
      */
     public record HskEntrySummary(
             long id,
@@ -53,7 +54,28 @@ public final class DictionaryModels {
             int hskLevel,
             String entryType,
             List<ReadingDto> readings,
-            boolean enrolledInSrs) {
+            boolean enrolledInSrs,
+            PhraseDto examplePhrase) {
+
+        /**
+         * Backward-compatible constructor omitting {@code examplePhrase}.
+         *
+         * @param id HSK entry ID
+         * @param simplified simplified Chinese word or character
+         * @param hskLevel HSK 3.0 level (1–9)
+         * @param entryType {@code "character"} or {@code "word"}
+         * @param readings primary and alternate readings
+         * @param enrolledInSrs whether this entry already has at least one SRS flashcard
+         */
+        public HskEntrySummary(
+                long id,
+                String simplified,
+                int hskLevel,
+                String entryType,
+                List<ReadingDto> readings,
+                boolean enrolledInSrs) {
+            this(id, simplified, hskLevel, entryType, readings, enrolledInSrs, null);
+        }
     }
 
     /**
@@ -179,5 +201,20 @@ public final class DictionaryModels {
     public record PhraseSearchResponse(
             long total,
             List<PhraseDto> phrases) {
+    }
+
+    /**
+     * Grouped compound HSK words containing a target character at the start, middle, or end.
+     *
+     * @param character searched Chinese character
+     * @param startsWith multi-character HSK words starting with {@code character}
+     * @param contains multi-character HSK words containing {@code character} in an interior position
+     * @param endsWith multi-character HSK words ending with {@code character}
+     */
+    public record CompoundWordsResponse(
+            String character,
+            List<HskEntrySummary> startsWith,
+            List<HskEntrySummary> contains,
+            List<HskEntrySummary> endsWith) {
     }
 }

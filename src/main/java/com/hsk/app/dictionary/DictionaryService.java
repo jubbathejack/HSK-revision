@@ -72,6 +72,14 @@ public class DictionaryService {
             return new DictionarySearchResponse("", total, items, List.of());
         }
 
+        if (hasWildcardSyntax(cleanQuery)) {
+            String likePattern = toSqlLikePattern(cleanQuery);
+            long total = repository.countSearchHskWildcard(likePattern, level, safeType);
+            List<HskEntrySummary> hskResults = repository.searchHskWildcard(
+                    likePattern, level, safeType, boundedLimit, boundedOffset);
+            return new DictionarySearchResponse(cleanQuery, total, hskResults, List.of());
+        }
+
         String plainPinyin = PinyinNormalizer.toPlainPinyin(cleanQuery);
         String ftsQuery = buildSafeFtsQuery(cleanQuery);
 
@@ -133,6 +141,27 @@ public class DictionaryService {
     }
 
     /**
+     * Finds multi-character HSK compound words containing a target character grouped by position
+     * ({@code startsWith}, interior {@code contains}, and {@code endsWith}).
+     *
+     * @param rawChar target Chinese character
+     * @param limit maximum compounds per bucket
+     * @return grouped compound word response
+     */
+    public DictionaryModels.CompoundWordsResponse findCompounds(String rawChar, int limit) {
+        String clean = rawChar == null ? "" : rawChar.trim();
+        if (clean.isEmpty()) {
+            return new DictionaryModels.CompoundWordsResponse("", List.of(), List.of(), List.of());
+        }
+        int safeLimit = Math.clamp(limit, 1, 50);
+        String escaped = DictionaryRepository.escapeLike(clean);
+        List<HskEntrySummary> startsWith = repository.findCompoundRows(clean, escaped + "%", false, safeLimit);
+        List<HskEntrySummary> contains = repository.findCompoundRows(clean, "%" + escaped + "%", true, safeLimit);
+        List<HskEntrySummary> endsWith = repository.findCompoundRows(clean, "%" + escaped, false, safeLimit);
+        return new DictionaryModels.CompoundWordsResponse(clean, startsWith, contains, endsWith);
+    }
+
+    /**
      * Searches or browses bundled example phrases.
      *
      * @param level HSK level filter ({@code 0} for all)
@@ -148,6 +177,60 @@ public class DictionaryService {
         long total = repository.countPhrases(level, cleanQuery);
         List<PhraseDto> phrases = repository.searchPhrases(level, cleanQuery, boundedLimit, boundedOffset);
         return new PhraseSearchResponse(total, phrases);
+    }
+
+    /**
+     * Checks whether a user query contains supported wildcard or anchor syntax ({@code *}, {@code ?},
+     * leading {@code ^}, or trailing {@code $}).
+     *
+     * @param query trimmed user query
+     * @return {@code true} if wildcard matching should be used
+     */
+    private boolean hasWildcardSyntax(String query) {
+        return query.indexOf('*') >= 0
+                || query.indexOf('?') >= 0
+                || query.startsWith("^")
+                || query.endsWith("$");
+    }
+
+    /**
+     * Safely translates user wildcard syntax ({@code *}, {@code ?}, {@code ^}, {@code $}) into a
+     * backslash-escaped SQL {@code LIKE} pattern.
+     *
+     * @param query trimmed wildcard query
+     * @return escaped SQL {@code LIKE} pattern
+     */
+    private String toSqlLikePattern(String query) {
+        boolean anchorStart = query.startsWith("^");
+        boolean anchorEnd = query.endsWith("$") && query.length() > 1;
+        String core = query;
+        if (anchorStart) {
+            core = core.substring(1);
+        }
+        if (anchorEnd) {
+            core = core.substring(0, core.length() - 1);
+        }
+        StringBuilder sb = new StringBuilder();
+        if (!anchorStart) {
+            sb.append('%');
+        }
+        for (int i = 0; i < core.length(); i++) {
+            char ch = core.charAt(i);
+            if (ch == '*') {
+                sb.append('%');
+            } else if (ch == '?') {
+                sb.append('_');
+            } else if (ch == '\\' || ch == '%' || ch == '_') {
+                sb.append('\\').append(ch);
+            } else {
+                sb.append(ch);
+            }
+        }
+        if (!anchorEnd) {
+            sb.append('%');
+        }
+        // Collapse redundant leading/trailing % when user already typed *.
+        return sb.toString().replaceAll("%{2,}", "%");
     }
 
     /**

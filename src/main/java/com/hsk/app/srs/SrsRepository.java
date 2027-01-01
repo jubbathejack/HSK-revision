@@ -59,6 +59,16 @@ public class SrsRepository {
     public static final boolean DEFAULT_BURY_SIBLINGS = true;
 
     /**
+     * Default daily study rollover hour (UTC midnight for backward compatibility).
+     */
+    public static final int DEFAULT_ROLLOVER_HOUR = 0;
+
+    /**
+     * Default timezone offset in minutes relative to UTC.
+     */
+    public static final int DEFAULT_TIMEZONE_OFFSET_MINUTES = 0;
+
+    /**
      * JDBC template connected to SQLite.
      */
     private final JdbcTemplate jdbcTemplate;
@@ -88,13 +98,16 @@ public class SrsRepository {
         long profileId = ProfileContext.currentProfileId();
         List<UserSettingsRow> rows = jdbcTemplate.query(
                 "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
-                        + "bury_siblings, updated_at FROM user_settings WHERE profile_id = ?",
+                        + "bury_siblings, rollover_hour, timezone_offset_minutes, updated_at "
+                        + "FROM user_settings WHERE profile_id = ?",
                 (rs, rowNum) -> new UserSettingsRow(
                         rs.getInt("daily_new_limit"),
                         rs.getInt("daily_review_limit"),
                         rs.getString("preferred_scheduler"),
                         rs.getInt("leech_threshold"),
                         rs.getInt("bury_siblings") != 0,
+                        rs.getInt("rollover_hour"),
+                        rs.getInt("timezone_offset_minutes"),
                         rs.getString("updated_at")),
                 profileId);
         if (rows.isEmpty()) {
@@ -104,6 +117,8 @@ public class SrsRepository {
                     DEFAULT_SCHEDULER,
                     DEFAULT_LEECH_THRESHOLD,
                     DEFAULT_BURY_SIBLINGS,
+                    DEFAULT_ROLLOVER_HOUR,
+                    DEFAULT_TIMEZONE_OFFSET_MINUTES,
                     null);
         }
         return rows.get(0);
@@ -126,11 +141,18 @@ public class SrsRepository {
             int leechThreshold,
             Instant now) {
         return upsertUserSettings(
-                dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, DEFAULT_BURY_SIBLINGS, now);
+                dailyNewLimit,
+                dailyReviewLimit,
+                preferredScheduler,
+                leechThreshold,
+                DEFAULT_BURY_SIBLINGS,
+                DEFAULT_ROLLOVER_HOUR,
+                DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                now);
     }
 
     /**
-     * Inserts or updates SRS settings for the active profile.
+     * Inserts or updates SRS settings for the active profile using default rollover hour and UTC offset.
      *
      * @param dailyNewLimit daily new-card cap
      * @param dailyReviewLimit daily review cap
@@ -147,19 +169,57 @@ public class SrsRepository {
             int leechThreshold,
             boolean burySiblings,
             Instant now) {
+        return upsertUserSettings(
+                dailyNewLimit,
+                dailyReviewLimit,
+                preferredScheduler,
+                leechThreshold,
+                burySiblings,
+                DEFAULT_ROLLOVER_HOUR,
+                DEFAULT_TIMEZONE_OFFSET_MINUTES,
+                now);
+    }
+
+    /**
+     * Inserts or updates SRS settings for the active profile including daily rollover hour and
+     * timezone offset.
+     *
+     * @param dailyNewLimit daily new-card cap
+     * @param dailyReviewLimit daily review cap
+     * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
+     * @param leechThreshold lapse threshold flagging leeches
+     * @param burySiblings whether reviewing a card automatically buries its sibling modes
+     * @param rolloverHour local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
+     * @param now current UTC timestamp
+     * @return persisted {@link UserSettingsRow}
+     */
+    public UserSettingsRow upsertUserSettings(
+            int dailyNewLimit,
+            int dailyReviewLimit,
+            String preferredScheduler,
+            int leechThreshold,
+            boolean burySiblings,
+            int rolloverHour,
+            int timezoneOffsetMinutes,
+            Instant now) {
         long profileId = ProfileContext.currentProfileId();
+        int safeRollover = Math.clamp(rolloverHour, 0, 6);
+        int safeOffset = Math.clamp(timezoneOffsetMinutes, -720, 840);
         String updatedAt = now.toString();
         jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
-                        + "leech_threshold, bury_siblings, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?) "
+                        + "leech_threshold, bury_siblings, rollover_hour, timezone_offset_minutes, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
                         + "preferred_scheduler = excluded.preferred_scheduler, "
                         + "leech_threshold = excluded.leech_threshold, "
                         + "bury_siblings = excluded.bury_siblings, "
+                        + "rollover_hour = excluded.rollover_hour, "
+                        + "timezone_offset_minutes = excluded.timezone_offset_minutes, "
                         + "updated_at = excluded.updated_at",
                 profileId,
                 dailyNewLimit,
@@ -167,9 +227,18 @@ public class SrsRepository {
                 preferredScheduler,
                 leechThreshold,
                 burySiblings ? 1 : 0,
+                safeRollover,
+                safeOffset,
                 updatedAt);
         return new UserSettingsRow(
-                dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold, burySiblings, updatedAt);
+                dailyNewLimit,
+                dailyReviewLimit,
+                preferredScheduler,
+                leechThreshold,
+                burySiblings,
+                safeRollover,
+                safeOffset,
+                updatedAt);
     }
 
     /**
@@ -685,6 +754,45 @@ public class SrsRepository {
     }
 
     /**
+     * Loads full persisted scheduling snapshots for a batch of card IDs scoped to the active profile.
+     *
+     * @param cardIds list of card primary keys
+     * @return map of card ID to {@link StoredCardSchedule}
+     */
+    public Map<Long, StoredCardSchedule> findStoredCardSchedules(List<Long> cardIds) {
+        if (cardIds == null || cardIds.isEmpty()) {
+            return Map.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(cardIds.size(), "?"));
+        List<Object> params = new ArrayList<>(cardIds.size() + 1);
+        params.add(ProfileContext.currentProfileId());
+        params.addAll(cardIds);
+        Instant fallbackNow = Instant.now();
+        Map<Long, StoredCardSchedule> map = new LinkedHashMap<>();
+        jdbcTemplate.query(
+                "SELECT id, entry_id, state, ease_factor, interval_days, repetitions, lapses, due_at, "
+                        + "last_reviewed_at, fsrs_stability, fsrs_difficulty "
+                        + "FROM srs_cards WHERE profile_id = ? AND id IN (" + placeholders + ")",
+                rs -> {
+                    StoredCardSchedule snap = new StoredCardSchedule(
+                            rs.getLong("id"),
+                            rs.getLong("entry_id"),
+                            rs.getString("state"),
+                            rs.getDouble("ease_factor"),
+                            rs.getInt("interval_days"),
+                            rs.getInt("repetitions"),
+                            rs.getInt("lapses"),
+                            parseRequiredInstantOrDefault(rs.getString("due_at"), fallbackNow),
+                            parseNullableInstant(rs.getString("last_reviewed_at")),
+                            getNullableDouble(rs, "fsrs_stability"),
+                            getNullableDouble(rs, "fsrs_difficulty"));
+                    map.put(snap.cardId(), snap);
+                },
+                params.toArray());
+        return map;
+    }
+
+    /**
      * Persists updated SM-2 scheduling fields on {@code srs_cards} and appends a {@code review_logs} entry.
      *
      * @param cardId card primary key
@@ -699,7 +807,7 @@ public class SrsRepository {
             int rating,
             long responseTimeMs,
             Instant now) {
-        saveReview(cardId, updated, null, null, rating, responseTimeMs, now);
+        saveReviewReturningLogId(cardId, updated, null, null, rating, responseTimeMs, now);
     }
 
     /**
@@ -715,6 +823,30 @@ public class SrsRepository {
      * @param now current UTC timestamp
      */
     public void saveReview(
+            long cardId,
+            CardSchedule updated,
+            Double fsrsStability,
+            Double fsrsDifficulty,
+            int rating,
+            long responseTimeMs,
+            Instant now) {
+        saveReviewReturningLogId(cardId, updated, fsrsStability, fsrsDifficulty, rating, responseTimeMs, now);
+    }
+
+    /**
+     * Persists updated scheduling fields and appends a {@code review_logs} entry, returning the
+     * generated review log row ID for single-step undo support.
+     *
+     * @param cardId card primary key
+     * @param updated updated scheduling parameters
+     * @param fsrsStability nullable FSRS stability in days
+     * @param fsrsDifficulty nullable FSRS difficulty
+     * @param rating learner rating (1–4)
+     * @param responseTimeMs response latency in milliseconds
+     * @param now current UTC timestamp
+     * @return generated {@code review_logs.id}, or {@code null} if unavailable
+     */
+    public Long saveReviewReturningLogId(
             long cardId,
             CardSchedule updated,
             Double fsrsStability,
@@ -748,6 +880,156 @@ public class SrsRepository {
                 rating,
                 responseTimeMs,
                 now.toString());
+        return jdbcTemplate.queryForObject("SELECT last_insert_rowid()", Long.class);
+    }
+
+    /**
+     * Saves or replaces the active profile's single-step SRS review undo snapshot.
+     *
+     * @param previous previous card schedule prior to the review
+     * @param reviewLogId generated review log ID to delete on undo, or {@code null}
+     * @param buriedSiblingIdsJson JSON array of sibling card IDs newly buried by this review
+     * @param now current UTC timestamp
+     */
+    public void saveUndoSnapshot(
+            StoredCardSchedule previous,
+            Long reviewLogId,
+            String buriedSiblingIdsJson,
+            Instant now) {
+        long profileId = ProfileContext.currentProfileId();
+        jdbcTemplate.update(
+                "INSERT INTO srs_undo_snapshots ("
+                        + "profile_id, card_id, review_log_id, prev_state, prev_ease_factor, "
+                        + "prev_interval_days, prev_repetitions, prev_lapses, prev_due_at, "
+                        + "prev_last_reviewed_at, prev_fsrs_stability, prev_fsrs_difficulty, "
+                        + "buried_sibling_ids_json, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id) DO UPDATE SET "
+                        + "card_id = excluded.card_id, "
+                        + "review_log_id = excluded.review_log_id, "
+                        + "prev_state = excluded.prev_state, "
+                        + "prev_ease_factor = excluded.prev_ease_factor, "
+                        + "prev_interval_days = excluded.prev_interval_days, "
+                        + "prev_repetitions = excluded.prev_repetitions, "
+                        + "prev_lapses = excluded.prev_lapses, "
+                        + "prev_due_at = excluded.prev_due_at, "
+                        + "prev_last_reviewed_at = excluded.prev_last_reviewed_at, "
+                        + "prev_fsrs_stability = excluded.prev_fsrs_stability, "
+                        + "prev_fsrs_difficulty = excluded.prev_fsrs_difficulty, "
+                        + "buried_sibling_ids_json = excluded.buried_sibling_ids_json, "
+                        + "created_at = excluded.created_at",
+                profileId,
+                previous.cardId(),
+                reviewLogId,
+                previous.state(),
+                previous.easeFactor(),
+                previous.intervalDays(),
+                previous.repetitions(),
+                previous.lapses(),
+                previous.dueAt().toString(),
+                previous.lastReviewedAt() != null ? previous.lastReviewedAt().toString() : null,
+                previous.fsrsStability(),
+                previous.fsrsDifficulty(),
+                buriedSiblingIdsJson != null ? buriedSiblingIdsJson : "[]",
+                now.toString());
+    }
+
+    /**
+     * Loads the active profile's durable single-step undo snapshot if one exists.
+     *
+     * @return optional {@link UndoSnapshotRow}
+     */
+    public Optional<UndoSnapshotRow> findUndoSnapshot() {
+        long profileId = ProfileContext.currentProfileId();
+        List<UndoSnapshotRow> rows = jdbcTemplate.query(
+                "SELECT card_id, review_log_id, prev_state, prev_ease_factor, prev_interval_days, "
+                        + "prev_repetitions, prev_lapses, prev_due_at, prev_last_reviewed_at, "
+                        + "prev_fsrs_stability, prev_fsrs_difficulty, buried_sibling_ids_json "
+                        + "FROM srs_undo_snapshots WHERE profile_id = ?",
+                (rs, rowNum) -> {
+                    Object logObj = rs.getObject("review_log_id");
+                    Long logId = logObj == null ? null : ((Number) logObj).longValue();
+                    return new UndoSnapshotRow(
+                            rs.getLong("card_id"),
+                            logId,
+                            rs.getString("prev_state"),
+                            rs.getDouble("prev_ease_factor"),
+                            rs.getInt("prev_interval_days"),
+                            rs.getInt("prev_repetitions"),
+                            rs.getInt("prev_lapses"),
+                            rs.getString("prev_due_at"),
+                            rs.getString("prev_last_reviewed_at"),
+                            getNullableDouble(rs, "prev_fsrs_stability"),
+                            getNullableDouble(rs, "prev_fsrs_difficulty"),
+                            rs.getString("buried_sibling_ids_json"));
+                },
+                profileId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * Deletes the active profile's stored single-step undo snapshot.
+     */
+    public void deleteUndoSnapshot() {
+        jdbcTemplate.update(
+                "DELETE FROM srs_undo_snapshots WHERE profile_id = ?",
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Restores an SRS card's previous scheduling fields from an undo snapshot.
+     *
+     * @param snapshot undo snapshot to restore
+     * @return number of affected rows
+     */
+    public int restoreCardSchedule(UndoSnapshotRow snapshot) {
+        return jdbcTemplate.update(
+                "UPDATE srs_cards SET state = ?, ease_factor = ?, interval_days = ?, "
+                        + "repetitions = ?, lapses = ?, due_at = ?, last_reviewed_at = ?, "
+                        + "fsrs_stability = ?, fsrs_difficulty = ? "
+                        + "WHERE id = ? AND profile_id = ?",
+                snapshot.prevState(),
+                snapshot.prevEaseFactor(),
+                snapshot.prevIntervalDays(),
+                snapshot.prevRepetitions(),
+                snapshot.prevLapses(),
+                snapshot.prevDueAt(),
+                snapshot.prevLastReviewedAt(),
+                snapshot.prevFsrsStability(),
+                snapshot.prevFsrsDifficulty(),
+                snapshot.cardId(),
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Deletes a single review log entry belonging to the active profile.
+     *
+     * @param reviewLogId review log primary key
+     */
+    public void deleteReviewLogById(long reviewLogId) {
+        jdbcTemplate.update(
+                "DELETE FROM review_logs WHERE id = ? AND profile_id = ?",
+                reviewLogId,
+                ProfileContext.currentProfileId());
+    }
+
+    /**
+     * Clears {@code buried_until} on a specific list of sibling card IDs belonging to the active profile.
+     *
+     * @param cardIds card primary keys to unbury
+     * @return number of unburied rows
+     */
+    public int unburyCardsByIds(List<Long> cardIds) {
+        if (cardIds == null || cardIds.isEmpty()) {
+            return 0;
+        }
+        String placeholders = String.join(",", Collections.nCopies(cardIds.size(), "?"));
+        List<Object> params = new ArrayList<>(cardIds.size() + 1);
+        params.add(ProfileContext.currentProfileId());
+        params.addAll(cardIds);
+        return jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = NULL WHERE profile_id = ? AND id IN (" + placeholders + ")",
+                params.toArray());
     }
 
     /**
@@ -781,16 +1063,41 @@ public class SrsRepository {
      * @return number of sibling cards newly buried
      */
     public int burySiblingCards(long cardId, long entryId, String buriedUntil) {
+        return burySiblingCardsReturningIds(cardId, entryId, buriedUntil).size();
+    }
+
+    /**
+     * Automatically buries all non-suspended sibling card modes sharing {@code entryId} (excluding
+     * {@code cardId}) until {@code buriedUntil} and returns the IDs of siblings newly buried.
+     *
+     * @param cardId card primary key that was just reviewed
+     * @param entryId vocabulary entry ID shared by sibling cards
+     * @param buriedUntil UTC date string ({@code YYYY-MM-DD}) until which siblings are buried
+     * @return list of newly buried sibling card IDs
+     */
+    public List<Long> burySiblingCardsReturningIds(long cardId, long entryId, String buriedUntil) {
         long profileId = ProfileContext.currentProfileId();
-        return jdbcTemplate.update(
-                "UPDATE srs_cards SET buried_until = ? "
+        List<Long> siblingIds = jdbcTemplate.queryForList(
+                "SELECT id FROM srs_cards "
                         + "WHERE profile_id = ? AND entry_id = ? AND id != ? AND suspended = 0 "
                         + "AND (buried_until IS NULL OR buried_until < ?)",
-                buriedUntil,
+                Long.class,
                 profileId,
                 entryId,
                 cardId,
                 buriedUntil);
+        if (siblingIds.isEmpty()) {
+            return List.of();
+        }
+        String placeholders = String.join(",", Collections.nCopies(siblingIds.size(), "?"));
+        List<Object> params = new ArrayList<>(siblingIds.size() + 2);
+        params.add(buriedUntil);
+        params.add(profileId);
+        params.addAll(siblingIds);
+        jdbcTemplate.update(
+                "UPDATE srs_cards SET buried_until = ? WHERE profile_id = ? AND id IN (" + placeholders + ")",
+                params.toArray());
+        return siblingIds;
     }
 
     /**
@@ -843,12 +1150,31 @@ public class SrsRepository {
      * @return total matching cards
      */
     public long countManagedCards(String filter, int level, int leechThreshold, String todayUtc) {
+        return countManagedCards(filter, level, leechThreshold, todayUtc, null);
+    }
+
+    /**
+     * Counts cards matching the card management filter and optional keyword query for the active profile.
+     *
+     * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
+     * @param level optional HSK level filter ({@code 0} for all)
+     * @param leechThreshold active leech threshold
+     * @param todayUtc current logical study date string ({@code YYYY-MM-DD})
+     * @param query optional keyword query matching simplified Hanzi, pinyin, or English definition
+     * @return total matching cards
+     */
+    public long countManagedCards(
+            String filter,
+            int level,
+            int leechThreshold,
+            String todayUtc,
+            String query) {
         StringBuilder sql = new StringBuilder(
                 "SELECT COUNT(*) FROM srs_cards c INNER JOIN hsk_entries e ON e.id = c.entry_id "
                         + "WHERE c.profile_id = ?");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
-        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc);
+        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc, query);
         Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
         return count == null ? 0L : count;
     }
@@ -871,6 +1197,31 @@ public class SrsRepository {
             String todayUtc,
             int limit,
             int offset) {
+        return findManagedCards(filter, level, leechThreshold, todayUtc, null, null, limit, offset);
+    }
+
+    /**
+     * Lists paginated SRS cards for the card management modal supporting keyword search and sort order.
+     *
+     * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
+     * @param level optional HSK level filter ({@code 0} for all)
+     * @param leechThreshold active leech threshold
+     * @param todayUtc current logical study date string ({@code YYYY-MM-DD})
+     * @param query optional keyword query matching simplified Hanzi, pinyin, or English definition
+     * @param sort optional sort mode ({@code lapses}, {@code difficulty}, {@code due}, or {@code alpha})
+     * @param limit page size
+     * @param offset page offset
+     * @return page of {@link ManagedCardDto} items
+     */
+    public List<ManagedCardDto> findManagedCards(
+            String filter,
+            int level,
+            int leechThreshold,
+            String todayUtc,
+            String query,
+            String sort,
+            int limit,
+            int offset) {
         StringBuilder sql = new StringBuilder(
                 "SELECT c.id, c.entry_id, c.card_type, c.state, c.interval_days, c.ease_factor, "
                         + "c.repetitions, c.lapses, c.suspended, c.buried_until, "
@@ -880,8 +1231,16 @@ public class SrsRepository {
                         + "WHERE c.profile_id = ?");
         List<Object> params = new ArrayList<>();
         params.add(ProfileContext.currentProfileId());
-        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc);
-        if ("buried".equals(filter)) {
+        appendManageFilters(sql, params, filter, level, leechThreshold, todayUtc, query);
+        if ("lapses".equals(sort)) {
+            sql.append(" ORDER BY c.lapses DESC, c.due_at ASC");
+        } else if ("difficulty".equals(sort)) {
+            sql.append(" ORDER BY COALESCE(c.fsrs_difficulty, 0) DESC, c.ease_factor ASC, c.lapses DESC");
+        } else if ("due".equals(sort)) {
+            sql.append(" ORDER BY c.due_at ASC, e.hsk_level ASC, e.source_order ASC");
+        } else if ("alpha".equals(sort)) {
+            sql.append(" ORDER BY e.simplified ASC, e.hsk_level ASC");
+        } else if ("buried".equals(filter)) {
             sql.append(" ORDER BY c.buried_until ASC, e.hsk_level ASC, e.source_order ASC");
         } else if ("leeches".equals(filter) || "suspended".equals(filter)) {
             sql.append(" ORDER BY c.lapses DESC, e.hsk_level ASC, e.source_order ASC");
@@ -1124,7 +1483,8 @@ public class SrsRepository {
      * @param filter filter token ({@code all}, {@code leeches}, {@code suspended}, or {@code buried})
      * @param level HSK level filter ({@code 0} for all)
      * @param leechThreshold active leech threshold
-     * @param todayUtc current UTC date string ({@code YYYY-MM-DD})
+     * @param todayUtc current logical study date string ({@code YYYY-MM-DD})
+     * @param query optional keyword query matching Hanzi, pinyin, or English definition
      */
     private void appendManageFilters(
             StringBuilder sql,
@@ -1132,7 +1492,8 @@ public class SrsRepository {
             String filter,
             int level,
             int leechThreshold,
-            String todayUtc) {
+            String todayUtc,
+            String query) {
         if (level > 0) {
             sql.append(" AND e.hsk_level = ?");
             params.add(level);
@@ -1145,6 +1506,17 @@ public class SrsRepository {
         } else if ("buried".equals(filter)) {
             sql.append(" AND c.buried_until IS NOT NULL AND c.buried_until > ?");
             params.add(todayUtc);
+        }
+        if (query != null && !query.isBlank()) {
+            String like = "%" + query.trim().toLowerCase(java.util.Locale.ROOT) + "%";
+            sql.append(" AND (LOWER(e.simplified) LIKE ? OR EXISTS ("
+                    + "SELECT 1 FROM hsk_entry_readings r WHERE r.entry_id = e.id "
+                    + "AND (LOWER(r.pinyin_plain) LIKE ? OR LOWER(r.pinyin_tone) LIKE ? "
+                    + "OR LOWER(r.full_definition) LIKE ?)))");
+            params.add(like);
+            params.add(like);
+            params.add(like);
+            params.add(like);
         }
     }
 
@@ -1354,6 +1726,8 @@ public class SrsRepository {
      * @param preferredScheduler preferred scheduler ({@code sm2} or {@code fsrs})
      * @param leechThreshold lapse threshold flagging leeches
      * @param burySiblings whether reviewing a card automatically buries its sibling modes
+     * @param rolloverHour local daily rollover hour ({@code 0..6})
+     * @param timezoneOffsetMinutes client timezone offset in minutes ({@code -720..840})
      * @param updatedAt ISO-8601 UTC update timestamp, or {@code null} if default
      */
     public record UserSettingsRow(
@@ -1362,10 +1736,13 @@ public class SrsRepository {
             String preferredScheduler,
             int leechThreshold,
             boolean burySiblings,
+            int rolloverHour,
+            int timezoneOffsetMinutes,
             String updatedAt) {
 
         /**
-         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true}.
+         * Backward-compatible constructor defaulting {@code burySiblings} to {@code true} and rollover
+         * fields to UTC midnight.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -1380,8 +1757,60 @@ public class SrsRepository {
                 int leechThreshold,
                 String updatedAt) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    DEFAULT_BURY_SIBLINGS, updatedAt);
+                    DEFAULT_BURY_SIBLINGS, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES, updatedAt);
         }
+
+        /**
+         * Backward-compatible constructor defaulting rollover fields to UTC midnight.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduler
+         * @param leechThreshold lapse threshold flagging leeches
+         * @param burySiblings whether reviewing a card automatically buries its sibling modes
+         * @param updatedAt ISO-8601 UTC update timestamp
+         */
+        public UserSettingsRow(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                boolean burySiblings,
+                String updatedAt) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    burySiblings, DEFAULT_ROLLOVER_HOUR, DEFAULT_TIMEZONE_OFFSET_MINUTES, updatedAt);
+        }
+    }
+
+    /**
+     * Durable single-step undo snapshot persisted for a learner profile's last flashcard review.
+     *
+     * @param cardId card primary key
+     * @param reviewLogId optional review log ID to remove on undo
+     * @param prevState previous lifecycle state
+     * @param prevEaseFactor previous SM-2 ease factor
+     * @param prevIntervalDays previous interval in days
+     * @param prevRepetitions previous repetition count
+     * @param prevLapses previous lapse count
+     * @param prevDueAt previous ISO-8601 due timestamp
+     * @param prevLastReviewedAt previous ISO-8601 last reviewed timestamp, or {@code null}
+     * @param prevFsrsStability previous FSRS stability, or {@code null}
+     * @param prevFsrsDifficulty previous FSRS difficulty, or {@code null}
+     * @param buriedSiblingIdsJson JSON array of sibling card IDs newly buried by that review
+     */
+    public record UndoSnapshotRow(
+            long cardId,
+            Long reviewLogId,
+            String prevState,
+            double prevEaseFactor,
+            int prevIntervalDays,
+            int prevRepetitions,
+            int prevLapses,
+            String prevDueAt,
+            String prevLastReviewedAt,
+            Double prevFsrsStability,
+            Double prevFsrsDifficulty,
+            String buriedSiblingIdsJson) {
     }
 
     /**

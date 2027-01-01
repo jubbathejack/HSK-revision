@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v16';
+const CACHE_VERSION = 'hsk-pwa-v17';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -16,6 +16,7 @@ const MAX_PROFILE_CACHE_ENTRIES = 120;
 const EXPECTED_CACHES = new Set([SHELL_CACHE, RUNTIME_CACHE, PROFILE_CACHE, AUDIO_CACHE]);
 
 const SHARED_CURRICULUM_API_PREFIXES = [
+  '/api/dictionary/compounds',
   '/api/handwriting/components',
   '/api/handwriting/config',
   '/api/handwriting/confusables',
@@ -56,6 +57,7 @@ const APP_SHELL_ASSETS = [
   '/js/canvas.js',
   '/js/components.js',
   '/js/lessons.js',
+  '/js/lookup-sheet.js',
   '/js/mock-exam.js',
   '/js/multi-char-writer.js',
   '/js/notes.js',
@@ -63,11 +65,13 @@ const APP_SHELL_ASSETS = [
   '/js/profiles.js',
   '/js/pwa.js',
   '/js/reader.js',
+  '/js/sfx.js',
   '/js/speech.js',
   '/js/srs-controls.js',
   '/js/theme-init.js',
   '/js/theme.js',
   '/js/tone-calibration.js',
+  '/js/tone-colors.js',
   '/js/tone-pairs.js',
   '/js/wordlists.js',
 ];

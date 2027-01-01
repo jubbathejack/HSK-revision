@@ -240,11 +240,30 @@ export function buildEtymologyCard(el, charData, { onComponentClick } = {}) {
   }
 
   if (distinctComps.length >= 2) {
+    const idsParts = extractIdsComponents(charData?.decomposition || '', '');
     const legendRow = el('div', { className: 'etymology-legend-row' }, [
       el('span', { className: 'muted' }, ['Stroke components:']),
-      ...distinctComps.slice(0, 4).map((idx) => el('span', {
-        className: `etymology-comp-swatch comp-${idx % 4}`,
-      }, [`Part ${idx + 1}`])),
+      ...distinctComps.slice(0, 4).map((idx) => {
+        const glyph = idsParts[idx] || '';
+        let roleHint = '';
+        if (glyph && ety?.semantic && glyph === ety.semantic) {
+          roleHint = ' · meaning';
+        } else if (glyph && ety?.phonetic && glyph === ety.phonetic) {
+          roleHint = ' · sound';
+        }
+        const label = glyph ? `${glyph}${roleHint}` : `Part ${idx + 1}`;
+        return onComponentClick && glyph
+          ? el('button', {
+            type: 'button',
+            className: `etymology-comp-swatch comp-${idx % 4}`,
+            lang: 'zh-Hans',
+            onClick: () => onComponentClick(glyph),
+          }, [label])
+          : el('span', {
+            className: `etymology-comp-swatch comp-${idx % 4}`,
+            lang: glyph ? 'zh-Hans' : null,
+          }, [label]);
+      }),
     ]);
     card.appendChild(legendRow);
   }
