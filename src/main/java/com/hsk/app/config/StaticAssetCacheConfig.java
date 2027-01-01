@@ -47,6 +47,7 @@ public class StaticAssetCacheConfig {
                 "/icon-192.png",
                 "/icon-512.png",
                 "/sw.js",
+                "/css/*",
                 "/js/*",
                 "/fonts/*");
         return registration;

@@ -67,6 +67,7 @@ export function createLessonsController(deps) {
     disposeSpeechWidgets,
     onDailyPlanAction,
     onComponentClick,
+    showDailyPlan = true,
   } = deps;
 
   const formatHskLevel = formatLevelDep || ((lvl) => (Number(lvl) === 7 ? '7–9' : String(lvl)));
@@ -456,7 +457,7 @@ export function createLessonsController(deps) {
       ]),
     ]);
 
-    if (state.dailyPlan && Array.isArray(state.dailyPlan.steps) && state.dailyPlan.steps.length > 0) {
+    if (showDailyPlan && state.dailyPlan && Array.isArray(state.dailyPlan.steps) && state.dailyPlan.steps.length > 0) {
       const plan = state.dailyPlan;
       const firstIncompleteId = (plan.steps.find((s) => !s.completed) || {}).id || null;
       const stepRows = plan.steps.map((step, idx) => {
@@ -488,6 +489,7 @@ export function createLessonsController(deps) {
       });
 
       const recLevel = Number(plan.recommendedLevel || 0);
+      const remainingSteps = Math.max(0, plan.totalSteps - plan.completedSteps);
       const dailyCard = el('section', {
         className: 'card daily-plan-card',
         'aria-label': "Today's Study Plan",
@@ -498,7 +500,7 @@ export function createLessonsController(deps) {
             el('h2', { className: 'daily-plan-title' }, [
               plan.completedSteps >= plan.totalSteps
                 ? 'Daily study plan complete!'
-                : `${plan.totalSteps - plan.completedSteps} step(s) left today`,
+                : `${remainingSteps} ${remainingSteps === 1 ? 'step' : 'steps'} left today`,
             ]),
           ]),
           el('div', { className: 'daily-plan-badges' }, [

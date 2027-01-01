@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v17';
+const CACHE_VERSION = 'hsk-pwa-v18';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -43,6 +43,10 @@ const APP_SHELL_ASSETS = [
   '/',
   '/index.html',
   '/styles.css',
+  '/css/base.css',
+  '/css/components.css',
+  '/css/studio.css',
+  '/css/responsive.css',
   '/manifest.webmanifest',
   '/icon.svg',
   '/apple-touch-icon.png',
@@ -56,6 +60,7 @@ const APP_SHELL_ASSETS = [
   '/js/canvas-settings.js',
   '/js/canvas.js',
   '/js/components.js',
+  '/js/dict-drawer.js',
   '/js/lessons.js',
   '/js/lookup-sheet.js',
   '/js/mock-exam.js',
@@ -70,10 +75,12 @@ const APP_SHELL_ASSETS = [
   '/js/srs-controls.js',
   '/js/theme-init.js',
   '/js/theme.js',
+  '/js/today.js',
   '/js/tone-calibration.js',
   '/js/tone-colors.js',
   '/js/tone-pairs.js',
   '/js/wordlists.js',
+  '/js/zen-studio.js',
 ];
 
 /**
