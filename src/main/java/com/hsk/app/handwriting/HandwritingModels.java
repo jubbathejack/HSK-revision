@@ -313,14 +313,12 @@ public final class HandwritingModels {
      * @param strokeAnimationMode normalized stroke-order animation mode ({@code smooth} or {@code instant})
      * @param smoothStrokeAnimation {@code true} when strokes animate progressively along their direction
      * @param snapStrokes {@code true} when accepted strokes snap into crisp calligraphy glyphs by default
-     * @param showOrderNumbers {@code true} when numbered start badges appear on guided strokes by default
      * @param thinStylusInk {@code true} when thinner pressure-sensitive raw pen ink is enabled by default
      */
     public record HandwritingConfigDto(
             String strokeAnimationMode,
             boolean smoothStrokeAnimation,
             boolean snapStrokes,
-            boolean showOrderNumbers,
             boolean thinStylusInk) {
     }
 }

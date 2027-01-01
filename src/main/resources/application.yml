@@ -53,7 +53,6 @@ hsk:
   handwriting:
     stroke-animation-mode: ${HSK_HANDWRITING_STROKE_ANIMATION_MODE:smooth}
     snap-strokes: ${HSK_HANDWRITING_SNAP_STROKES:true}
-    show-order-numbers: ${HSK_HANDWRITING_SHOW_ORDER_NUMBERS:true}
     thin-stylus-ink: ${HSK_HANDWRITING_THIN_STYLUS_INK:false}
   metrics:
     enabled: ${HSK_METRICS_ENABLED:true}

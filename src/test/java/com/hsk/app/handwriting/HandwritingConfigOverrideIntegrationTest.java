@@ -20,7 +20,6 @@ import org.springframework.test.web.servlet.MockMvc;
         "HSK_DB_PATH=/tmp/hsk-handwriting-config-test.db",
         "hsk.handwriting.stroke-animation-mode=instant",
         "hsk.handwriting.snap-strokes=false",
-        "hsk.handwriting.show-order-numbers=false",
         "hsk.handwriting.thin-stylus-ink=true"
 })
 class HandwritingConfigOverrideIntegrationTest {
@@ -42,7 +41,6 @@ class HandwritingConfigOverrideIntegrationTest {
                 .andExpect(jsonPath("$.strokeAnimationMode").value("instant"))
                 .andExpect(jsonPath("$.smoothStrokeAnimation").value(false))
                 .andExpect(jsonPath("$.snapStrokes").value(false))
-                .andExpect(jsonPath("$.showOrderNumbers").value(false))
                 .andExpect(jsonPath("$.thinStylusInk").value(true));
     }
 }

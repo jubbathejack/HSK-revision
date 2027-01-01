@@ -8,7 +8,6 @@ const SNAP_TRANSITION_MS = 180;
 const serverCanvasDefaults = {
   strokeAnimationMode: 'smooth',
   snapStrokes: true,
-  showOrderNumbers: true,
   thinStylusInk: false,
   gridStyle: 'mizige',
   colorByComponent: false,
@@ -41,9 +40,6 @@ function readStoredCanvasOverrides() {
     }
     if (typeof parsed.snapStrokes === 'boolean') {
       validated.snapStrokes = parsed.snapStrokes;
-    }
-    if (typeof parsed.showOrderNumbers === 'boolean') {
-      validated.showOrderNumbers = parsed.showOrderNumbers;
     }
     if (typeof parsed.thinStylusInk === 'boolean') {
       validated.thinStylusInk = parsed.thinStylusInk;
@@ -95,7 +91,6 @@ function emitCanvasSettingsChanged() {
  * @returns {{
  *   strokeAnimationMode: 'smooth' | 'instant',
  *   snapStrokes: boolean,
- *   showOrderNumbers: boolean,
  *   thinStylusInk: boolean,
  *   gridStyle: 'mizige' | 'tianzige' | 'none',
  *   colorByComponent: boolean
@@ -113,7 +108,6 @@ export function getCanvasSettings() {
  * @param {Partial<{
  *   strokeAnimationMode: 'smooth' | 'instant',
  *   snapStrokes: boolean,
- *   showOrderNumbers: boolean,
  *   thinStylusInk: boolean,
  *   gridStyle: 'mizige' | 'tianzige' | 'none',
  *   colorByComponent: boolean
@@ -129,9 +123,6 @@ export function updateCanvasSettings(partial) {
   }
   if (typeof partial.snapStrokes === 'boolean') {
     userCanvasOverrides.snapStrokes = partial.snapStrokes;
-  }
-  if (typeof partial.showOrderNumbers === 'boolean') {
-    userCanvasOverrides.showOrderNumbers = partial.showOrderNumbers;
   }
   if (typeof partial.thinStylusInk === 'boolean') {
     userCanvasOverrides.thinStylusInk = partial.thinStylusInk;
@@ -216,9 +207,6 @@ export function loadHandwritingConfig(force = false) {
       }
       if (data && typeof data.snapStrokes === 'boolean') {
         serverCanvasDefaults.snapStrokes = data.snapStrokes;
-      }
-      if (data && typeof data.showOrderNumbers === 'boolean') {
-        serverCanvasDefaults.showOrderNumbers = data.showOrderNumbers;
       }
       if (data && typeof data.thinStylusInk === 'boolean') {
         serverCanvasDefaults.thinStylusInk = data.thinStylusInk;
@@ -363,108 +351,6 @@ export function computeStrokeDrawDurationMs(medianLength) {
 }
 
 /**
- * Computes unobstructed badge and directional arrow geometry for a stroke start cue.
- * The arrow shaft starts cleanly outside the badge radius so it never crosses or obscures the number.
- * @param {Array<{x: number, y: number}> | null | undefined} medianPoints
- * @param {boolean} [showOrderNumbers]
- * @returns {{
- *   start: {x: number, y: number},
- *   badgeRadius: number,
- *   arrow: {
- *     from: {x: number, y: number},
- *     to: {x: number, y: number},
- *     leftWing: {x: number, y: number},
- *     rightWing: {x: number, y: number}
- *   } | null
- * } | null}
- */
-export function computeStrokeOrderCueGeometry(medianPoints, showOrderNumbers = true) {
-  if (!Array.isArray(medianPoints) || medianPoints.length < 2) {
-    return null;
-  }
-  const p0 = medianPoints[0];
-  if (!p0 || !Number.isFinite(p0.x) || !Number.isFinite(p0.y)) {
-    return null;
-  }
-  const start = {
-    x: Math.max(44, Math.min(980, p0.x)),
-    y: Math.max(44, Math.min(980, p0.y)),
-  };
-  const badgeRadius = showOrderNumbers ? 30 : 10;
-
-  let dirTarget = null;
-  let medianLen = 0;
-  for (let i = 1; i < medianPoints.length; i += 1) {
-    const prev = medianPoints[i - 1];
-    const curr = medianPoints[i];
-    if (!curr || !Number.isFinite(curr.x) || !Number.isFinite(curr.y)) {
-      continue;
-    }
-    if (prev && Number.isFinite(prev.x) && Number.isFinite(prev.y)) {
-      medianLen += Math.hypot(curr.x - prev.x, curr.y - prev.y);
-    }
-    const distFromStart = Math.hypot(curr.x - p0.x, curr.y - p0.y);
-    if (!dirTarget && distFromStart >= 24) {
-      dirTarget = curr;
-    }
-  }
-  if (!dirTarget) {
-    for (let i = medianPoints.length - 1; i >= 1; i -= 1) {
-      const curr = medianPoints[i];
-      if (curr && Number.isFinite(curr.x) && Number.isFinite(curr.y)
-        && Math.hypot(curr.x - p0.x, curr.y - p0.y) >= 0.01) {
-        dirTarget = curr;
-        break;
-      }
-    }
-  }
-  if (!dirTarget) {
-    return { start, badgeRadius, arrow: null };
-  }
-
-  const dx = dirTarget.x - p0.x;
-  const dy = dirTarget.y - p0.y;
-  const dirLen = Math.hypot(dx, dy);
-  if (dirLen < 0.01) {
-    return { start, badgeRadius, arrow: null };
-  }
-  const ux = dx / dirLen;
-  const uy = dy / dirLen;
-
-  const arrowOffset = badgeRadius + 6;
-  const arrowLength = Math.min(Math.max(medianLen * 0.42, 48), 96);
-  const from = {
-    x: start.x + ux * arrowOffset,
-    y: start.y + uy * arrowOffset,
-  };
-  const to = {
-    x: start.x + ux * (arrowOffset + arrowLength),
-    y: start.y + uy * (arrowOffset + arrowLength),
-  };
-
-  const headLen = 22;
-  const headHalfAngle = 0.48;
-  const bx = -ux;
-  const by = -uy;
-  const cosA = Math.cos(headHalfAngle);
-  const sinA = Math.sin(headHalfAngle);
-  const leftWing = {
-    x: to.x + (bx * cosA - by * sinA) * headLen,
-    y: to.y + (bx * sinA + by * cosA) * headLen,
-  };
-  const rightWing = {
-    x: to.x + (bx * cosA + by * sinA) * headLen,
-    y: to.y + (-bx * sinA + by * cosA) * headLen,
-  };
-
-  return {
-    start,
-    badgeRadius,
-    arrow: { from, to, leftWing, rightWing },
-  };
-}
-
-/**
  * Interactive 1024x1024 Pointer-Events handwriting canvas controller tailored for
  * iPad (touch + Apple Pencil), iPhone, and desktop pointers.
  */
@@ -476,7 +362,6 @@ export class HanziCanvas {
    *   onPointerDown?: () => void,
    *   strokeAnimationMode?: 'smooth' | 'instant',
    *   snapStrokes?: boolean,
-   *   showOrderNumbers?: boolean,
    *   thinStylusInk?: boolean
    * }} [hooks]
    */
@@ -499,7 +384,6 @@ export class HanziCanvas {
       ? normalizeStrokeAnimationMode(hooks.strokeAnimationMode)
       : null;
     this.snapStrokesOverride = typeof hooks.snapStrokes === 'boolean' ? hooks.snapStrokes : null;
-    this.showOrderNumbersOverride = typeof hooks.showOrderNumbers === 'boolean' ? hooks.showOrderNumbers : null;
     this.thinStylusInkOverride = typeof hooks.thinStylusInk === 'boolean' ? hooks.thinStylusInk : null;
 
     this.strokes = []; // Array of { points: [{x, y, p}], status: 'neutral'|'ok'|'bad', snappedAt?: number }
@@ -543,16 +427,6 @@ export class HanziCanvas {
    */
   getSnapStrokes() {
     return this.snapStrokesOverride !== null ? this.snapStrokesOverride : getCanvasSettings().snapStrokes;
-  }
-
-  /**
-   * Returns whether numbered stroke-order badges are displayed on this canvas.
-   * @returns {boolean}
-   */
-  getShowOrderNumbers() {
-    return this.showOrderNumbersOverride !== null
-      ? this.showOrderNumbersOverride
-      : getCanvasSettings().showOrderNumbers;
   }
 
   /**
@@ -1034,7 +908,6 @@ export class HanziCanvas {
       return val || fallback;
     };
     this.cachedPalette = {
-      bg: pick('--canvas-bg', '#fffdf8'),
       grid: pick('--canvas-grid', '#e4ddd0'),
       ink: pick('--canvas-ink', '#1f1c18'),
       inkOk: pick('--canvas-ink-ok', '#17826c'),
@@ -1045,9 +918,6 @@ export class HanziCanvas {
       guideDone: pick('--canvas-guide-done', 'rgba(31, 122, 76, 0.14)'),
       guideNext: pick('--canvas-guide-next', 'rgba(180, 43, 35, 0.25)'),
       guideAnim: pick('--canvas-guide-anim', 'rgba(180, 43, 35, 0.72)'),
-      dot: pick('--canvas-dot', '#c0392b'),
-      dotText: pick('--canvas-dot-text', '#ffffff'),
-      dir: pick('--canvas-dir', '#c0392b'),
       compColors: [
         pick('--stroke-comp-0', 'rgba(37, 99, 235, 0.42)'),
         pick('--stroke-comp-1', 'rgba(217, 119, 6, 0.45)'),
@@ -1059,8 +929,7 @@ export class HanziCanvas {
   }
 
   /**
-   * Redraws grid, ghost strokes, animation highlight, snapped or raw user strokes, and the
-   * unobstructed stroke-order cue on top.
+   * Redraws grid, ghost strokes, animation highlight, and snapped or raw user strokes.
    */
   render() {
     const ctx = this.ctx;
@@ -1094,11 +963,6 @@ export class HanziCanvas {
 
     if (this.activeStroke) {
       this.drawUserStroke(ctx, this.activeStroke.points, 'neutral', palette, 1);
-    }
-
-    const nextIdx = this.animatingIndex >= 0 ? this.animatingIndex : this.strokes.length;
-    if ((this.showGuide || this.animatingIndex >= 0) && this.medians[nextIdx]?.length >= 2) {
-      this.drawStrokeOrderCue(ctx, nextIdx, palette);
     }
   }
 
@@ -1240,61 +1104,6 @@ export class HanziCanvas {
     if (isSmoothInProgress) {
       this.drawSmoothAnimatedStroke(ctx, this.animatingIndex, this.animProgress, palette);
     }
-  }
-
-  /**
-   * Draws an unobstructed directional arrow starting outside the badge, followed by a crisp
-   * haloed order badge (or minimal start dot when order numbers are hidden) on top.
-   * @param {CanvasRenderingContext2D} ctx
-   * @param {number} strokeIndex
-   * @param {Record<string, string>} palette
-   */
-  drawStrokeOrderCue(ctx, strokeIndex, palette) {
-    const showNumbers = this.getShowOrderNumbers();
-    const cue = computeStrokeOrderCueGeometry(this.medians[strokeIndex], showNumbers);
-    if (!cue) {
-      return;
-    }
-
-    ctx.save();
-    // Draw directional arrow first so it starts cleanly outside the badge edge.
-    if (cue.arrow) {
-      ctx.strokeStyle = palette.dir;
-      ctx.lineWidth = 8;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(cue.arrow.from.x, cue.arrow.from.y);
-      ctx.lineTo(cue.arrow.to.x, cue.arrow.to.y);
-      ctx.stroke();
-
-      ctx.fillStyle = palette.dir;
-      ctx.beginPath();
-      ctx.moveTo(cue.arrow.to.x, cue.arrow.to.y);
-      ctx.lineTo(cue.arrow.leftWing.x, cue.arrow.leftWing.y);
-      ctx.lineTo(cue.arrow.rightWing.x, cue.arrow.rightWing.y);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // Draw contrast halo and start badge on top.
-    ctx.beginPath();
-    ctx.arc(cue.start.x, cue.start.y, cue.badgeRadius, 0, Math.PI * 2);
-    ctx.fillStyle = palette.dot;
-    ctx.fill();
-    ctx.lineWidth = showNumbers ? 6 : 4;
-    ctx.strokeStyle = palette.bg;
-    ctx.stroke();
-
-    if (showNumbers) {
-      const label = String(strokeIndex + 1);
-      const fontSize = strokeIndex + 1 >= 10 ? 28 : 34;
-      ctx.fillStyle = palette.dotText;
-      ctx.font = `700 ${fontSize}px -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(label, cue.start.x, cue.start.y + 1.5);
-    }
-    ctx.restore();
   }
 
   /**
