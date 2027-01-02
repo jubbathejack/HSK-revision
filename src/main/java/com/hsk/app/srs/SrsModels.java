@@ -789,4 +789,19 @@ public final class SrsModels {
             int leechThreshold,
             List<ManagedCardDto> cards) {
     }
+
+    /**
+     * Read-only off-schedule cram session payload returning hydrated cards without modifying SRS state.
+     *
+     * @param sourceLabel human-readable label identifying the lesson, word list, or HSK level
+     * @param cardType requested cram card mode
+     * @param totalReturned number of cram cards returned
+     * @param cards hydrated flashcards (synthetic negative {@code cardId} when not enrolled)
+     */
+    public record CramSessionResponse(
+            String sourceLabel,
+            String cardType,
+            int totalReturned,
+            List<FlashcardItem> cards) {
+    }
 }

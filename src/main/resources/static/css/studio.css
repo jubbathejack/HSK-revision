@@ -1876,6 +1876,7 @@ body.zen-session-active.zen-mode-flashcards .srs-stage {
 }
 
 .reader-grammar-pills {
+  margin-left: 0;
   align-items: center;
   gap: 6px;
 }
@@ -1898,4 +1899,183 @@ body.zen-session-active.zen-mode-flashcards .srs-stage {
   font-size: 0.86rem;
   line-height: 1.45;
 }
+
+/* =========================================================================
+   Phase 2E: Cram Mode, Lesson Step Actions, Readiness/Radar & Merged Levels
+   ========================================================================= */
+
+.lesson-step-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+}
+
+.lesson-step-actions .btn {
+  min-height: 44px;
+}
+
+.pill.cram-mode-pill {
+  background: rgba(124, 58, 237, 0.12);
+  color: #6d28d9;
+  border: 1px solid rgba(124, 58, 237, 0.28);
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .pill.cram-mode-pill {
+  background: rgba(167, 139, 250, 0.16);
+  color: #ddd6fe;
+  border-color: rgba(167, 139, 250, 0.34);
+}
+
+.rating-row.cram-rating-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.readiness-radar-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+
+.readiness-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.readiness-pills {
+  margin-left: 0;
+}
+
+.readiness-heading {
+  margin: 0;
+}
+
+.readiness-progress {
+  width: 100%;
+  height: 10px;
+}
+
+.readiness-summary {
+  margin: 0;
+  font-size: 0.92rem;
+  line-height: 1.45;
+}
+
+.readiness-velocity-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.readiness-date-val {
+  font-size: 1.05rem;
+}
+
+.radar-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.radar-title {
+  margin: 0;
+}
+
+.radar-svg {
+  width: min(260px, 100%);
+  height: auto;
+  overflow: visible;
+}
+
+.radar-ring {
+  fill: none;
+  stroke: var(--border);
+  stroke-width: 1.2;
+}
+
+.radar-axis {
+  stroke: var(--border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.radar-polygon {
+  fill: var(--accent-soft);
+  stroke: var(--accent);
+  stroke-width: 2.2;
+}
+
+.radar-dot {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 1.5;
+}
+
+.radar-label {
+  fill: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.radar-legend {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.radar-legend-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.merged-level-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.merged-level-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.merged-level-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.merged-level-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.merged-level-actions .btn {
+  min-height: 44px;
+  flex: 1 1 0;
+}
+
 

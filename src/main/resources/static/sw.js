@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v21';
+const CACHE_VERSION = 'hsk-pwa-v22';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -61,8 +61,10 @@ const APP_SHELL_ASSETS = [
   '/js/canvas.js',
   '/js/components.js',
   '/js/dict-drawer.js',
+  '/js/interop.js',
   '/js/lessons.js',
   '/js/lookup-sheet.js',
+  '/js/mini-player.js',
   '/js/mock-exam.js',
   '/js/multi-char-writer.js',
   '/js/notes.js',

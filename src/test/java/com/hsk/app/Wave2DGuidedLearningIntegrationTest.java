@@ -333,7 +333,8 @@ class Wave2DGuidedLearningIntegrationTest {
         }
 
         String swContent = Files.readString(staticRoot.resolve("sw.js"), StandardCharsets.UTF_8);
-        assertTrue(swContent.contains("hsk-pwa-v21"), "sw.js must be bumped to hsk-pwa-v21");
+        assertTrue(swContent.matches("(?s).*const CACHE_VERSION = 'hsk-pwa-v(2[1-9]|[3-9][0-9])'.*"),
+                "sw.js must be hsk-pwa-v21 or newer");
         assertTrue(swContent.contains("'/js/onboarding.js'"));
         assertTrue(swContent.contains("'/js/placement.js'"));
         assertTrue(swContent.contains("'/js/session-summary.js'"));

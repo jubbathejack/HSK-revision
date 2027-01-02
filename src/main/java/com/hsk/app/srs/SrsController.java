@@ -171,6 +171,27 @@ public class SrsController {
     }
 
     /**
+     * Returns hydrated cards for an off-schedule read-only Cram Mode session without mutating SRS
+     * schedules, enrollment, or review logs.
+     *
+     * @param level optional HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param lessonId optional lesson primary key scope
+     * @param listId optional custom word list primary key scope
+     * @param cardType requested cram card mode (default {@code recognition})
+     * @param limit maximum number of cards to return ({@code 1..100}, default {@code 25})
+     * @return read-only cram session payload
+     */
+    @GetMapping("/cram")
+    public SrsModels.CramSessionResponse getCramSession(
+            @RequestParam(defaultValue = "0") @Min(0) @Max(9) int level,
+            @RequestParam(required = false) @Min(1) Long lessonId,
+            @RequestParam(required = false) @Min(1) Long listId,
+            @RequestParam(defaultValue = "recognition") @Size(max = 20) String cardType,
+            @RequestParam(defaultValue = "25") @Min(1) @Max(100) Integer limit) {
+        return srsService.getCramSession(level, lessonId, listId, cardType, limit);
+    }
+
+    /**
      * Grades a flashcard review using the active profile's preferred scheduler ({@code sm2} or
      * {@code fsrs}) and schedules its next due timestamp.
      *

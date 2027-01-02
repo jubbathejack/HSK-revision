@@ -399,6 +399,151 @@ export function createAnalyticsController(options = {}) {
   }
 
   /**
+   * Builds the Exam Readiness velocity and strict-CSP inline SVG 5-axis Skill Radar card.
+   * @param {any} data
+   * @returns {HTMLElement | null}
+   */
+  function buildReadinessAndRadarCard(data) {
+    const r = data && data.examReadiness;
+    if (!r) {
+      return null;
+    }
+
+    const axes = Array.isArray(r.skillRadar) ? r.skillRadar.slice(0, 5) : [];
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const cx = 130;
+    const cy = 120;
+    const radius = 78;
+
+    const svgPoint = (idx, scale) => {
+      const angle = (-Math.PI / 2) + (idx * 2 * Math.PI) / 5;
+      const px = cx + Math.cos(angle) * radius * scale;
+      const py = cy + Math.sin(angle) * radius * scale;
+      return [px, py];
+    };
+
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('class', 'radar-svg');
+    svg.setAttribute('viewBox', '0 0 260 240');
+    svg.setAttribute('role', 'img');
+    const ariaSummary = axes.map((a) => `${a.label} ${a.score}%`).join(', ');
+    svg.setAttribute('aria-label', `5-axis skill radar: ${ariaSummary}`);
+
+    for (const ringScale of [0.33, 0.66, 1.0]) {
+      const pts = [];
+      for (let i = 0; i < 5; i += 1) {
+        const [px, py] = svgPoint(i, ringScale);
+        pts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+      }
+      const ring = document.createElementNS(svgNS, 'polygon');
+      ring.setAttribute('class', 'radar-ring');
+      ring.setAttribute('points', pts.join(' '));
+      svg.appendChild(ring);
+    }
+
+    for (let i = 0; i < 5; i += 1) {
+      const [px, py] = svgPoint(i, 1.0);
+      const spoke = document.createElementNS(svgNS, 'line');
+      spoke.setAttribute('class', 'radar-axis');
+      spoke.setAttribute('x1', String(cx));
+      spoke.setAttribute('y1', String(cy));
+      spoke.setAttribute('x2', px.toFixed(1));
+      spoke.setAttribute('y2', py.toFixed(1));
+      svg.appendChild(spoke);
+    }
+
+    if (axes.length === 5) {
+      const dataPts = [];
+      for (let i = 0; i < 5; i += 1) {
+        const s = Math.max(0.06, Math.min(1.0, (Number(axes[i].score) || 0) / 100));
+        const [px, py] = svgPoint(i, s);
+        dataPts.push(`${px.toFixed(1)},${py.toFixed(1)}`);
+      }
+      const poly = document.createElementNS(svgNS, 'polygon');
+      poly.setAttribute('class', 'radar-polygon');
+      poly.setAttribute('points', dataPts.join(' '));
+      svg.appendChild(poly);
+
+      for (let i = 0; i < 5; i += 1) {
+        const s = Math.max(0.06, Math.min(1.0, (Number(axes[i].score) || 0) / 100));
+        const [dx, dy] = svgPoint(i, s);
+        const dot = document.createElementNS(svgNS, 'circle');
+        dot.setAttribute('class', 'radar-dot');
+        dot.setAttribute('cx', dx.toFixed(1));
+        dot.setAttribute('cy', dy.toFixed(1));
+        dot.setAttribute('r', '4');
+        svg.appendChild(dot);
+
+        const [lx, ly] = svgPoint(i, 1.24);
+        const lbl = document.createElementNS(svgNS, 'text');
+        lbl.setAttribute('class', 'radar-label');
+        lbl.setAttribute('x', lx.toFixed(1));
+        lbl.setAttribute('y', (ly + 4).toFixed(1));
+        lbl.setAttribute('text-anchor', 'middle');
+        lbl.textContent = axes[i].label;
+        svg.appendChild(lbl);
+      }
+    }
+
+    const legend = el('div', { className: 'radar-legend' }, axes.map((a) => el('div', { className: 'radar-legend-row' }, [
+      el('strong', {}, [a.label]),
+      el('span', { className: 'muted' }, [a.detail || '']),
+      el('span', { className: 'pill' }, [`${a.score}%`]),
+    ])));
+
+    const velocityGrid = el('div', { className: 'readiness-velocity-grid' }, [
+      el('div', { className: 'stat-box' }, [
+        el('div', { className: 'muted' }, ['Words/day (30d)']),
+        el('div', { className: 'stat-value' }, [String(r.wordsMasteredPerDay30d ?? 0)]),
+      ]),
+      el('div', { className: 'stat-box' }, [
+        el('div', { className: 'muted' }, ['Reviews/day (14d)']),
+        el('div', { className: 'stat-value' }, [String(r.reviewsPerDay14d ?? 0)]),
+      ]),
+      el('div', { className: 'stat-box' }, [
+        el('div', { className: 'muted' }, ['Lessons/wk']),
+        el('div', { className: 'stat-value' }, [String(r.lessonsPerWeek30d ?? 0)]),
+      ]),
+      el('div', { className: 'stat-box' }, [
+        el('div', { className: 'muted' }, ['Est. Ready']),
+        el('div', { className: 'stat-value readiness-date-val' }, [r.estimatedReadyDate || '—']),
+      ]),
+    ]);
+
+    const readinessPills = [
+      el('span', { className: 'pill' }, [`Target: ${r.targetLevelLabel}`]),
+      r.targetExamDate ? el('span', { className: 'pill' }, [`Exam: ${r.targetExamDate}`]) : null,
+      r.requiredNewPerDayForTarget != null && r.requiredNewPerDayForTarget > 0
+        ? el('span', { className: 'pill streak-freeze-pill' }, [`~${r.requiredNewPerDayForTarget} new/day needed`])
+        : null,
+    ];
+
+    return el('section', { className: 'card analytics-card analytics-readiness-card' }, [
+      el('div', { className: 'readiness-radar-grid' }, [
+        el('div', { className: 'readiness-col' }, [
+          el('div', { className: 'pill-row readiness-pills' }, readinessPills),
+          el('h2', { className: 'lesson-section-heading readiness-heading' }, [
+            `Exam Readiness · ${r.readinessPct ?? 0}%`,
+          ]),
+          el('progress', {
+            className: 'curriculum-progress readiness-progress',
+            value: String(r.readinessPct ?? 0),
+            max: '100',
+            'aria-label': `${r.targetLevelLabel} readiness ${r.readinessPct ?? 0}%`,
+          }),
+          el('p', { className: 'muted readiness-summary' }, [r.summaryText || '']),
+          velocityGrid,
+        ]),
+        el('div', { className: 'radar-wrap' }, [
+          el('h3', { className: 'summary-section-title radar-title' }, ['5-Axis Skill Radar']),
+          svg,
+          legend,
+        ]),
+      ]),
+    ]);
+  }
+
+  /**
    * Renders a previously fetched analytics payload into {@code container}.
    * @param {HTMLElement} container
    * @param {any} data
@@ -412,6 +557,7 @@ export function createAnalyticsController(options = {}) {
     clearNode(container);
 
     const wrapper = el('div', { className: 'analytics-dashboard' }, [
+      buildReadinessAndRadarCard(data),
       buildHeatmapCard(data),
       el('div', { className: 'analytics-two-col' }, [
         buildDueForecastCard(data),

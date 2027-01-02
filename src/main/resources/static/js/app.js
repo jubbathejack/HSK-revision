@@ -14,8 +14,10 @@ import {
   renderIdsDecomposition,
 } from './components.js';
 import { createDictionaryDrawerController } from './dict-drawer.js';
+import { openInteropDialog } from './interop.js';
 import { createLessonsController } from './lessons.js';
 import { closeLookupSheet, openLookupSheet } from './lookup-sheet.js';
+import { initAudioMiniPlayer } from './mini-player.js';
 import { createMockExamController } from './mock-exam.js';
 import {
   createMultiCharWriter,
@@ -343,6 +345,23 @@ function closeModal() {
 
 document.getElementById('modal-close-btn').addEventListener('click', closeModal);
 document.getElementById('modal-backdrop').addEventListener('click', closeModal);
+async function openInteropHelper() {
+  const lists = await wordListsController.getLists().catch(() => []);
+  openInteropDialog({
+    apiRequest,
+    showToast,
+    wordLists: Array.isArray(lists) ? lists : [],
+    onImported: async () => {
+      await syncWordListSelects();
+      srsState.loadedOnce = false;
+      if (activeTab === 'progress') {
+        await loadProgress().catch(() => {});
+      }
+    },
+  });
+}
+
+document.getElementById('progress-interop-btn')?.addEventListener('click', openInteropHelper);
 document.getElementById('progress-wordlists-btn')?.addEventListener('click', () => {
   wordListsController.openModal();
 });
@@ -369,7 +388,9 @@ function setStudioSubView(nextView, options = {}) {
   const target = valid.includes(nextView) ? nextView : 'flashcards';
   studioSubView = target;
 
-  audioPlayer.stop();
+  if (!audioPlayer.hasActiveQueue()) {
+    audioPlayer.stop();
+  }
   disposeSpeechWidgets('main');
   hwState.canvas?.stopAnimation();
   clearHwAutoAdvance();
@@ -460,7 +481,9 @@ function switchTab(tabName, options = {}) {
     zenStudio.exit(false);
   }
   activeTab = pillar;
-  audioPlayer.stop();
+  if (!audioPlayer.hasActiveQueue()) {
+    audioPlayer.stop();
+  }
   disposeSpeechWidgets('main');
   lessonsController.stopAnimations();
   hwState.canvas?.stopAnimation();
@@ -1523,6 +1546,8 @@ const srsState = {
     streakDays: 0,
     streakFreezesAvailable: 0,
   },
+  cramMode: false,
+  cramSourceLabel: '',
 };
 
 const MASTERY_TIER_RANK = {
@@ -1654,10 +1679,73 @@ async function loadFlashcardSession() {
   srsState.index = 0;
   srsState.revealed = false;
   srsState.activeCard = null;
+  srsState.cramMode = false;
+  srsState.cramSourceLabel = '';
   resetSessionStats();
   srsState.activeAudioClipKey = null;
   srsState.revealCurrentCard = null;
   renderCurrentFlashcard();
+}
+
+async function startCramSession({
+  level = 0,
+  lessonId = null,
+  listId = null,
+  cardType = 'recognition',
+  limit = 25,
+  sourceLabel = '',
+} = {}) {
+  audioPlayer.stop();
+  disposeSpeechWidgets('main');
+  if (srsState.writer) {
+    srsState.writer.dispose();
+    srsState.writer = null;
+  }
+  if (srsState.tonePad) {
+    srsState.tonePad.dispose();
+    srsState.tonePad = null;
+  }
+  if (srsState.activeNotesWidget) {
+    srsState.activeNotesWidget.dispose();
+    srsState.activeNotesWidget = null;
+  }
+  const safeType = (!cardType || cardType === 'all') ? 'recognition' : cardType;
+  const params = new URLSearchParams({ cardType: safeType, limit: String(limit) });
+  if (lessonId != null) params.set('lessonId', String(lessonId));
+  else if (listId != null) params.set('listId', String(listId));
+  else params.set('level', String(level || 0));
+
+  try {
+    const res = await apiRequest(`/api/flashcards/cram?${params.toString()}`);
+    srsState.loadedOnce = true;
+    srsState.queue = Array.isArray(res.cards) ? res.cards : [];
+    srsState.relearnQueue = [];
+    srsState.index = 0;
+    srsState.revealed = false;
+    srsState.activeCard = null;
+    srsState.canUndo = false;
+    srsState.cramMode = true;
+    srsState.cramSourceLabel = res.sourceLabel || sourceLabel || 'Cram';
+    resetSessionStats();
+    srsState.activeAudioClipKey = null;
+    srsState.revealCurrentCard = null;
+
+    const metaPill = document.getElementById('srs-meta-pill');
+    if (metaPill) {
+      metaPill.textContent = `Cram · ${srsState.cramSourceLabel} (SRS unchanged)`;
+    }
+    const counts = document.getElementById('srs-counts');
+    if (counts) {
+      clearNode(counts);
+      counts.appendChild(el('span', { className: 'pill cram-mode-pill' }, [
+        `Cram: ${srsState.queue.length} cards`,
+      ]));
+    }
+    switchTab('studio', { studioView: 'flashcards' });
+    renderCurrentFlashcard();
+  } catch (err) {
+    showToast(err?.message || 'Could not start Cram Mode.', 'error');
+  }
 }
 
 async function renderCurrentFlashcard() {
@@ -1772,11 +1860,13 @@ async function renderCurrentFlashcard() {
   const tierKey = String(card.wordMasteryTier || 'seen').toLowerCase();
   const headerBadges = el('div', { className: 'flashcard-header-badges' }, [
     hskBadge(card.hskLevel),
-    el('span', { className: `pill tier-pill tier-${tierKey}` }, [formatMasteryTier(tierKey)]),
-    card.leech
+    srsState.cramMode
+      ? el('span', { className: 'pill cram-mode-pill' }, ['Cram Mode · Schedule Unchanged'])
+      : el('span', { className: `pill tier-pill tier-${tierKey}` }, [formatMasteryTier(tierKey)]),
+    !srsState.cramMode && card.leech
       ? el('span', { className: 'pill leech-pill' }, [`Leech · ${card.lapses} lapses`])
       : null,
-    srsState.relearnQueue.length > 0
+    !srsState.cramMode && srsState.relearnQueue.length > 0
       ? el('span', { className: 'pill relearn-pill' }, [`Relearning (${srsState.relearnQueue.length})`])
       : null,
   ]);
@@ -2017,6 +2107,40 @@ async function renderCurrentFlashcard() {
       ]);
     };
 
+    if (srsState.cramMode) {
+      backHost.appendChild(el('div', { className: 'rating-row cram-rating-row' }, [
+        el('button', {
+          type: 'button',
+          className: 'btn hard',
+          onClick: () => {
+            srsState.sessionStats.reviewed += 1;
+            const exists = srsState.sessionStats.missedCards.some(
+              (c) => Number(c.entryId) === Number(card.entryId),
+            );
+            if (!exists) {
+              srsState.sessionStats.missedCards.push(card);
+            }
+            srsState.queue.push({ ...card, state: 'relearning' });
+            srsState.index += 1;
+            srsState.revealed = false;
+            renderCurrentFlashcard();
+          },
+        }, [el('span', { className: 'rating-label' }, ['Still Learning (Re-queue)'])]),
+        el('button', {
+          type: 'button',
+          className: 'btn good',
+          onClick: () => {
+            srsState.sessionStats.reviewed += 1;
+            srsState.sessionStats.correct += 1;
+            srsState.index += 1;
+            srsState.revealed = false;
+            renderCurrentFlashcard();
+          },
+        }, [el('span', { className: 'rating-label' }, ['Got It'])]),
+      ]));
+      return;
+    }
+
     backHost.appendChild(el('div', { className: 'rating-row' }, [
       ratingButton(1, 'Again', 'again'),
       ratingButton(2, 'Hard', 'hard'),
@@ -2185,11 +2309,21 @@ async function renderCurrentFlashcard() {
     },
   }, ['Suspend']);
 
-  wrapper.appendChild(el('div', { className: 'flashcard-card-actions' }, [
-    undoBtn,
-    buryBtn,
-    suspendBtn,
-  ]));
+  if (srsState.cramMode) {
+    wrapper.appendChild(el('div', { className: 'flashcard-card-actions' }, [
+      el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        onClick: () => loadFlashcardSession(),
+      }, ['Exit Cram']),
+    ]));
+  } else {
+    wrapper.appendChild(el('div', { className: 'flashcard-card-actions' }, [
+      undoBtn,
+      buryBtn,
+      suspendBtn,
+    ]));
+  }
 
   stage.appendChild(wrapper);
 }
@@ -2357,6 +2491,13 @@ async function submitCardReview(cardId, rating) {
 }
 
 document.getElementById('srs-refresh-btn').addEventListener('click', loadFlashcardSession);
+document.getElementById('srs-cram-btn')?.addEventListener('click', () => {
+  const level = Number(document.getElementById('srs-level')?.value || 0);
+  const listVal = document.getElementById('srs-list-filter')?.value || '';
+  const listId = listVal ? Number(listVal) : null;
+  const cardType = document.getElementById('srs-type')?.value || 'recognition';
+  startCramSession({ level, listId, cardType });
+});
 document.getElementById('srs-mobile-refresh-btn')?.addEventListener('click', loadFlashcardSession);
 document.getElementById('srs-mobile-filter-btn')?.addEventListener('click', (ev) => {
   const srsToolbar = document.getElementById('srs-toolbar');
@@ -2577,7 +2718,7 @@ document.getElementById('open-wordlists-btn')?.addEventListener('click', () => {
 // PHRASES
 // =========================================================================
 
-const phraseState = { loadedOnce: false, offset: 0, limit: 15 };
+const phraseState = { loadedOnce: false, offset: 0, limit: 15, lastPhrases: [] };
 
 async function searchPhrases(offset = 0) {
   disposeSpeechWidgets('main');
@@ -2589,6 +2730,7 @@ async function searchPhrases(offset = 0) {
   const data = await apiRequest(
     `/api/phrases?level=${level}&q=${encodeURIComponent(q)}&limit=${phraseState.limit}&offset=${offset}`,
   );
+  phraseState.lastPhrases = Array.isArray(data.phrases) ? data.phrases : [];
   const list = document.getElementById('phrase-list');
   clearNode(list);
 
@@ -2613,6 +2755,22 @@ async function searchPhrases(offset = 0) {
 }
 
 document.getElementById('phrase-search-btn').addEventListener('click', () => searchPhrases(0));
+document.getElementById('phrase-commute-btn')?.addEventListener('click', async () => {
+  if (!phraseState.lastPhrases.length) {
+    await searchPhrases(0).catch(() => {});
+  }
+  if (!phraseState.lastPhrases.length) {
+    showToast('No example phrases loaded for Commute Play yet.', 'info');
+    return;
+  }
+  const tracks = phraseState.lastPhrases.map((p) => ({
+    clipKey: p.audioClipKey || null,
+    title: p.chineseText || '',
+    pinyin: p.pinyin || '',
+    translation: p.englishTranslation || '',
+  }));
+  audioPlayer.playQueue(tracks, 0);
+});
 document.getElementById('phrase-query').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') {
     if (e.isComposing || e.keyCode === 229) return;
@@ -3165,62 +3323,78 @@ async function loadProgress() {
     ]),
   ]));
 
-  const lessonsCard = el('div', { className: 'card' }, [
+  const lessonByLevel = new Map();
+  for (const l of (summary.lessonProgressByLevel || [])) {
+    lessonByLevel.set(Number(l.hskLevel), l);
+  }
+  const mergedCard = el('div', { className: 'card' }, [
     el('div', { className: 'entry-top' }, [
-      el('h2', { className: 'lesson-section-heading' }, ['Lesson Curriculum Progress']),
+      el('h2', { className: 'lesson-section-heading' }, ['HSK 3.0 Level Mastery & Curriculum']),
       el('button', {
+        type: 'button',
         className: 'btn secondary small',
-        onClick: () => switchTab('lessons'),
-      }, ['Open Lessons']),
+        onClick: () => switchTab('learn'),
+      }, ['Open Learn']),
     ]),
-  ]);
-  for (const lvl of (summary.lessonProgressByLevel || [])) {
-    const bar = el('progress', {
-      className: 'curriculum-progress',
-      value: String(lvl.completedLessons),
-      max: String(Math.max(1, lvl.totalLessons)),
-    });
-    lessonsCard.appendChild(el('div', { className: 'progress-level-block' }, [
-      el('div', { className: 'entry-top' }, [
-        el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
-        el('span', { className: 'muted' }, [
-          `${lvl.completedLessons} completed · ${lvl.inProgressLessons} in progress (of ${lvl.totalLessons} lessons)`,
+    el('div', { className: 'merged-level-grid' }, (summary.levelMastery || []).map((lvl) => {
+      const levelNum = Number(lvl.hskLevel);
+      const lessonRow = lessonByLevel.get(levelNum) || { completedLessons: 0, inProgressLessons: 0, totalLessons: 0 };
+      const studied = (lvl.masteredEntries || 0) + (lvl.learningEntries || 0);
+      const maxEntries = Math.max(1, lvl.totalEntries || 1);
+      const maxLessons = Math.max(1, lessonRow.totalLessons || 1);
+      return el('div', { className: 'merged-level-card' }, [
+        el('div', { className: 'merged-level-header' }, [
+          el('strong', {}, [`HSK ${formatHskLevel(levelNum)}`]),
+          el('span', { className: 'pill' }, [
+            `${Math.round(((lvl.masteredEntries || 0) * 100) / maxEntries)}% mastered`,
+          ]),
         ]),
-      ]),
-      bar,
-    ]));
-  }
-  root.appendChild(lessonsCard);
-
-  const masteryCard = el('div', { className: 'card' }, [
-    el('h2', { className: 'lesson-section-heading' }, ['HSK 3.0 Level Mastery']),
-  ]);
-  for (const lvl of summary.levelMastery) {
-    const studied = (lvl.masteredEntries || 0) + (lvl.learningEntries || 0);
-    const maxEntries = Math.max(1, lvl.totalEntries || 1);
-    const studiedBar = el('progress', {
-      className: 'curriculum-progress mastery-studied-progress',
-      value: String(studied),
-      max: String(maxEntries),
-      'aria-label': `HSK Level ${formatHskLevel(lvl.hskLevel)} mastered and learning progress`,
-    });
-    const masteredBar = el('progress', {
-      className: 'curriculum-progress mastery-mastered-progress',
-      value: String(lvl.masteredEntries || 0),
-      max: String(maxEntries),
-      'aria-label': `HSK Level ${formatHskLevel(lvl.hskLevel)} mastered progress`,
-    });
-    masteryCard.appendChild(el('div', { className: 'progress-level-block' }, [
-      el('div', { className: 'entry-top' }, [
-        el('strong', {}, [`HSK Level ${formatHskLevel(lvl.hskLevel)}`]),
-        el('span', { className: 'muted' }, [
-          `${lvl.masteredEntries} mastered · ${lvl.learningEntries} learning · ${lvl.unseenEntries} unseen (of ${lvl.totalEntries})`,
+        el('div', { className: 'muted' }, [
+          `Vocab: ${lvl.masteredEntries} mastered · ${lvl.learningEntries} learning / ${lvl.totalEntries}`,
         ]),
-      ]),
-      el('div', { className: 'mastery-bar-stack' }, [studiedBar, masteredBar]),
-    ]));
-  }
-  root.appendChild(masteryCard);
+        el('div', { className: 'mastery-bar-stack' }, [
+          el('progress', {
+            className: 'curriculum-progress mastery-studied-progress',
+            value: String(studied),
+            max: String(maxEntries),
+            'aria-label': `HSK ${formatHskLevel(levelNum)} studied vocabulary progress`,
+          }),
+          el('progress', {
+            className: 'curriculum-progress mastery-mastered-progress',
+            value: String(lvl.masteredEntries || 0),
+            max: String(maxEntries),
+            'aria-label': `HSK ${formatHskLevel(levelNum)} mastered vocabulary progress`,
+          }),
+        ]),
+        el('div', { className: 'muted' }, [
+          `Lessons: ${lessonRow.completedLessons} done · ${lessonRow.inProgressLessons} active / ${lessonRow.totalLessons}`,
+        ]),
+        el('progress', {
+          className: 'curriculum-progress',
+          value: String(lessonRow.completedLessons || 0),
+          max: String(maxLessons),
+          'aria-label': `HSK ${formatHskLevel(levelNum)} lesson progress`,
+        }),
+        el('div', { className: 'merged-level-actions' }, [
+          el('button', {
+            type: 'button',
+            className: 'btn secondary small',
+            onClick: () => switchTab('learn'),
+          }, ['Learn']),
+          el('button', {
+            type: 'button',
+            className: 'btn secondary small',
+            onClick: () => startCramSession({
+              level: levelNum,
+              cardType: 'recognition',
+              sourceLabel: `HSK ${formatHskLevel(levelNum)}`,
+            }),
+          }, ['Cram']),
+        ]),
+      ]);
+    })),
+  ]);
+  root.appendChild(mergedCard);
 
   if (audioStatus) {
     root.appendChild(renderAudioCoverageCard(audioStatus));
@@ -3324,6 +3498,11 @@ async function loadProgress() {
         className: 'btn secondary',
         onClick: () => toneCalibration.openCalibrationModal(),
       }, ['Tone Reference Calibration']),
+      el('button', {
+        type: 'button',
+        className: 'btn secondary',
+        onClick: openInteropHelper,
+      }, ['Import / Export (Pleco · Skritter · Anki)']),
       fileInput,
     ]),
   ]));
@@ -3601,6 +3780,11 @@ const lessonsController = createLessonsController({
   disposeSpeechWidgets,
   showDailyPlan: false,
   onComponentClick: (comp) => componentExplorer.openComponentModal(comp),
+  onCramLesson: (lesson) => startCramSession({
+    lessonId: lesson.id,
+    cardType: 'recognition',
+    sourceLabel: lesson.title,
+  }),
   onDailyPlanAction: (step) => dispatchDailyPlanAction(step),
 });
 
@@ -3665,6 +3849,14 @@ const wordListsController = createWordListsController({
     switchTab('studio', { studioView: 'quizzes' });
     await startQuiz();
   },
+  onCramList: (list) => {
+    dictDrawer.cancelResume();
+    startCramSession({
+      listId: list.id,
+      cardType: 'recognition',
+      sourceLabel: list.name,
+    });
+  },
   onListsChanged: (lists) => {
     syncWordListSelects(lists);
   },
@@ -3701,12 +3893,30 @@ bindFlashcardShortcuts({
     }
   },
   onRate: (rating) => {
-    if (srsState.activeCard && !srsState.submittingReview) {
-      submitCardReview(srsState.activeCard.cardId, rating);
+    if (!srsState.activeCard || srsState.submittingReview) return;
+    if (srsState.cramMode) {
+      const card = srsState.activeCard;
+      srsState.sessionStats.reviewed += 1;
+      if (rating >= 3) {
+        srsState.sessionStats.correct += 1;
+      } else {
+        const exists = srsState.sessionStats.missedCards.some(
+          (c) => Number(c.entryId) === Number(card.entryId),
+        );
+        if (!exists) {
+          srsState.sessionStats.missedCards.push(card);
+        }
+        srsState.queue.push({ ...card, state: 'relearning' });
+      }
+      srsState.index += 1;
+      srsState.revealed = false;
+      renderCurrentFlashcard();
+      return;
     }
+    submitCardReview(srsState.activeCard.cardId, rating);
   },
   onUndo: () => {
-    if (srsState.canUndo && !srsState.submittingReview) {
+    if (!srsState.cramMode && srsState.canUndo && !srsState.submittingReview) {
       undoLastFlashcardReview();
     }
   },
@@ -3762,7 +3972,7 @@ async function handleProfileChanged() {
   srsControlsController.closeModal();
   document.getElementById('all-notes-modal')?.remove();
 
-  audioPlayer.stop();
+  audioPlayer.clearQueue();
   disposeSpeechWidgets();
   lessonsController.stopAnimations();
   hwState.canvas?.stopAnimation();
@@ -3795,6 +4005,8 @@ async function handleProfileChanged() {
   srsState.activeCard = null;
   srsState.activeAudioClipKey = null;
   srsState.revealCurrentCard = null;
+  srsState.cramMode = false;
+  srsState.cramSourceLabel = '';
   resetSessionStats();
 
   if (quizState.activeWriter) {
@@ -3894,8 +4106,9 @@ window.addEventListener('hsk:offline-write', (ev) => {
   showToast(msg, 'warning');
 });
 
-// Initial boot: load handwriting config, Profiles, Word Lists dropdowns, and Today Hub
+// Initial boot: load handwriting config, Mini-Player dock, Profiles, Word Lists dropdowns, and Today Hub
 loadHandwritingConfig();
+initAudioMiniPlayer({ el, clearNode, audioPlayer });
 profilesController.init(document.getElementById('profile-switcher-btn'));
 syncWordListSelects();
 todayController.loadAndRender().catch(() => {});

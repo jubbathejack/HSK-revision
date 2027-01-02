@@ -2787,6 +2787,152 @@ public class SrsRepository {
     }
 
     /**
+     * Loads hydrated read-only flashcards for an off-schedule Cram Mode session without writing to
+     * {@code srs_cards}, {@code srs_words}, or {@code review_logs}.
+     *
+     * @param level HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param lessonId optional lesson primary key scope
+     * @param listId optional profile-owned custom word list primary key scope
+     * @param cardType requested cram card mode
+     * @param limit maximum number of entries to return
+     * @param leechThreshold active profile's leech threshold
+     * @return hydrated cram {@link FlashcardItem} list
+     */
+    public List<FlashcardItem> findCramCards(
+            int level,
+            Long lessonId,
+            Long listId,
+            String cardType,
+            int limit,
+            int leechThreshold) {
+        long profileId = ProfileContext.currentProfileId();
+        String safeCardType = (cardType == null || cardType.isBlank() || "all".equals(cardType))
+                ? "recognition"
+                : cardType;
+        int safeLimit = Math.clamp(limit, 1, 100);
+
+        String baseSelect = "SELECT e.id AS entry_id, e.simplified, e.hsk_level, "
+                + "sc.id AS card_id, sc.state, sc.interval_days, sc.ease_factor, sc.repetitions, sc.lapses, "
+                + "COALESCE(sc.suspended, 0) AS suspended, sc.buried_until, "
+                + "sc.fsrs_stability, sc.fsrs_difficulty, "
+                + "sc.mined_sentence_zh, sc.mined_sentence_pinyin, sc.mined_sentence_en, "
+                + "sc.mined_audio_key, sc.mined_source_title, "
+                + "COALESCE(sw.mastery_tier, 'seen') AS mastery_tier "
+                + "FROM hsk_entries e ";
+        String joins = "LEFT JOIN srs_cards sc ON sc.entry_id = e.id AND sc.profile_id = ? AND sc.card_type = ? "
+                + "LEFT JOIN srs_words sw ON sw.entry_id = e.id AND sw.profile_id = ? ";
+
+        List<Object> params = new ArrayList<>();
+        String sql;
+        if (lessonId != null) {
+            sql = baseSelect
+                    + "INNER JOIN lesson_entries le ON le.entry_id = e.id "
+                    + joins
+                    + "WHERE le.lesson_id = ? "
+                    + "ORDER BY le.display_order ASC LIMIT ?";
+            params.add(profileId);
+            params.add(safeCardType);
+            params.add(profileId);
+            params.add(lessonId);
+            params.add(safeLimit);
+        } else if (listId != null) {
+            sql = baseSelect
+                    + "INNER JOIN word_list_items wli ON wli.entry_id = e.id "
+                    + joins
+                    + "WHERE wli.list_id = ? "
+                    + "ORDER BY wli.added_at DESC, e.id ASC LIMIT ?";
+            params.add(profileId);
+            params.add(safeCardType);
+            params.add(profileId);
+            params.add(listId);
+            params.add(safeLimit);
+        } else if (level >= 1 && level <= 7) {
+            sql = baseSelect + joins + "WHERE e.hsk_level = ? ORDER BY RANDOM() LIMIT ?";
+            params.add(profileId);
+            params.add(safeCardType);
+            params.add(profileId);
+            params.add(level);
+            params.add(safeLimit);
+        } else {
+            sql = baseSelect + joins + "ORDER BY e.hsk_level ASC, RANDOM() LIMIT ?";
+            params.add(profileId);
+            params.add(safeCardType);
+            params.add(profileId);
+            params.add(safeLimit);
+        }
+
+        List<CardRow> rows = jdbcTemplate.query(sql, (rs, rowNum) -> {
+            long entryId = rs.getLong("entry_id");
+            long rawCardId = rs.getLong("card_id");
+            long cardId = rs.wasNull() ? -entryId : rawCardId;
+            String state = rs.getString("state");
+            double rawEase = rs.getDouble("ease_factor");
+            double easeFactor = rs.wasNull() ? 2.5 : rawEase;
+            double rawStab = rs.getDouble("fsrs_stability");
+            Double fsrsStability = rs.wasNull() ? null : rawStab;
+            double rawDiff = rs.getDouble("fsrs_difficulty");
+            Double fsrsDifficulty = rs.wasNull() ? null : rawDiff;
+            String minedZh = rs.getString("mined_sentence_zh");
+            MinedContextDto mined = (minedZh != null && !minedZh.isBlank())
+                    ? new MinedContextDto(
+                            minedZh,
+                            rs.getString("mined_sentence_pinyin"),
+                            rs.getString("mined_sentence_en"),
+                            rs.getString("mined_audio_key"),
+                            rs.getString("mined_source_title"))
+                    : null;
+            return new CardRow(
+                    cardId,
+                    entryId,
+                    safeCardType,
+                    state == null ? "new" : state,
+                    rs.getInt("interval_days"),
+                    easeFactor,
+                    rs.getInt("repetitions"),
+                    rs.getInt("lapses"),
+                    rs.getInt("suspended") == 1,
+                    rs.getString("buried_until"),
+                    fsrsStability,
+                    fsrsDifficulty,
+                    rs.getString("simplified"),
+                    rs.getInt("hsk_level"),
+                    mined,
+                    rs.getString("mastery_tier"));
+        }, params.toArray());
+
+        return hydrateCards(rows, leechThreshold);
+    }
+
+    /**
+     * Looks up a lesson title by primary key for Cram Mode display headers.
+     *
+     * @param lessonId lesson primary key
+     * @return lesson title or empty if missing
+     */
+    public Optional<String> findLessonTitle(long lessonId) {
+        List<String> rows = jdbcTemplate.queryForList(
+                "SELECT title FROM lessons WHERE id = ?",
+                String.class,
+                lessonId);
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
+    /**
+     * Looks up a custom word list name owned by the active learner profile.
+     *
+     * @param listId word list primary key
+     * @return list name or empty if missing
+     */
+    public Optional<String> findWordListName(long listId) {
+        List<String> rows = jdbcTemplate.queryForList(
+                "SELECT name FROM word_lists WHERE id = ? AND profile_id = ?",
+                String.class,
+                listId,
+                ProfileContext.currentProfileId());
+        return rows.isEmpty() ? Optional.empty() : Optional.ofNullable(rows.get(0));
+    }
+
+    /**
      * Primary reading tuple for lightweight card hydration.
      *
      * @param pinyinTone tone-marked pinyin

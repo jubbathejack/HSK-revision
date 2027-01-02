@@ -143,6 +143,64 @@ public final class ProgressAnalyticsModels {
     }
 
     /**
+     * Single skill axis score rendered on the 5-axis learner skill radar chart.
+     *
+     * @param key machine-readable axis key ({@code recognition}, {@code listening}, {@code writing},
+     *            {@code speaking}, or {@code lessons})
+     * @param label human-readable axis label
+     * @param score normalized mastery/accuracy score in {@code 0..100}
+     * @param detail concise supporting summary line (e.g. {@code "12/300 words mastered"})
+     */
+    public record SkillAxisDto(
+            String key,
+            String label,
+            int score,
+            String detail) {
+    }
+
+    /**
+     * Exam readiness score, rolling velocity projections, target exam pacing, and 5-axis skill
+     * radar breakdown for the active learner profile's target HSK level.
+     *
+     * @param targetHskLevel target HSK 3.0 level ({@code 1..7}, where {@code 7} represents HSK 7–9)
+     * @param targetLevelLabel display label (e.g. {@code "HSK 2"} or {@code "HSK 7–9"})
+     * @param targetExamDate optional ISO-8601 target exam date ({@code YYYY-MM-DD}) or {@code null}
+     * @param readinessPct weighted readiness percentage in {@code 0..100}
+     * @param totalTargetWords total vocabulary entries at {@code targetHskLevel}
+     * @param masteredTargetWords mastered vocabulary entries at {@code targetHskLevel}
+     * @param learningTargetWords actively learning (non-mastered) entries at {@code targetHskLevel}
+     * @param totalTargetLessons total curriculum lessons at {@code targetHskLevel}
+     * @param completedTargetLessons completed curriculum lessons at {@code targetHskLevel}
+     * @param wordsMasteredPerDay14d rolling 14-day pace of mastered distinct entries per day
+     * @param wordsMasteredPerDay30d rolling 30-day pace of mastered distinct entries per day
+     * @param reviewsPerDay14d rolling 14-day flashcard review count per day
+     * @param lessonsPerWeek30d rolling 30-day completed lesson pace per week
+     * @param estimatedReadyDate projected ISO-8601 UTC date to reach 90% mastery, or {@code null}
+     * @param requiredNewPerDayForTarget daily newly mastered words needed by {@code targetExamDate}, or {@code null}
+     * @param summaryText calm human-readable readiness verdict line
+     * @param skillRadar five ordered skill axes for the radar chart
+     */
+    public record ExamReadinessDto(
+            int targetHskLevel,
+            String targetLevelLabel,
+            String targetExamDate,
+            int readinessPct,
+            long totalTargetWords,
+            long masteredTargetWords,
+            long learningTargetWords,
+            long totalTargetLessons,
+            long completedTargetLessons,
+            double wordsMasteredPerDay14d,
+            double wordsMasteredPerDay30d,
+            double reviewsPerDay14d,
+            double lessonsPerWeek30d,
+            String estimatedReadyDate,
+            Integer requiredNewPerDayForTarget,
+            String summaryText,
+            List<SkillAxisDto> skillRadar) {
+    }
+
+    /**
      * Aggregate response returned by {@code GET /api/progress/analytics}.
      *
      * @param days number of UTC calendar days included in the heatmap window
@@ -151,6 +209,7 @@ public final class ProgressAnalyticsModels {
      * @param toneMastery per-tone speaking accuracy across tones {@code 1..5}
      * @param handwritingMastery distinct Hanzi handwriting mastery overall and per HSK level
      * @param recentMockExams up to 10 most recent completed timed mock HSK exams
+     * @param examReadiness target-level exam readiness velocity and 5-axis skill radar breakdown
      */
     public record ProgressAnalyticsResponse(
             int days,
@@ -158,6 +217,27 @@ public final class ProgressAnalyticsModels {
             List<DueForecastDayDto> dueForecast,
             List<ToneAccuracyDto> toneMastery,
             HandwritingMasteryDto handwritingMastery,
-            List<MockExamHistoryDto> recentMockExams) {
+            List<MockExamHistoryDto> recentMockExams,
+            ExamReadinessDto examReadiness) {
+
+        /**
+         * Backward-compatible constructor omitting {@code examReadiness}.
+         *
+         * @param days number of UTC calendar days included in the heatmap window
+         * @param heatmap chronological daily activity buckets
+         * @param dueForecast 7-day upcoming SRS review load forecast
+         * @param toneMastery per-tone speaking accuracy
+         * @param handwritingMastery distinct Hanzi handwriting mastery
+         * @param recentMockExams recent completed timed mock HSK exams
+         */
+        public ProgressAnalyticsResponse(
+                int days,
+                List<HeatmapDayDto> heatmap,
+                List<DueForecastDayDto> dueForecast,
+                List<ToneAccuracyDto> toneMastery,
+                HandwritingMasteryDto handwritingMastery,
+                List<MockExamHistoryDto> recentMockExams) {
+            this(days, heatmap, dueForecast, toneMastery, handwritingMastery, recentMockExams, null);
+        }
     }
 }

@@ -1,5 +1,5 @@
 import { apiRequest } from './api.js';
-import { createAudioControls } from './audio.js';
+import { audioPlayer, createAudioControls } from './audio.js';
 import { openLookupSheet } from './lookup-sheet.js';
 import { renderToneColoredPinyin, renderToneColoredText } from './tone-colors.js';
 
@@ -279,7 +279,7 @@ export function createReaderController({
       id: 'reader-ruby-mode',
       'aria-label': 'Pinyin annotation mode',
     }, [
-      el('option', { value: 'adaptive' }, ['Adaptive Pinyin (Unseen & Above Target)']),
+      el('option', { value: 'adaptive' }, ['Adaptive (Unseen / Above Target)']),
       el('option', { value: 'all' }, ['Pinyin: All Words']),
       el('option', { value: 'off' }, ['Pinyin: Off']),
     ]);
@@ -555,6 +555,25 @@ export function createReaderController({
       },
     }, ['Load i+1 Feed']);
 
+    const commuteBtn = el('button', {
+      type: 'button',
+      className: 'btn secondary',
+      onClick: () => {
+        if (!feedItems.length) {
+          feedStatus.className = 'feedback-banner info';
+          feedStatus.textContent = 'Load the i+1 feed first to start Commute Play.';
+          return;
+        }
+        const tracks = feedItems.map((item) => ({
+          clipKey: item.audioClipKey || null,
+          title: item.sentenceText || item.targetWord || '',
+          pinyin: item.targetPinyin || '',
+          translation: item.englishTranslation || item.targetDefinition || '',
+        }));
+        audioPlayer.playQueue(tracks, 0);
+      },
+    }, ['▶ Commute Play']);
+
     const feedCard = el('section', { className: 'card reader-feed-card' }, [
       el('div', { className: 'entry-top' }, [
         el('div', {}, [
@@ -563,7 +582,7 @@ export function createReaderController({
             'Discover offline example sentences with exactly 1 unseen HSK word and zero unknown non-HSK words (with optional offline audio playback).',
           ]),
         ]),
-        el('div', { className: 'toolbar-actions' }, [levelSelect, loadBtn]),
+        el('div', { className: 'toolbar-actions' }, [levelSelect, loadBtn, commuteBtn]),
       ]),
       feedStatus,
       feedListHost,

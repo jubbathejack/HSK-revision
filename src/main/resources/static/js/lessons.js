@@ -68,6 +68,7 @@ export function createLessonsController(deps) {
     disposeSpeechWidgets,
     onDailyPlanAction,
     onComponentClick,
+    onCramLesson,
     showDailyPlan = true,
   } = deps;
 
@@ -810,6 +811,13 @@ export function createLessonsController(deps) {
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
       el('button', { className: 'btn secondary', onClick: backToDirectory }, ['← All Lessons']),
       el('div', { className: 'toolbar-actions' }, [
+        typeof onCramLesson === 'function'
+          ? el('button', {
+            type: 'button',
+            className: 'btn secondary',
+            onClick: () => onCramLesson(lesson),
+          }, ['Cram Vocab'])
+          : null,
         lesson.progress?.status !== 'completed'
           ? el('button', {
             type: 'button',
@@ -894,6 +902,40 @@ export function createLessonsController(deps) {
   function renderVocabularyStep(lesson) {
     const container = el('div', { className: 'progress-stack' });
     const entries = lesson.entries || [];
+
+    const vocabBarActions = [
+      audioPlayer && typeof audioPlayer.playQueue === 'function' && entries.length > 0
+        ? el('button', {
+          type: 'button',
+          className: 'btn secondary small',
+          onClick: () => {
+            const tracks = entries.map((entry) => {
+              const pr = (entry.readings || []).find((r) => r.primary) || entry.readings?.[0] || {};
+              return {
+                clipKey: pr.audioClipKey || null,
+                title: entry.simplified,
+                pinyin: pr.pinyinTone || '',
+                translation: pr.definition || '',
+              };
+            });
+            audioPlayer.playQueue(tracks, 0);
+          },
+        }, ['▶ Commute Play'])
+        : null,
+      typeof onCramLesson === 'function'
+        ? el('button', {
+          type: 'button',
+          className: 'btn secondary small',
+          onClick: () => onCramLesson(lesson),
+        }, ['Cram Vocab'])
+        : null,
+    ].filter(Boolean);
+    if (vocabBarActions.length > 0) {
+      container.appendChild(el('div', { className: 'card lesson-step-actions' }, [
+        el('span', { className: 'muted' }, [`${entries.length} vocabulary words`]),
+        el('div', { className: 'toolbar-actions' }, vocabBarActions),
+      ]));
+    }
 
     const grid = el('div', { className: 'lesson-vocab-grid' });
     for (const entry of entries) {
@@ -1082,6 +1124,25 @@ export function createLessonsController(deps) {
 
   function renderGrammarPhrasesStep(lesson) {
     const container = el('div', { className: 'progress-stack' });
+    const phrases = lesson.phrases || [];
+    if (audioPlayer && typeof audioPlayer.playQueue === 'function' && phrases.length > 0) {
+      container.appendChild(el('div', { className: 'card lesson-step-actions' }, [
+        el('span', { className: 'muted' }, [`${phrases.length} contextual phrases`]),
+        el('button', {
+          type: 'button',
+          className: 'btn secondary small',
+          onClick: () => {
+            const tracks = phrases.map((p) => ({
+              clipKey: p.audioClipKey || null,
+              title: p.chineseText || '',
+              pinyin: p.pinyin || '',
+              translation: p.englishTranslation || '',
+            }));
+            audioPlayer.playQueue(tracks, 0);
+          },
+        }, ['▶ Commute Play']),
+      ]));
+    }
 
     const grammarStack = el('div', { className: 'grammar-stack' }, (lesson.grammarNotes || []).map((note) => el('div', {
       className: 'card grammar-card',
