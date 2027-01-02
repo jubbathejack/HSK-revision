@@ -13,6 +13,7 @@ import com.hsk.app.handwriting.HandwritingModels.HandwritingTargetSummary;
 import com.hsk.app.handwriting.HandwritingModels.RadicalSummary;
 import com.hsk.app.handwriting.HandwritingModels.StrokeCheckRequest;
 import com.hsk.app.handwriting.HandwritingModels.StrokeCheckResponse;
+import com.hsk.app.handwriting.HandwritingModels.StrokeFeedback;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -399,7 +401,7 @@ public class HandwritingService {
     }
 
     /**
-     * Loads full stroke practice geometry for a single character.
+     * Loads full stroke practice geometry and active-profile weak stroke indices for a single character.
      *
      * @param character single UTF-8 CJK character
      * @return optional practice DTO
@@ -408,7 +410,20 @@ public class HandwritingService {
         if (character == null || character.isBlank()) {
             return Optional.empty();
         }
-        return repository.findCharacter(character.trim());
+        String ch = character.trim();
+        return repository.findCharacter(ch).map(dto -> new CharacterPracticeDto(
+                dto.character(),
+                dto.firstHskLevel(),
+                dto.strokeCount(),
+                dto.radical(),
+                dto.decomposition(),
+                dto.pinyin(),
+                dto.svgPaths(),
+                dto.medians(),
+                dto.audioClipKey(),
+                dto.etymology(),
+                dto.strokeComponents(),
+                repository.findWeakStrokeIndices(ch)));
     }
 
     /**
@@ -428,7 +443,8 @@ public class HandwritingService {
     }
 
     /**
-     * Evaluates a complete character drawing strictly in stroke order and persists the attempt.
+     * Evaluates a complete character drawing strictly in stroke order and persists the attempt
+     * alongside merged server- and client-detected failed stroke indices.
      *
      * @param request complete drawing evaluation payload
      * @return optional evaluation result, empty if character stroke data is unavailable
@@ -443,6 +459,19 @@ public class HandwritingService {
         CharacterPracticeDto dto = maybeChar.get();
         HandwritingEvaluateResponse response = strokeMatcher.evaluateCharacter(
                 ch, request.mode(), request.strokes(), dto.medians());
+        TreeSet<Integer> failedIndices = new TreeSet<>();
+        for (StrokeFeedback fb : response.strokeResults()) {
+            if (!fb.matched() && fb.strokeIndex() >= 0 && fb.strokeIndex() < dto.strokeCount()) {
+                failedIndices.add(fb.strokeIndex());
+            }
+        }
+        if (request.missedStrokeIndices() != null) {
+            for (Integer idx : request.missedStrokeIndices()) {
+                if (idx != null && idx >= 0 && idx < dto.strokeCount()) {
+                    failedIndices.add(idx);
+                }
+            }
+        }
         repository.recordAttempt(
                 ch,
                 request.mode(),
@@ -450,7 +479,8 @@ public class HandwritingService {
                 response.actualStrokeCount(),
                 response.orderMatched(),
                 response.overallScore(),
-                response.passed());
+                response.passed(),
+                List.copyOf(failedIndices));
         return Optional.of(response);
     }
 }

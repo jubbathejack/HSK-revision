@@ -220,7 +220,7 @@ public final class ProgressModels {
     public record BackupSrsCard(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String cardType,
             @NotBlank @Pattern(regexp = "new|learning|relearning|review") String state,
             double easeFactor,
             @Min(0) int intervalDays,
@@ -532,7 +532,7 @@ public final class ProgressModels {
             @Size(max = 64) String updatedAt,
             @Min(0) @Max(6) Integer rolloverHour,
             @Min(-720) @Max(840) Integer timezoneOffsetMinutes,
-            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> defaultFacets,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> defaultFacets,
             @DecimalMin("0.70") @DecimalMax("0.97") Double desiredRetention) {
 
         /**
@@ -595,7 +595,7 @@ public final class ProgressModels {
     public record BackupSrsWord(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String> enabledFacets,
+            @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> enabledFacets,
             @NotBlank @Pattern(regexp = "seen|learning|familiar|mastered|burned") String masteryTier,
             boolean markedKnown,
             @Size(max = 64) String firstSeenAt,
@@ -665,7 +665,7 @@ public final class ProgressModels {
     public record BackupReviewLog(
             @NotBlank @Size(max = 32) String simplified,
             @Min(1) @Max(9) int hskLevel,
-            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze") String cardType,
+            @NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String cardType,
             @Min(1) @Max(4) int rating,
             @Min(0) long responseTimeMs,
             @NotBlank @Size(max = 64) String reviewedAt) {

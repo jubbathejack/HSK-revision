@@ -3221,3 +3221,220 @@ dialog.dict-drawer::backdrop {
     background: var(--accent);
   }
 }
+
+/* Phase 2C: Writing fidelity caption, weak-stroke banner, cloze banner & printable worksheet */
+.fidelity-caption {
+  margin-top: 0.35rem;
+  font-size: 0.85rem;
+  line-height: 1.4;
+}
+
+.weak-strokes-banner {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+  padding: 0.25rem 0.65rem;
+  border-radius: 999px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: #92400e;
+  background: rgba(245, 158, 11, 0.16);
+  border: 1px solid rgba(217, 119, 6, 0.32);
+}
+
+.weak-strokes-banner.hidden {
+  display: none;
+}
+
+:root[data-theme="dark"] .weak-strokes-banner {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(251, 191, 36, 0.35);
+}
+
+.writing-cloze-banner {
+  width: 100%;
+  text-align: center;
+  padding: 0.55rem 0.85rem;
+  border-radius: var(--radius-sm);
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+  font-family: var(--font-hanzi);
+  font-size: 1.25rem;
+  line-height: 1.5;
+  margin-bottom: 0.5rem;
+}
+
+.writing-cloze-slot {
+  display: inline-block;
+  min-width: 1.3em;
+  margin: 0 0.08em;
+  text-align: center;
+  border-bottom: 2px solid var(--accent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.writing-cloze-slot.is-filled {
+  color: var(--ok);
+  border-bottom-color: var(--ok);
+}
+
+.worksheet-dialog {
+  width: min(980px, calc(100vw - 1.5rem));
+  max-height: calc(100dvh - 1.5rem);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 24px 64px rgba(15, 23, 42, 0.28);
+  overflow: hidden;
+}
+
+.worksheet-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.worksheet-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  padding: 0.85rem 1.1rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.worksheet-dialog-title {
+  margin: 0;
+  font-size: 1.08rem;
+}
+
+.worksheet-header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.worksheet-header-actions form {
+  margin: 0;
+}
+
+.worksheet-sheet {
+  padding: 1rem 1.15rem 1.35rem;
+  overflow-y: auto;
+  max-height: calc(100dvh - 6rem);
+  background: #ffffff;
+  color: #111827;
+}
+
+.worksheet-print-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding-bottom: 0.55rem;
+  margin-bottom: 0.85rem;
+  border-bottom: 2px solid #1f2937;
+}
+
+.worksheet-char-block {
+  padding: 0.75rem 0;
+  border-bottom: 1px solid #d1d5db;
+  page-break-inside: avoid;
+  break-inside: avoid;
+}
+
+.worksheet-char-header {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-bottom: 0.45rem;
+}
+
+.worksheet-char-glyph {
+  font-family: var(--font-hanzi);
+  font-size: 2rem;
+  line-height: 1.1;
+  font-weight: 600;
+}
+
+.worksheet-char-pinyin {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #374151;
+}
+
+.worksheet-progress-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin-bottom: 0.5rem;
+}
+
+.ws-mini-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.1rem;
+}
+
+.ws-mini-box {
+  width: 36px;
+  height: 36px;
+  background: #ffffff;
+}
+
+.ws-mini-num {
+  font-size: 0.62rem;
+  color: #6b7280;
+}
+
+.worksheet-practice-row {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 0.35rem;
+}
+
+.ws-practice-box {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  background: #ffffff;
+}
+
+.ws-grid-border {
+  fill: none;
+  stroke: #4b5563;
+  stroke-width: 18;
+}
+
+.ws-grid-axis {
+  stroke: #cbd5e1;
+  stroke-width: 10;
+  stroke-dasharray: 28 24;
+}
+
+.ws-grid-diag {
+  stroke: #e2e8f0;
+  stroke-width: 8;
+  stroke-dasharray: 22 26;
+}
+
+.ws-stroke-prior {
+  fill: #9ca3af;
+}
+
+.ws-stroke-active {
+  fill: #b91c1c;
+}
+
+.ws-stroke-trace {
+  fill: #d1d5db;
+}

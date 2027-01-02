@@ -97,7 +97,7 @@ public class SrsRepository {
      * Allowed facet card mode whitelist.
      */
     private static final Set<String> VALID_FACETS = Set.of(
-            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze");
+            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze", "tone_draw");
 
     /**
      * JDBC template connected to SQLite.

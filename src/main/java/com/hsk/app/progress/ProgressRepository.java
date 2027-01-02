@@ -58,7 +58,7 @@ public class ProgressRepository {
      * Allowed facet card modes for backup JSON sanitization.
      */
     private static final Set<String> VALID_BACKUP_FACETS = Set.of(
-            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze");
+            "recognition", "recall", "handwriting", "dictation", "listening", "speaking", "cloze", "tone_draw");
 
     /**
      * JDBC template connected to SQLite.

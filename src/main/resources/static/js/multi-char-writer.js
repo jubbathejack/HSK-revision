@@ -2,155 +2,10 @@ import { apiRequest } from './api.js';
 import { createCanvasSettingsButton } from './canvas-settings.js';
 import { HanziCanvas, getCanvasSettings } from './canvas.js';
 import { playPassChime, playRejectThud, playStrokeSnap } from './sfx.js';
+import { formatStrokeFailureMessage, matchSingleStrokeClient } from './stroke-matcher.js';
 
 const AUTO_ADVANCE_STORAGE_KEY = 'hsk-hw-auto-advance-ms';
 const AUTO_ADVANCE_PRESETS = [0, 800, 1400];
-const RESAMPLE_POINTS = 24;
-const FREEHAND_MAX_MEAN_DIST = 235;
-const MAX_ENDPOINT_DIST = 275;
-const MIN_LEN_RATIO = 0.35;
-const MAX_LEN_RATIO = 2.45;
-
-/**
- * Computes Euclidean distance between two points.
- * @param {{x: number, y: number}} a
- * @param {{x: number, y: number}} b
- * @returns {number}
- */
-function ptDist(a, b) {
-  return Math.hypot(a.x - b.x, a.y - b.y);
-}
-
-/**
- * Computes total arc length of a polyline.
- * @param {Array<{x: number, y: number}>} pts
- * @returns {number}
- */
-function polylineLen(pts) {
-  let len = 0;
-  for (let i = 1; i < pts.length; i++) {
-    len += ptDist(pts[i - 1], pts[i]);
-  }
-  return len;
-}
-
-/**
- * Resamples a polyline into equidistant points.
- * @param {Array<{x: number, y: number}>} raw
- * @param {number} count
- * @returns {Array<{x: number, y: number}>}
- */
-function resamplePolyline(raw, count) {
-  const total = polylineLen(raw);
-  if (total < 1e-6) {
-    return Array.from({ length: count }, () => ({ x: raw[0].x, y: raw[0].y }));
-  }
-  const step = total / (count - 1);
-  const src = raw.map((p) => ({ x: p.x, y: p.y }));
-  const dst = [src[0]];
-  let acc = 0;
-  let i = 1;
-  while (i < src.length && dst.length < count) {
-    const prev = src[i - 1];
-    const curr = src[i];
-    const seg = ptDist(prev, curr);
-    if (acc + seg >= step && seg > 1e-6) {
-      const r = (step - acc) / seg;
-      const interp = { x: prev.x + r * (curr.x - prev.x), y: prev.y + r * (curr.y - prev.y) };
-      dst.push(interp);
-      src[i - 1] = interp;
-      acc = 0;
-    } else {
-      acc += seg;
-      i += 1;
-    }
-  }
-  while (dst.length < count) {
-    dst.push(src[src.length - 1]);
-  }
-  return dst;
-}
-
-/**
- * Computes cosine similarity between two directed segments.
- * @param {{x: number, y: number}} a0
- * @param {{x: number, y: number}} a1
- * @param {{x: number, y: number}} b0
- * @param {{x: number, y: number}} b1
- * @returns {number}
- */
-function dirCosine(a0, a1, b0, b1) {
-  const ax = a1.x - a0.x;
-  const ay = a1.y - a0.y;
-  const bx = b1.x - b0.x;
-  const by = b1.y - b0.y;
-  const mag = Math.hypot(ax, ay) * Math.hypot(bx, by);
-  if (mag < 1e-6) return 1;
-  return (ax * bx + ay * by) / mag;
-}
-
-/**
- * Finds the dominant turning-point vertex index for bent/hooked strokes.
- * @param {Array<{x: number, y: number}>} pts
- * @returns {number}
- */
-function findCornerIndex(pts) {
-  if (pts.length < 8) return -1;
-  let minCos = 0.82;
-  let best = -1;
-  for (let i = 3; i <= pts.length - 4; i++) {
-    const cos = dirCosine(pts[i - 2], pts[i], pts[i], pts[i + 2]);
-    if (cos < minCos) {
-      minCos = cos;
-      best = i;
-    }
-  }
-  return best;
-}
-
-/**
- * Mirrors StrictStrokeMatcher client-side for zero-latency Skritter-style live per-stroke feedback.
- * @param {Array<{x: number, y: number}>} rawUser
- * @param {Array<{x: number, y: number}>} rawCanon
- * @returns {{ matched: boolean, reason: string }}
- */
-function matchSingleStrokeClient(rawUser, rawCanon) {
-  if (!rawUser || rawUser.length < 2 || !rawCanon || rawCanon.length < 2) {
-    return { matched: false, reason: 'too_short' };
-  }
-  const cLen = polylineLen(rawCanon);
-  if (cLen < 1) return { matched: false, reason: 'invalid' };
-  const ratio = polylineLen(rawUser) / cLen;
-  if (ratio < MIN_LEN_RATIO || ratio > MAX_LEN_RATIO) {
-    return { matched: false, reason: 'wrong_length' };
-  }
-  const user = resamplePolyline(rawUser, RESAMPLE_POINTS);
-  const canon = resamplePolyline(rawCanon, RESAMPLE_POINTS);
-  const endToEnd = ptDist(canon[0], canon[canon.length - 1]);
-  if (endToEnd > 40 && dirCosine(user[0], user[user.length - 1], canon[0], canon[canon.length - 1]) < 0.28) {
-    return { matched: false, reason: 'wrong_direction' };
-  }
-  const cCorner = findCornerIndex(canon);
-  const uCorner = findCornerIndex(user);
-  const splitC = cCorner >= 0 ? cCorner : Math.floor(RESAMPLE_POINTS / 2);
-  const splitU = cCorner >= 0 ? (uCorner >= 0 ? uCorner : splitC) : Math.floor(RESAMPLE_POINTS / 2);
-  const cos1 = dirCosine(user[0], user[splitU], canon[0], canon[splitC]);
-  const cos2 = dirCosine(user[splitU], user[user.length - 1], canon[splitC], canon[canon.length - 1]);
-  if (cos1 < -0.15 || cos2 < -0.15) {
-    return { matched: false, reason: 'wrong_direction' };
-  }
-  let sum = 0;
-  for (let i = 0; i < RESAMPLE_POINTS; i++) {
-    sum += ptDist(user[i], canon[i]);
-  }
-  const meanDist = sum / RESAMPLE_POINTS;
-  const startDist = ptDist(user[0], canon[0]);
-  const endDist = ptDist(user[user.length - 1], canon[canon.length - 1]);
-  if (meanDist > FREEHAND_MAX_MEAN_DIST || startDist > MAX_ENDPOINT_DIST || endDist > MAX_ENDPOINT_DIST) {
-    return { matched: false, reason: 'wrong_position' };
-  }
-  return { matched: true, reason: 'ok' };
-}
 
 /**
  * Reads the persisted iPad palm/stylus auto-advance delay in milliseconds.
@@ -273,6 +128,9 @@ function createVerifyWriter(el, options) {
   const totalCount = chars.length;
   const maskCharacters = options.maskCharacters !== false;
   const compact = options.compact !== false;
+  const clozeContext = options.clozeContext && options.clozeContext.sentenceZh
+    ? options.clozeContext
+    : null;
 
   const slots = chars.map((ch) => ({
     char: ch,
@@ -283,6 +141,9 @@ function createVerifyWriter(el, options) {
     score: 0,
     attempts: 0,
     summary: '',
+    wrongStrokes: 0,
+    hintsUsed: 0,
+    missedStrokeIndices: new Set(),
   }));
 
   let activeIndex = 0;
@@ -294,6 +155,8 @@ function createVerifyWriter(el, options) {
   const charDataCache = new Map();
 
   const root = el('div', { className: 'multi-char-writer' });
+  const clozeBanner = clozeContext ? el('div', { className: 'writing-cloze-banner', lang: 'zh-Hans' }) : null;
+  const weakBanner = el('div', { className: 'weak-strokes-banner hidden', 'aria-live': 'polite' });
   const stepper = el('div', { className: 'char-stepper' });
   const statusLine = el('div', { className: 'char-step-status muted' });
   const frameClass = compact
@@ -303,16 +166,54 @@ function createVerifyWriter(el, options) {
   const canvasFrame = el('div', { className: frameClass }, [canvasEl]);
   const feedbackEl = el('div', { className: 'feedback-banner', 'aria-live': 'polite' });
 
-  const clearAutoAdvance = () => {
+  const renderClozeBanner = () => {
+    if (!clozeBanner || !clozeContext) return;
+    while (clozeBanner.firstChild) clozeBanner.removeChild(clozeBanner.firstChild);
+    const sentence = String(clozeContext.sentenceZh || '');
+    const target = String(clozeContext.targetWord || chars.join(''));
+    const idx = target ? sentence.indexOf(target) : -1;
+    if (idx < 0) {
+      clozeBanner.appendChild(document.createTextNode(sentence));
+      return;
+    }
+    const before = sentence.slice(0, idx);
+    const after = sentence.slice(idx + target.length);
+    if (before) clozeBanner.appendChild(document.createTextNode(before));
+    const targetChars = [...target];
+    targetChars.forEach((ch, i) => {
+      const slot = slots[i];
+      const show = revealed || Boolean(slot && slot.passed);
+      const cls = show ? 'writing-cloze-slot is-filled' : 'writing-cloze-slot';
+      clozeBanner.appendChild(el('span', { className: cls }, [show ? ch : '＿']));
+    });
+    if (after) clozeBanner.appendChild(document.createTextNode(after));
+  };
+
+  const renderWeakBanner = (data) => {
+    const weak = Array.isArray(data?.weakStrokeIndices) ? data.weakStrokeIndices : [];
+    if (weak.length === 0) {
+      weakBanner.classList.add('hidden');
+      weakBanner.textContent = '';
+      return;
+    }
+    const formatted = weak.map((i) => `#${i + 1}`).join(', ');
+    weakBanner.textContent = `Watch stroke${weak.length === 1 ? '' : 's'} ${formatted} (missed previously)`;
+    weakBanner.classList.remove('hidden');
+  };
+
+  const clearAutoAdvance = (fromUserTap = false) => {
     if (autoAdvanceTimer !== null) {
       window.clearTimeout(autoAdvanceTimer);
       autoAdvanceTimer = null;
+      if (fromUserTap && !disposed) {
+        setFeedback('info', 'Auto-advance paused — tap Next Char → or Continue when ready.');
+      }
     }
   };
 
   let handleLiveStroke = null;
   const canvas = new HanziCanvas(canvasEl, {
-    onPointerDown: () => clearAutoAdvance(),
+    onPointerDown: () => clearAutoAdvance(true),
     onStrokeComplete: (strokeIdx, points) => {
       if (handleLiveStroke) {
         handleLiveStroke(strokeIdx, points);
@@ -345,6 +246,9 @@ function createVerifyWriter(el, options) {
     let scoreSum = 0;
     let attempts = 0;
     let anyFailed = false;
+    let totalWrongStrokes = 0;
+    let hintsUsed = 0;
+    let totalExpectedStrokes = 0;
     for (const s of slots) {
       if (s.passed) {
         passedCount += 1;
@@ -354,15 +258,37 @@ function createVerifyWriter(el, options) {
         anyFailed = true;
       }
       attempts += s.attempts;
+      totalWrongStrokes += s.wrongStrokes;
+      hintsUsed += s.hintsUsed;
+      const cached = charDataCache.get(s.char);
+      totalExpectedStrokes += cached?.strokeCount || 0;
     }
     const averageScore = passedCount > 0 ? scoreSum / passedCount : 0;
+    const allPassed = totalCount > 0 && passedCount === totalCount;
+    let suggestedRating = 3;
+    if (allPassed) {
+      if (totalWrongStrokes === 0 && hintsUsed === 0) {
+        suggestedRating = 4;
+      } else if (totalWrongStrokes <= 2 && hintsUsed <= 1) {
+        suggestedRating = 3;
+      } else if (totalWrongStrokes > Math.max(4, totalExpectedStrokes / 2 + 2)) {
+        suggestedRating = 1;
+      } else {
+        suggestedRating = 2;
+      }
+    } else if (anyFailed) {
+      suggestedRating = totalWrongStrokes > 4 ? 1 : 2;
+    }
     return {
       passedCount,
       totalCount,
-      allPassed: totalCount > 0 && passedCount === totalCount,
+      allPassed,
       averageScore,
       attempts,
       anyFailed,
+      totalWrongStrokes,
+      hintsUsed,
+      suggestedRating,
     };
   };
 
@@ -459,6 +385,7 @@ function createVerifyWriter(el, options) {
       : '';
     statusLine.textContent = `Character ${activeIndex + 1} of ${totalCount} · Passed ${summary.passedCount} / ${totalCount}${strokeInfo}`;
 
+    renderClozeBanner();
     if (prevBtn) {
       prevBtn.disabled = activeIndex <= 0;
     }
@@ -487,6 +414,7 @@ function createVerifyWriter(el, options) {
     if (!disposed && data && activeIndex === idx) {
       canvas.setCharacterGeometry(data);
       canvas.setShowGuide(revealed);
+      renderWeakBanner(data);
     }
     renderStepper();
     if (slot.passed) {
@@ -525,6 +453,7 @@ function createVerifyWriter(el, options) {
           character: slot.char,
           mode: 'freehand',
           strokes,
+          missedStrokeIndices: Array.from(slot.missedStrokeIndices),
         }),
       });
       if (disposed) return;
@@ -538,6 +467,9 @@ function createVerifyWriter(el, options) {
 
       for (const fb of (res.strokeResults || [])) {
         canvas.setStrokeStatus(fb.strokeIndex, fb.matched ? 'ok' : 'bad');
+        if (!fb.matched && typeof fb.strokeIndex === 'number') {
+          slot.missedStrokeIndices.add(fb.strokeIndex);
+        }
       }
       slot.attempts += 1;
       slot.passed = Boolean(res.passed);
@@ -559,7 +491,7 @@ function createVerifyWriter(el, options) {
         const nextUnpassed = findNextUnpassedIndex();
         if (nextUnpassed >= 0) {
           if (delayMs > 0) {
-            setFeedback('ok', `✓ Passed (${pct}%) — moving to char ${nextUnpassed + 1} in ${(delayMs / 1000).toFixed(1)}s…`);
+            setFeedback('ok', `✓ Passed (${pct}%) — moving to char ${nextUnpassed + 1} in ${(delayMs / 1000).toFixed(1)}s… (tap canvas to pause)`);
             autoAdvanceTimer = window.setTimeout(() => {
               autoAdvanceTimer = null;
               if (!disposed) {
@@ -594,7 +526,8 @@ function createVerifyWriter(el, options) {
 
   handleLiveStroke = async (strokeIdx, points) => {
     if (disposed || liveCheckInFlight) return;
-    if (!getCanvasSettings().liveStrokeRecognition) {
+    const settings = getCanvasSettings();
+    if (settings.writingFidelity === 'rawest' || !settings.liveStrokeRecognition) {
       return;
     }
     const slot = slots[activeIndex];
@@ -611,7 +544,7 @@ function createVerifyWriter(el, options) {
       playRejectThud();
       return;
     }
-    const res = matchSingleStrokeClient(points, data.medians[strokeIdx]);
+    const res = matchSingleStrokeClient(points, data.medians[strokeIdx], 'freehand');
     if (res.matched) {
       consecutiveMisses = 0;
       canvas.setStrokeStatus(strokeIdx, 'ok');
@@ -625,24 +558,52 @@ function createVerifyWriter(el, options) {
       }
     } else {
       consecutiveMisses += 1;
+      slot.wrongStrokes += 1;
+      slot.missedStrokeIndices.add(strokeIdx);
       canvas.flashRejectLastStroke();
       playRejectThud();
       if (consecutiveMisses >= 3) {
+        slot.hintsUsed += 1;
         canvas.pulseStrokeHint(strokeIdx);
         setFeedback('bad', `Hint shown for stroke ${strokeIdx + 1}. Try drawing along the pulsed guide.`);
       } else {
-        const hint = res.reason === 'wrong_direction'
-          ? 'wrong direction or out of order'
-          : res.reason === 'wrong_length'
-            ? 'stroke length mismatch'
-            : 'did not match expected position';
-        setFeedback('bad', `Stroke ${strokeIdx + 1}: ${hint}. (${consecutiveMisses}/3 before hint)`);
+        setFeedback('bad', `${formatStrokeFailureMessage(strokeIdx, res.reason)} (${consecutiveMisses}/3 before hint)`);
       }
     }
   };
 
   const settingsBtn = createCanvasSettingsButton(el);
   settingsBtn.classList.add('small');
+
+  const selfGradeBtn = el('button', {
+    type: 'button',
+    className: `btn secondary small${getCanvasSettings().writingFidelity === 'rawest' ? '' : ' hidden'}`,
+    onClick: async () => {
+      clearAutoAdvance();
+      revealed = true;
+      animateBtn.classList.remove('hidden');
+      const slot = slots[activeIndex];
+      if (slot) {
+        const data = await ensureCharData(slot.char);
+        if (!disposed && data) {
+          canvas.setCharacterGeometry(data);
+          canvas.setShowGuide(true);
+        }
+      }
+      renderStepper();
+      setFeedback('info', 'Compare your raw writing to the guide and choose a rating below.');
+    },
+  }, ['Reveal & Self-Grade']);
+
+  const syncFidelityButtons = () => {
+    if (!selfGradeBtn.isConnected) {
+      window.removeEventListener('hsk:canvas-settings-changed', syncFidelityButtons);
+      return;
+    }
+    const isRawest = getCanvasSettings().writingFidelity === 'rawest';
+    selfGradeBtn.classList.toggle('hidden', !isRawest);
+  };
+  window.addEventListener('hsk:canvas-settings-changed', syncFidelityButtons);
 
   const actions = el('div', { className: 'hw-actions' }, [
     el('button', {
@@ -679,15 +640,20 @@ function createVerifyWriter(el, options) {
       className: 'btn primary small',
       onClick: checkCurrentChar,
     }, ['Check Char']),
+    selfGradeBtn,
     nextBtn,
     createAutoAdvanceToggle(el),
     settingsBtn,
   ]);
 
+  if (clozeBanner) {
+    root.appendChild(clozeBanner);
+  }
   if (totalCount > 1) {
     root.appendChild(stepper);
   }
   root.appendChild(statusLine);
+  root.appendChild(weakBanner);
   root.appendChild(canvasFrame);
   root.appendChild(actions);
   root.appendChild(feedbackEl);
@@ -699,6 +665,7 @@ function createVerifyWriter(el, options) {
         // Preload geometry even when showGuide is false so live snapping & hint pulses work offline.
         canvas.setCharacterGeometry(data);
         canvas.setShowGuide(revealed);
+        renderWeakBanner(data);
         renderStepper();
       }
     });

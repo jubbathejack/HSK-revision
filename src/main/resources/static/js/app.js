@@ -30,12 +30,15 @@ import { createReaderController } from './reader.js';
 import { playRejectThud, playStrokeSnap } from './sfx.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
 import { bindFlashcardShortcuts, createSrsControlsController } from './srs-controls.js';
+import { formatStrokeFailureMessage, matchSingleStrokeClient } from './stroke-matcher.js';
 import { initThemeToggle } from './theme.js';
 import { createTodayController } from './today.js';
 import { createToneCalibrationController } from './tone-calibration.js';
+import { createToneDrawPad } from './tone-canvas.js';
 import { renderToneColoredPinyin, renderToneColoredText } from './tone-colors.js';
 import { createTonePairController } from './tone-pairs.js';
 import { createEntryListTagger, createWordListsController } from './wordlists.js';
+import { openPrintableWorksheetDialog } from './worksheet.js';
 import { createZenStudioController } from './zen-studio.js';
 
 window.addEventListener('hsk:tone-palette-changed', () => {
@@ -466,6 +469,10 @@ function switchTab(tabName, options = {}) {
     srsState.writer.dispose();
     srsState.writer = null;
   }
+  if (srsState.tonePad) {
+    srsState.tonePad.dispose();
+    srsState.tonePad = null;
+  }
   if (srsState.activeNotesWidget) {
     srsState.activeNotesWidget.dispose();
     srsState.activeNotesWidget = null;
@@ -634,6 +641,7 @@ const UNIFIED_FACETS = [
   { id: 'dictation', label: 'Dictation' },
   { id: 'speaking', label: 'Speaking' },
   { id: 'cloze', label: '1T Cloze' },
+  { id: 'tone_draw', label: 'Tone Draw' },
 ];
 
 function formatMasteryTier(tier) {
@@ -1016,6 +1024,8 @@ const hwState = {
   minStrokes: 0,
   maxStrokes: 0,
   radicalsLoadedLevel: null,
+  missedStrokeIndices: new Set(),
+  consecutiveMisses: 0,
 };
 
 const hwCanvasEl = document.getElementById('hw-canvas');
@@ -1036,37 +1046,52 @@ function setHwFeedback(type, msg) {
 hwState.canvas = new HanziCanvas(hwCanvasEl, {
   onPointerDown: () => clearHwAutoAdvance(),
   onStrokeComplete: async (strokeIndex, points) => {
-    if (hwState.mode !== 'guided' || !hwState.activeCharData) {
+    if (!hwState.activeCharData) {
       return;
     }
-    try {
-      const res = await apiRequest('/api/handwriting/check-stroke', {
-        method: 'POST',
-        body: JSON.stringify({
-          character: hwState.activeCharData.character,
-          strokeIndex,
-          points,
-        }),
-      });
-      if (res.accepted) {
-        hwState.canvas.setStrokeStatus(strokeIndex, 'ok');
-        playStrokeSnap();
-        if (hwState.canvas.getStrokeCount() === hwState.activeCharData.strokeCount) {
-          await evaluateFullHandwriting();
-        } else {
-          setHwFeedback('ok', `${res.message} Draw stroke ${strokeIndex + 2}.`);
-        }
+    const settings = getCanvasSettings();
+    if (settings.writingFidelity === 'rawest' || !settings.liveStrokeRecognition) {
+      return;
+    }
+    if (hwState.mode !== 'guided') {
+      return;
+    }
+    const medians = hwState.activeCharData.medians || [];
+    if (strokeIndex >= medians.length) {
+      playRejectThud();
+      if (typeof hwState.canvas.flashRejectLastStroke === 'function') {
+        hwState.canvas.flashRejectLastStroke();
       } else {
-        playRejectThud();
-        if (typeof hwState.canvas.flashRejectLastStroke === 'function') {
-          hwState.canvas.flashRejectLastStroke();
-        } else {
-          hwState.canvas.rejectLastStroke();
-        }
-        setHwFeedback('bad', res.message);
+        hwState.canvas.rejectLastStroke();
       }
-    } catch (err) {
-      setHwFeedback('bad', err.message);
+      setHwFeedback('bad', 'All expected strokes for this character are already complete.');
+      return;
+    }
+    const res = matchSingleStrokeClient(points, medians[strokeIndex], 'guided');
+    if (res.matched) {
+      hwState.consecutiveMisses = 0;
+      hwState.canvas.setStrokeStatus(strokeIndex, 'ok');
+      playStrokeSnap();
+      if (hwState.canvas.getStrokeCount() === hwState.activeCharData.strokeCount) {
+        await evaluateFullHandwriting();
+      } else {
+        setHwFeedback('ok', `Stroke ${strokeIndex + 1} matched. Draw stroke ${strokeIndex + 2}.`);
+      }
+    } else {
+      hwState.consecutiveMisses += 1;
+      hwState.missedStrokeIndices.add(strokeIndex);
+      playRejectThud();
+      if (typeof hwState.canvas.flashRejectLastStroke === 'function') {
+        hwState.canvas.flashRejectLastStroke();
+      } else {
+        hwState.canvas.rejectLastStroke();
+      }
+      if (hwState.consecutiveMisses >= 3 && typeof hwState.canvas.pulseStrokeHint === 'function') {
+        hwState.canvas.pulseStrokeHint(strokeIndex);
+        setHwFeedback('bad', `Hint shown for stroke ${strokeIndex + 1}. Follow the pulsed guide.`);
+      } else {
+        setHwFeedback('bad', `${formatStrokeFailureMessage(strokeIndex, res.reason)} (${hwState.consecutiveMisses}/3 before hint)`);
+      }
     }
   },
 });
@@ -1185,6 +1210,8 @@ async function selectHandwritingChar(ch) {
     return;
   }
   clearHwAutoAdvance();
+  hwState.missedStrokeIndices.clear();
+  hwState.consecutiveMisses = 0;
   try {
     const data = await apiRequest(`/api/handwriting/character?char=${encodeURIComponent(ch)}`);
     hwState.activeCharData = data;
@@ -1193,6 +1220,17 @@ async function selectHandwritingChar(ch) {
     }
     document.getElementById('hw-active-char').textContent = data.character;
     document.getElementById('hw-active-pinyin').textContent = (data.pinyin || []).join(', ');
+    const hwWeakEl = document.getElementById('hw-weak-strokes');
+    if (hwWeakEl) {
+      const weak = Array.isArray(data.weakStrokeIndices) ? data.weakStrokeIndices : [];
+      if (weak.length > 0) {
+        hwWeakEl.textContent = `Historically tricky: stroke${weak.length === 1 ? '' : 's'} ${weak.map((i) => `#${i + 1}`).join(', ')}`;
+        hwWeakEl.classList.remove('hidden');
+      } else {
+        hwWeakEl.textContent = '';
+        hwWeakEl.classList.add('hidden');
+      }
+    }
     const hwMetaEl = document.getElementById('hw-active-meta');
     if (hwMetaEl) {
       clearNode(hwMetaEl);
@@ -1274,6 +1312,7 @@ async function evaluateFullHandwriting() {
         character: hwState.activeCharData.character,
         mode: hwState.mode,
         strokes,
+        missedStrokeIndices: Array.from(hwState.missedStrokeIndices),
       }),
     });
     for (const fb of res.strokeResults) {
@@ -1286,7 +1325,7 @@ async function evaluateFullHandwriting() {
       const nextChar = idx >= 0 && idx + 1 < hwState.charList.length ? hwState.charList[idx + 1] : null;
       if (nextChar) {
         clearHwAutoAdvance();
-        feedbackText += ` Advancing to '${nextChar}' in ${(delayMs / 1000).toFixed(1)}s…`;
+        feedbackText += ` Advancing to '${nextChar}' in ${(delayMs / 1000).toFixed(1)}s… (tap canvas to pause)`;
         hwState.autoAdvanceTimer = window.setTimeout(() => {
           hwState.autoAdvanceTimer = null;
           selectHandwritingChar(nextChar);
@@ -1406,6 +1445,21 @@ if (hwColorCompBtn) {
 }
 window.addEventListener('hsk:canvas-settings-changed', syncHwCanvasControls);
 syncHwCanvasControls();
+const hwPrintSheetBtn = document.getElementById('hw-print-sheet-btn');
+if (hwPrintSheetBtn) {
+  hwPrintSheetBtn.addEventListener('click', () => {
+    const activeChar = hwState.activeCharData?.character;
+    if (!activeChar) {
+      setHwFeedback('info', 'Select a character first to generate a printable sheet.');
+      return;
+    }
+    openPrintableWorksheetDialog([activeChar], {
+      apiRequest,
+      title: `Stroke-Order Sheet · ${activeChar}`,
+      pageCharacters: hwState.charList.slice(0, 8),
+    });
+  });
+}
 const hwZenBtn = document.getElementById('hw-zen-btn');
 if (hwZenBtn) {
   hwZenBtn.addEventListener('click', () => enterHandwritingZen());
@@ -1448,6 +1502,7 @@ const srsState = {
   lastReviewedCard: null,
   lastReviewedRating: null,
   writer: null,
+  tonePad: null,
   activeNotesWidget: null,
   activeCard: null,
   activeAudioClipKey: null,
@@ -1485,6 +1540,10 @@ async function loadFlashcardSession() {
   if (srsState.writer) {
     srsState.writer.dispose();
     srsState.writer = null;
+  }
+  if (srsState.tonePad) {
+    srsState.tonePad.dispose();
+    srsState.tonePad = null;
   }
   if (srsState.activeNotesWidget) {
     srsState.activeNotesWidget.dispose();
@@ -1792,6 +1851,8 @@ async function renderCurrentFlashcard() {
     registerSpeechWidget('main', widget);
     wrapper.appendChild(widget.element);
     wrapper.appendChild(suggestionBanner);
+  } else if (card.cardType === 'tone_draw') {
+    // Dedicated Tone-Drawing Canvas mounts below after revealCard is initialized (no tones leaked on front).
   } else {
     wrapper.appendChild(el('div', { className: 'flashcard-prompt' }, [primaryReading.fullDefinition]));
     wrapper.appendChild(el('div', { className: 'pinyin-lg' }, [renderToneColoredPinyin(primaryReading.pinyinTone)]));
@@ -1920,34 +1981,84 @@ async function renderCurrentFlashcard() {
     if (srsState.writer?.revealAll) {
       srsState.writer.revealAll();
     }
+    if (srsState.tonePad?.revealAll) {
+      srsState.tonePad.revealAll();
+    }
     renderBackContent();
   };
   srsState.revealCurrentCard = revealCard;
+
+  // Dedicated Tone-Drawing Canvas card (Skritter-style tones 1..5 with sandhi awareness)
+  if (card.cardType === 'tone_draw') {
+    const toneSuggestionBanner = el('div', { className: 'feedback-banner tone-suggestion-banner hidden' });
+    const promptHeader = el('div', { className: 'flashcard-front tone-draw-front', lang: 'zh-Hans' }, [card.simplified]);
+    const meaningHint = el('div', { className: 'muted tone-draw-meaning' }, [primaryReading.fullDefinition]);
+    const tonePad = createToneDrawPad(el, {
+      simplified: card.simplified,
+      pinyinTone: primaryReading.pinyinTone || '',
+      pinyinNumbered: primaryReading.pinyinNumbered || '',
+      onProgressChange: (summary) => {
+        const labels = { 1: 'Again', 2: 'Hard', 3: 'Good', 4: 'Easy' };
+        srsState.suggestedRating = summary.suggestedRating;
+        if (summary.allPassed) {
+          toneSuggestionBanner.className = 'feedback-banner tone-suggestion-banner ok';
+          toneSuggestionBanner.textContent =
+            `All ${summary.totalCount} tone${summary.totalCount === 1 ? '' : 's'} matched (${summary.wrongCount} miss${summary.wrongCount === 1 ? '' : 'es'}) — suggested rating: ${labels[summary.suggestedRating]}`;
+        } else {
+          toneSuggestionBanner.className = 'feedback-banner tone-suggestion-banner info';
+          toneSuggestionBanner.textContent =
+            `${summary.passedCount}/${summary.totalCount} tones matched so far — suggested rating: ${labels[summary.suggestedRating]}`;
+        }
+        updateSuggestedHighlight();
+      },
+      onComplete: () => {
+        revealCard();
+      },
+    });
+    srsState.tonePad = tonePad;
+    wrapper.appendChild(promptHeader);
+    wrapper.appendChild(meaningHint);
+    wrapper.appendChild(tonePad.element);
+    wrapper.appendChild(toneSuggestionBanner);
+  }
 
   // Multi-character sequential freehand writer for handwriting, recall, and dictation cards
   if (card.cardType === 'handwriting' || card.cardType === 'recall' || card.cardType === 'dictation') {
     const chars = card.characters || [];
     if (chars.length > 0) {
+      const writingSentence = card.minedContext?.sentenceZh
+        || (card.phrases && card.phrases[0] ? card.phrases[0].chineseText : '');
+      const writingClozeContext = writingSentence
+        ? {
+          sentenceZh: writingSentence,
+          targetWord: card.simplified,
+          sentenceEn: card.minedContext?.sentenceEn || (card.phrases && card.phrases[0] ? card.phrases[0].englishTranslation : ''),
+        }
+        : null;
       const writingSuggestionBanner = el('div', { className: 'feedback-banner writing-suggestion-banner hidden' });
       const writer = createMultiCharWriter(el, {
         mode: 'verify',
         characters: chars,
         maskCharacters: true,
         compact: true,
+        clozeContext: writingClozeContext,
         onProgressChange: (summary) => {
+          const labels = { 1: 'Again', 2: 'Hard', 3: 'Good', 4: 'Easy' };
+          const recRating = summary.suggestedRating || (summary.allPassed ? 3 : 2);
+          const recLabel = labels[recRating] || 'Good';
+          srsState.suggestedRating = recRating;
           if (summary.allPassed) {
-            const firstTryClean = summary.attempts === summary.totalCount && summary.averageScore >= 0.85;
-            srsState.suggestedRating = firstTryClean ? 4 : 3;
-            const recLabel = firstTryClean ? 'Easy' : 'Good';
             const avgPct = Math.round(summary.averageScore * 100);
+            const missNote = summary.totalWrongStrokes > 0
+              ? ` · ${summary.totalWrongStrokes} stroke miss${summary.totalWrongStrokes === 1 ? '' : 'es'}`
+              : ' · clean';
             writingSuggestionBanner.className = 'feedback-banner writing-suggestion-banner ok';
             writingSuggestionBanner.textContent =
-              `All ${summary.totalCount}/${summary.totalCount} chars passed (Avg ${avgPct}%) — suggested rating: ${recLabel}`;
+              `All ${summary.totalCount}/${summary.totalCount} chars passed (Avg ${avgPct}%${missNote}) — suggested rating: ${recLabel}`;
           } else if (summary.anyFailed) {
-            srsState.suggestedRating = 2;
             writingSuggestionBanner.className = 'feedback-banner writing-suggestion-banner info';
             writingSuggestionBanner.textContent =
-              `${summary.passedCount}/${summary.totalCount} chars passed so far — suggested rating: Hard`;
+              `${summary.passedCount}/${summary.totalCount} chars passed so far — suggested rating: ${recLabel}`;
           }
           updateSuggestedHighlight();
         },
@@ -1972,6 +2083,9 @@ async function renderCurrentFlashcard() {
   } else {
     if (srsState.writer?.revealAll) {
       srsState.writer.revealAll();
+    }
+    if (srsState.tonePad?.revealAll) {
+      srsState.tonePad.revealAll();
     }
     renderBackContent();
   }
@@ -2085,6 +2199,10 @@ async function submitCardReview(cardId, rating) {
     if (srsState.writer) {
       srsState.writer.dispose();
       srsState.writer = null;
+    }
+    if (srsState.tonePad) {
+      srsState.tonePad.dispose();
+      srsState.tonePad = null;
     }
     if (srsState.activeNotesWidget) {
       srsState.activeNotesWidget.dispose();
@@ -3526,6 +3644,10 @@ async function handleProfileChanged() {
   if (srsState.writer) {
     srsState.writer.dispose();
     srsState.writer = null;
+  }
+  if (srsState.tonePad) {
+    srsState.tonePad.dispose();
+    srsState.tonePad = null;
   }
   if (srsState.activeNotesWidget) {
     srsState.activeNotesWidget.dispose();

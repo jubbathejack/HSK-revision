@@ -2,6 +2,7 @@ import { setSfxEnabled } from './sfx.js';
 
 const INSTANT_ANIMATION_MODES = new Set(['instant', 'step', 'discrete']);
 const GRID_STYLES = new Set(['mizige', 'tianzige', 'none']);
+const WRITING_FIDELITY_MODES = new Set(['standard', 'raw', 'rawest']);
 const CANVAS_SETTINGS_STORAGE_KEY = 'hsk_canvas_settings';
 const STROKE_HOLD_MS = 160;
 const FALLBACK_STROKE_HOLD_MS = 650;
@@ -11,6 +12,7 @@ const HINT_PULSE_MS = 1400;
 
 const serverCanvasDefaults = {
   strokeAnimationMode: 'smooth',
+  writingFidelity: 'standard',
   snapStrokes: true,
   thinStylusInk: false,
   gridStyle: 'mizige',
@@ -19,6 +21,19 @@ const serverCanvasDefaults = {
   pencilOnly: false,
   soundEffects: false,
 };
+
+/**
+ * Derives canonical writingFidelity mode from legacy liveStrokeRecognition and snapStrokes flags.
+ * @param {boolean} liveRec
+ * @param {boolean} snap
+ * @returns {'standard' | 'raw' | 'rawest'}
+ */
+function deriveWritingFidelity(liveRec, snap) {
+  if (!liveRec) {
+    return 'rawest';
+  }
+  return snap ? 'standard' : 'raw';
+}
 
 let userCanvasOverrides = readStoredCanvasOverrides();
 let defaultStrokeAnimationMode = getCanvasSettings().strokeAnimationMode;
@@ -60,6 +75,23 @@ function readStoredCanvasOverrides() {
     }
     if (typeof parsed.liveStrokeRecognition === 'boolean') {
       validated.liveStrokeRecognition = parsed.liveStrokeRecognition;
+    }
+    if (typeof parsed.writingFidelity === 'string' && WRITING_FIDELITY_MODES.has(parsed.writingFidelity)) {
+      validated.writingFidelity = parsed.writingFidelity;
+      if (parsed.writingFidelity === 'standard') {
+        validated.liveStrokeRecognition = true;
+        validated.snapStrokes = true;
+      } else if (parsed.writingFidelity === 'raw') {
+        validated.liveStrokeRecognition = true;
+        validated.snapStrokes = false;
+      } else {
+        validated.liveStrokeRecognition = false;
+        validated.snapStrokes = false;
+      }
+    } else if (validated.liveStrokeRecognition !== undefined || validated.snapStrokes !== undefined) {
+      const liveRec = validated.liveStrokeRecognition ?? serverCanvasDefaults.liveStrokeRecognition;
+      const snap = validated.snapStrokes ?? serverCanvasDefaults.snapStrokes;
+      validated.writingFidelity = deriveWritingFidelity(liveRec, snap);
     }
     if (typeof parsed.pencilOnly === 'boolean') {
       validated.pencilOnly = parsed.pencilOnly;
@@ -146,8 +178,30 @@ export function updateCanvasSettings(partial) {
   if (typeof partial.strokeAnimationMode === 'string') {
     userCanvasOverrides.strokeAnimationMode = normalizeStrokeAnimationMode(partial.strokeAnimationMode);
   }
-  if (typeof partial.snapStrokes === 'boolean') {
-    userCanvasOverrides.snapStrokes = partial.snapStrokes;
+  if (typeof partial.writingFidelity === 'string' && WRITING_FIDELITY_MODES.has(partial.writingFidelity)) {
+    userCanvasOverrides.writingFidelity = partial.writingFidelity;
+    if (partial.writingFidelity === 'standard') {
+      userCanvasOverrides.liveStrokeRecognition = true;
+      userCanvasOverrides.snapStrokes = true;
+    } else if (partial.writingFidelity === 'raw') {
+      userCanvasOverrides.liveStrokeRecognition = true;
+      userCanvasOverrides.snapStrokes = false;
+    } else {
+      userCanvasOverrides.liveStrokeRecognition = false;
+      userCanvasOverrides.snapStrokes = false;
+    }
+  } else {
+    if (typeof partial.snapStrokes === 'boolean') {
+      userCanvasOverrides.snapStrokes = partial.snapStrokes;
+    }
+    if (typeof partial.liveStrokeRecognition === 'boolean') {
+      userCanvasOverrides.liveStrokeRecognition = partial.liveStrokeRecognition;
+    }
+    if (typeof partial.snapStrokes === 'boolean' || typeof partial.liveStrokeRecognition === 'boolean') {
+      const liveRec = userCanvasOverrides.liveStrokeRecognition ?? serverCanvasDefaults.liveStrokeRecognition;
+      const snap = userCanvasOverrides.snapStrokes ?? serverCanvasDefaults.snapStrokes;
+      userCanvasOverrides.writingFidelity = deriveWritingFidelity(liveRec, snap);
+    }
   }
   if (typeof partial.thinStylusInk === 'boolean') {
     userCanvasOverrides.thinStylusInk = partial.thinStylusInk;
@@ -157,9 +211,6 @@ export function updateCanvasSettings(partial) {
   }
   if (typeof partial.colorByComponent === 'boolean') {
     userCanvasOverrides.colorByComponent = partial.colorByComponent;
-  }
-  if (typeof partial.liveStrokeRecognition === 'boolean') {
-    userCanvasOverrides.liveStrokeRecognition = partial.liveStrokeRecognition;
   }
   if (typeof partial.pencilOnly === 'boolean') {
     userCanvasOverrides.pencilOnly = partial.pencilOnly;

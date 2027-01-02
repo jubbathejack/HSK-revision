@@ -8,6 +8,7 @@ import {
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
 import { playRejectThud, playStrokeSnap } from './sfx.js';
+import { formatStrokeFailureMessage, matchSingleStrokeClient } from './stroke-matcher.js';
 
 const STEP_DEFS = [
   { num: '1', full: '1. Overview', short: 'Intro' },
@@ -1161,6 +1162,9 @@ export function createLessonsController(deps) {
       return ordered.find((c) => !c.passedInLesson && c.character !== state.hwActiveChar) || null;
     };
 
+    const hwMissedIndices = new Set();
+    let hwConsecutiveMisses = 0;
+
     const evaluateLessonCanvas = async () => {
       if (!state.hwActiveCharData) return;
       const strokes = canvas.getCanonicalStrokes();
@@ -1175,6 +1179,7 @@ export function createLessonsController(deps) {
             character: state.hwActiveCharData.character,
             mode: state.hwMode,
             strokes,
+            missedStrokeIndices: Array.from(hwMissedIndices),
           }),
         });
         for (const fb of res.strokeResults) {
@@ -1192,7 +1197,7 @@ export function createLessonsController(deps) {
             const nextChar = findNextUnpassedChar();
             if (nextChar) {
               clearHwAutoAdvance();
-              feedbackText += ` Advancing to '${nextChar.character}' in ${(delayMs / 1000).toFixed(1)}s…`;
+              feedbackText += ` Advancing to '${nextChar.character}' in ${(delayMs / 1000).toFixed(1)}s… (tap canvas to pause)`;
               state.hwAutoAdvanceTimer = window.setTimeout(() => {
                 state.hwAutoAdvanceTimer = null;
                 selectLessonChar(nextChar.character);
@@ -1209,37 +1214,52 @@ export function createLessonsController(deps) {
     const canvas = new HanziCanvas(canvasEl, {
       onPointerDown: () => clearHwAutoAdvance(),
       onStrokeComplete: async (strokeIndex, points) => {
-        if (state.hwMode !== 'guided' || !state.hwActiveCharData) {
+        if (!state.hwActiveCharData) {
           return;
         }
-        try {
-          const res = await apiRequest('/api/handwriting/check-stroke', {
-            method: 'POST',
-            body: JSON.stringify({
-              character: state.hwActiveCharData.character,
-              strokeIndex,
-              points,
-            }),
-          });
-          if (res.accepted) {
-            canvas.setStrokeStatus(strokeIndex, 'ok');
-            playStrokeSnap();
-            if (canvas.getStrokeCount() === state.hwActiveCharData.strokeCount) {
-              await evaluateLessonCanvas();
-            } else {
-              setFeedback('ok', `${res.message} Draw stroke ${strokeIndex + 2}.`);
-            }
+        const settings = getCanvasSettings();
+        if (settings.writingFidelity === 'rawest' || !settings.liveStrokeRecognition) {
+          return;
+        }
+        if (state.hwMode !== 'guided') {
+          return;
+        }
+        const medians = state.hwActiveCharData.medians || [];
+        if (strokeIndex >= medians.length) {
+          playRejectThud();
+          if (typeof canvas.flashRejectLastStroke === 'function') {
+            canvas.flashRejectLastStroke();
           } else {
-            playRejectThud();
-            if (typeof canvas.flashRejectLastStroke === 'function') {
-              canvas.flashRejectLastStroke();
-            } else {
-              canvas.rejectLastStroke();
-            }
-            setFeedback('bad', res.message);
+            canvas.rejectLastStroke();
           }
-        } catch (err) {
-          setFeedback('bad', err.message);
+          setFeedback('bad', 'All expected strokes for this character are already complete.');
+          return;
+        }
+        const res = matchSingleStrokeClient(points, medians[strokeIndex], 'guided');
+        if (res.matched) {
+          hwConsecutiveMisses = 0;
+          canvas.setStrokeStatus(strokeIndex, 'ok');
+          playStrokeSnap();
+          if (canvas.getStrokeCount() === state.hwActiveCharData.strokeCount) {
+            await evaluateLessonCanvas();
+          } else {
+            setFeedback('ok', `Stroke ${strokeIndex + 1} matched. Draw stroke ${strokeIndex + 2}.`);
+          }
+        } else {
+          hwConsecutiveMisses += 1;
+          hwMissedIndices.add(strokeIndex);
+          playRejectThud();
+          if (typeof canvas.flashRejectLastStroke === 'function') {
+            canvas.flashRejectLastStroke();
+          } else {
+            canvas.rejectLastStroke();
+          }
+          if (hwConsecutiveMisses >= 3 && typeof canvas.pulseStrokeHint === 'function') {
+            canvas.pulseStrokeHint(strokeIndex);
+            setFeedback('bad', `Hint shown for stroke ${strokeIndex + 1}. Follow the pulsed guide.`);
+          } else {
+            setFeedback('bad', `${formatStrokeFailureMessage(strokeIndex, res.reason)} (${hwConsecutiveMisses}/3 before hint)`);
+          }
         }
       },
     });
@@ -1259,6 +1279,8 @@ export function createLessonsController(deps) {
     const selectLessonChar = async (ch) => {
       if (!ch) return;
       clearHwAutoAdvance();
+      hwMissedIndices.clear();
+      hwConsecutiveMisses = 0;
       state.hwActiveChar = ch;
       for (const [key, tile] of state.hwTileEls.entries()) {
         const isActive = key === ch;

@@ -4,7 +4,7 @@
  * Compatible with strict CSP (default-src 'self'; worker-src 'self').
  */
 
-const CACHE_VERSION = 'hsk-pwa-v19';
+const CACHE_VERSION = 'hsk-pwa-v20';
 const SHELL_CACHE = `${CACHE_VERSION}-shell`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 const PROFILE_CACHE = `${CACHE_VERSION}-profile`;
@@ -73,13 +73,16 @@ const APP_SHELL_ASSETS = [
   '/js/sfx.js',
   '/js/speech.js',
   '/js/srs-controls.js',
+  '/js/stroke-matcher.js',
   '/js/theme-init.js',
   '/js/theme.js',
   '/js/today.js',
   '/js/tone-calibration.js',
+  '/js/tone-canvas.js',
   '/js/tone-colors.js',
   '/js/tone-pairs.js',
   '/js/wordlists.js',
+  '/js/worksheet.js',
   '/js/zen-studio.js',
 ];
 

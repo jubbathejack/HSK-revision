@@ -302,6 +302,7 @@ export function createSrsControlsController({
       { id: 'dictation', label: 'Dictation (听写)' },
       { id: 'speaking', label: 'Speaking' },
       { id: 'cloze', label: '1T Cloze' },
+      { id: 'tone_draw', label: 'Tone Draw' },
     ];
     const activeDefaultFacets = new Set(
       Array.isArray(settings.defaultFacets) && settings.defaultFacets.length

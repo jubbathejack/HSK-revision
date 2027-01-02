@@ -916,7 +916,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .canvas-settings-trigger {
@@ -1527,4 +1527,146 @@ body.zen-session-active.zen-mode-flashcards .srs-stage {
   border-radius: 4px;
   padding: 0 0.2rem;
   font-weight: 700;
+}
+
+/* Phase 2C: Tone-Drawing Canvas Card */
+.tone-draw-front {
+  margin-bottom: 0.2rem;
+}
+
+.tone-draw-meaning {
+  text-align: center;
+  margin-bottom: 0.65rem;
+}
+
+.tone-draw-pad {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.55rem;
+  width: 100%;
+  max-width: 440px;
+  margin: 0 auto 0.6rem;
+}
+
+.tone-syllable-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+}
+
+.tone-syllable-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-height: 44px;
+  padding: 0.35rem 0.85rem;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.96rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.tone-syllable-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.tone-syllable-chip.passed {
+  border-color: var(--ok);
+}
+
+.tone-syllable-chip.tone-1 { border-color: #c63b30; color: #c63b30; }
+.tone-syllable-chip.tone-2 { border-color: #d97706; color: #b45309; }
+.tone-syllable-chip.tone-3 { border-color: #15803d; color: #15803d; }
+.tone-syllable-chip.tone-4 { border-color: #2563eb; color: #2563eb; }
+.tone-syllable-chip.tone-5 { border-color: #64748b; color: #475569; }
+
+.tone-chip-hanzi {
+  font-family: var(--font-hanzi);
+  font-size: 1.12rem;
+}
+
+.tone-prompt-line {
+  font-size: 0.88rem;
+  color: var(--muted);
+  text-align: center;
+}
+
+.tone-canvas-frame {
+  width: min(320px, 100%);
+  aspect-ratio: 1 / 1;
+  border-radius: 16px;
+  border: 2px dashed rgba(217, 119, 6, 0.55);
+  background: linear-gradient(180deg, rgba(254, 243, 199, 0.35) 0%, rgba(255, 255, 255, 0.95) 50%, rgba(219, 234, 254, 0.35) 100%);
+  box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+:root[data-theme="dark"] .tone-canvas-frame {
+  border-color: rgba(251, 191, 36, 0.45);
+  background: linear-gradient(180deg, rgba(180, 83, 9, 0.14) 0%, rgba(30, 41, 59, 0.95) 50%, rgba(37, 99, 235, 0.14) 100%);
+}
+
+.tone-draw-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.tone-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem;
+}
+
+.tone-quick-btn {
+  min-width: 52px;
+  min-height: 44px;
+  font-weight: 700;
+}
+
+.tone-feedback {
+  width: 100%;
+  text-align: center;
+  margin-top: 0;
+}
+
+/* Printable stroke-order worksheets */
+@media print {
+  .app-shell,
+  #dict-drawer,
+  #detail-modal,
+  #lookup-sheet,
+  #toast-container,
+  .worksheet-dialog-header {
+    display: none !important;
+  }
+
+  .worksheet-dialog {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+
+  .worksheet-sheet {
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0.25in !important;
+  }
 }
