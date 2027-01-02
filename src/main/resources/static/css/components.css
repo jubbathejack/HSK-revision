@@ -3438,3 +3438,238 @@ dialog.dict-drawer::backdrop {
 .ws-stroke-trace {
   fill: #d1d5db;
 }
+
+/* =========================================================================
+   Phase 2D: Streak Freeze Pill, Onboarding & Adaptive Placement Dialogs
+   ========================================================================= */
+
+.pill.streak-freeze-pill {
+  background: rgba(14, 116, 144, 0.12);
+  color: #0e7490;
+  border: 1px solid rgba(14, 116, 144, 0.28);
+  font-weight: 600;
+}
+
+:root[data-theme="dark"] .pill.streak-freeze-pill {
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+  border-color: rgba(56, 189, 248, 0.32);
+}
+
+.dialog-title {
+  margin: 0;
+  font-size: 1.15rem;
+  line-height: 1.3;
+  color: var(--text);
+}
+
+dialog.onboarding-dialog,
+dialog.placement-dialog {
+  width: min(560px, calc(100vw - 32px));
+  max-width: 560px;
+  max-height: min(90dvh, 780px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+dialog.onboarding-dialog::backdrop,
+dialog.placement-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.onboarding-dialog-header,
+.placement-dialog-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.onboarding-body,
+.placement-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 18px 20px 20px;
+  max-height: calc(min(90dvh, 780px) - 70px);
+  overflow-y: auto;
+}
+
+.onboarding-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onboarding-pill-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.onboarding-pill-grid .btn {
+  min-height: 44px;
+}
+
+.onboarding-preset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.onboarding-preset-btn {
+  width: 100%;
+  min-height: 44px;
+  justify-content: flex-start;
+  text-align: left;
+}
+
+.onboarding-label {
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: var(--text);
+}
+
+.onboarding-note {
+  margin: 0;
+  font-size: 0.85rem;
+}
+
+.onboarding-date-input {
+  width: 100%;
+  max-width: 240px;
+  min-height: 44px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.95rem;
+}
+
+.onboarding-footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.onboarding-footer .btn {
+  min-height: 44px;
+}
+
+.placement-step-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.placement-progress {
+  width: 100%;
+  height: 8px;
+}
+
+.placement-prompt {
+  margin: 6px 0 0;
+  text-align: center;
+  font-size: 1.35rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.placement-prompt.placement-prompt-hanzi {
+  font-family: var(--font-hanzi);
+  font-size: clamp(2.1rem, 5vw, 3rem);
+  font-weight: 500;
+}
+
+.placement-subprompt {
+  margin: 0;
+  text-align: center;
+  font-size: 0.92rem;
+}
+
+.placement-option-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.placement-option-btn {
+  min-height: 52px;
+  padding: 10px 12px;
+  text-align: center;
+  white-space: normal;
+  line-height: 1.3;
+  font-size: 0.95rem;
+}
+
+.placement-option-btn.placement-opt-correct {
+  border-color: var(--ok);
+  background: var(--ok-soft);
+  color: var(--ok);
+}
+
+.placement-option-btn.placement-opt-wrong {
+  border-color: var(--bad);
+  background: var(--bad-soft);
+  color: var(--bad);
+}
+
+.placement-result {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.placement-result-heading {
+  margin: 4px 0 0;
+  font-size: 1.3rem;
+}
+
+.placement-breakdown {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.placement-breakdown-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr) 48px;
+  align-items: center;
+  gap: 10px;
+}
+
+.placement-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.placement-actions .btn {
+  min-height: 44px;
+}
+
+.placement-actions .btn.hidden {
+  display: none;
+}
+

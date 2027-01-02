@@ -1670,3 +1670,232 @@ body.zen-session-active.zen-mode-flashcards .srs-stage {
     padding: 0.25in !important;
   }
 }
+
+/* =========================================================================
+   Phase 2D: Session Summary Card, Micro-Quizzes & Reader Grammar Spotter
+   ========================================================================= */
+
+.session-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: center;
+}
+
+.summary-pills {
+  justify-content: center;
+}
+
+.summary-heading {
+  margin: 0;
+  font-size: 1.4rem;
+}
+
+.summary-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.summary-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: left;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+}
+
+.summary-section-title {
+  margin: 0;
+  font-size: 0.95rem;
+  color: var(--muted);
+}
+
+.summary-promo-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.summary-missed-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.summary-missed-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.summary-missed-hanzi {
+  font-family: var(--font-hanzi);
+  font-size: 1.45rem;
+  line-height: 1.25;
+}
+
+.summary-missed-def {
+  font-size: 0.8rem;
+  line-height: 1.3;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.summary-actions {
+  justify-content: center;
+  flex-wrap: wrap;
+  padding-top: 4px;
+}
+
+.summary-actions .btn {
+  min-height: 44px;
+}
+
+/* Lesson micro quick-checks & Test Out directory actions */
+.lesson-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.lesson-card-actions .btn {
+  min-height: 44px;
+}
+
+.micro-quiz-card {
+  margin-top: 14px;
+  padding: 14px 16px;
+}
+
+.micro-quiz-summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.98rem;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+}
+
+.micro-quiz-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.micro-quiz-item {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.micro-quiz-prompt {
+  font-size: 0.95rem;
+  line-height: 1.4;
+}
+
+.micro-quiz-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.micro-quiz-opt {
+  min-height: 44px;
+  white-space: normal;
+  text-align: left;
+}
+
+.micro-quiz-fb {
+  font-size: 0.86rem;
+  font-weight: 600;
+}
+
+.ok-text {
+  color: var(--ok);
+}
+
+.bad-text {
+  color: var(--bad);
+}
+
+/* Reader inline grammar spotter */
+.reader-grammar-card {
+  margin-top: 12px;
+  padding: 14px 16px;
+}
+
+.reader-grammar-summary {
+  cursor: pointer;
+  font-weight: 700;
+  font-size: 0.98rem;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.reader-grammar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.reader-grammar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.reader-grammar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.reader-grammar-pills {
+  align-items: center;
+  gap: 6px;
+}
+
+.reader-grammar-open-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.reader-grammar-title {
+  font-size: 0.98rem;
+}
+
+.reader-grammar-pattern {
+  font-size: 0.92rem;
+}
+
+.reader-grammar-explanation {
+  margin: 0;
+  font-size: 0.86rem;
+  line-height: 1.45;
+}
+

@@ -203,6 +203,28 @@ public final class ReaderModels {
     }
 
     /**
+     * Grammar note spotted offline inside an analyzed reading passage by matching bundled HSK 1–9
+     * lesson grammar patterns without requiring an LLM.
+     *
+     * @param lessonId owning lesson primary key
+     * @param hskLevel HSK level ({@code 1..7})
+     * @param lessonTitle owning lesson title
+     * @param title grammar topic title
+     * @param pattern structural formula
+     * @param explanation learner-facing explanation
+     * @param matchedCue exact cue text matched inside the passage
+     */
+    public record SpottedGrammarDto(
+            long lessonId,
+            int hskLevel,
+            String lessonTitle,
+            String title,
+            String pattern,
+            String explanation,
+            String matchedCue) {
+    }
+
+    /**
      * Full segmentation and readability analysis response returned by {@code POST /api/reader/analyze}.
      *
      * @param characterCount total number of CJK Han code points in the input passage
@@ -212,6 +234,7 @@ public final class ReaderModels {
      * @param readability level and SRS familiarity breakdown
      * @param iPlusOneSentences sentences containing exactly one unseen HSK word
      * @param miningCandidates ranked unseen HSK vocabulary candidates for flashcard mining
+     * @param spottedGrammar bundled HSK 1–9 grammar notes matched inside the passage
      */
     public record AnalyzeTextResponse(
             int characterCount,
@@ -220,10 +243,27 @@ public final class ReaderModels {
             List<ReaderTokenDto> tokens,
             ReadabilitySummary readability,
             List<IPlusOneSentenceDto> iPlusOneSentences,
-            List<MiningCandidateDto> miningCandidates) {
+            List<MiningCandidateDto> miningCandidates,
+            List<SpottedGrammarDto> spottedGrammar) {
 
         /**
-         * Backward-compatible constructor omitting {@code i+1} mining collections.
+         * Compact constructor normalizing optional grammar hits list.
+         *
+         * @param characterCount total CJK Han code points
+         * @param totalWordTokens total segmented CJK word tokens
+         * @param uniqueWords count of distinct CJK word tokens
+         * @param tokens ordered segmented tokens
+         * @param readability readability breakdown
+         * @param iPlusOneSentences {@code i+1} sentences
+         * @param miningCandidates mining candidates
+         * @param spottedGrammar spotted grammar hits
+         */
+        public AnalyzeTextResponse {
+            spottedGrammar = spottedGrammar == null ? List.of() : List.copyOf(spottedGrammar);
+        }
+
+        /**
+         * Backward-compatible constructor omitting {@code i+1} mining collections and grammar hits.
          *
          * @param characterCount total CJK Han code points
          * @param totalWordTokens total segmented CJK word tokens
@@ -237,7 +277,31 @@ public final class ReaderModels {
                 int uniqueWords,
                 List<ReaderTokenDto> tokens,
                 ReadabilitySummary readability) {
-            this(characterCount, totalWordTokens, uniqueWords, tokens, readability, List.of(), List.of());
+            this(characterCount, totalWordTokens, uniqueWords, tokens, readability,
+                    List.of(), List.of(), List.of());
+        }
+
+        /**
+         * Backward-compatible constructor omitting grammar spotter hits.
+         *
+         * @param characterCount total CJK Han code points
+         * @param totalWordTokens total segmented CJK word tokens
+         * @param uniqueWords count of distinct CJK word tokens
+         * @param tokens ordered segmented tokens
+         * @param readability readability breakdown
+         * @param iPlusOneSentences {@code i+1} sentences
+         * @param miningCandidates mining candidates
+         */
+        public AnalyzeTextResponse(
+                int characterCount,
+                int totalWordTokens,
+                int uniqueWords,
+                List<ReaderTokenDto> tokens,
+                ReadabilitySummary readability,
+                List<IPlusOneSentenceDto> iPlusOneSentences,
+                List<MiningCandidateDto> miningCandidates) {
+            this(characterCount, totalWordTokens, uniqueWords, tokens, readability,
+                    iPlusOneSentences, miningCandidates, List.of());
         }
     }
 }

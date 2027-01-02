@@ -15,15 +15,18 @@ import com.hsk.app.progress.ProgressModels.BackupWordList;
 import com.hsk.app.progress.ProgressModels.BackupWordListEntry;
 import com.hsk.app.progress.ProgressModels.DailyPlanResponse;
 import com.hsk.app.progress.ProgressModels.DailyPlanStepDto;
+import com.hsk.app.progress.ProgressModels.LearnerPreferencesDto;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.ProgressBackupPayload;
 import com.hsk.app.progress.ProgressModels.ProgressImportResult;
 import com.hsk.app.progress.ProgressModels.ProgressSummaryResponse;
+import com.hsk.app.progress.ProgressModels.UpdateLearnerPreferencesRequest;
 import com.hsk.app.progress.ProgressModels.WeakItemDto;
 import com.hsk.app.progress.ProgressRepository.HandwritingStats;
 import com.hsk.app.progress.ProgressRepository.QuizStats;
 import com.hsk.app.progress.ProgressRepository.RecommendedLessonSnapshot;
 import com.hsk.app.progress.ProgressRepository.SpeechStats;
+import com.hsk.app.progress.ProgressRepository.StreakStatus;
 import com.hsk.app.speech.ToneReferenceService;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -115,6 +118,28 @@ public class ProgressService {
     }
 
     /**
+     * Returns onboarding completion, target HSK goal, optional exam date, and streak-freeze status
+     * for the active learner profile.
+     *
+     * @return learner preferences DTO
+     */
+    public LearnerPreferencesDto getLearnerPreferences() {
+        return repository.loadLearnerPreferences();
+    }
+
+    /**
+     * Updates onboarding completion, target HSK level, optional exam date, and daily minutes goal
+     * for the active learner profile.
+     *
+     * @param request validated update payload
+     * @return updated learner preferences DTO
+     */
+    @Transactional
+    public LearnerPreferencesDto updateLearnerPreferences(UpdateLearnerPreferencesRequest request) {
+        return repository.upsertLearnerPreferences(request);
+    }
+
+    /**
      * Computes a dynamic, profile-scoped "Today's Study Plan" guiding the learner through SRS
      * review, their next curriculum lesson, a targeted weak-item or plateau drill, and strict
      * stroke-order handwriting practice.
@@ -126,7 +151,9 @@ public class ProgressService {
         LocalDate today = LocalDate.ofInstant(now, ZoneOffset.UTC);
         String todayUtc = today.toString();
 
-        int streakDays = repository.computeCurrentStreakDays();
+        StreakStatus streakStatus = repository.computeStreakStatus();
+        int streakDays = streakStatus.streakDays();
+        LearnerPreferencesDto prefs = repository.loadLearnerPreferences();
         long reviewsToday = repository.countReviewsToday(todayUtc);
         int dailyReviewLimit = repository.loadDailyReviewLimit();
         long dueNowCount = repository.countDueNow(now);
@@ -136,7 +163,9 @@ public class ProgressService {
         long quizzesToday = repository.countCompletedQuizzesToday(todayUtc);
         long hwToday = repository.countHandwritingAttemptsToday(todayUtc);
 
-        int recommendedLevel = nextLesson.map(RecommendedLessonSnapshot::hskLevel).orElse(1);
+        int recommendedLevel = nextLesson
+                .map(rec -> "in_progress".equals(rec.status()) ? rec.hskLevel() : prefs.targetHskLevel())
+                .orElse(prefs.targetHskLevel());
 
         boolean srsCompleted = (reviewsToday >= dailyReviewLimit) || (dueNowCount == 0 && reviewsToday > 0);
         String srsSubtitle;
@@ -285,7 +314,13 @@ public class ProgressService {
                 steps.size(),
                 minutesRemaining,
                 recommendedLevel,
-                steps);
+                steps,
+                prefs.targetHskLevel(),
+                prefs.targetExamDate(),
+                prefs.dailyMinutesGoal(),
+                prefs.onboardingCompleted(),
+                streakStatus.freezesAvailable(),
+                streakStatus.protectedByFreeze());
     }
 
     /**

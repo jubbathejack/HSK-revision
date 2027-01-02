@@ -184,11 +184,20 @@ public final class LessonModels {
      * Request enrolling all vocabulary entries of a lesson into spaced-repetition flashcards.
      *
      * @param cardTypes list of card modes to enroll ({@code recognition}, {@code recall}, {@code handwriting},
-     *                  {@code dictation}, {@code listening}, or {@code speaking})
+     *                  {@code dictation}, {@code listening}, {@code speaking}, {@code cloze}, or {@code tone_draw})
      */
     public record LessonEnrollSrsRequest(
-            @NotEmpty @Size(max = 6) List<@Pattern(
-                    regexp = "recognition|recall|handwriting|dictation|listening|speaking") String> cardTypes) {
+            @NotEmpty @Size(max = 8) List<@Pattern(
+                    regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> cardTypes) {
+    }
+
+    /**
+     * Optional request body when starting a lesson checkpoint quiz to retry only missed entries.
+     *
+     * @param retryEntryIds optional subset of lesson entry IDs to drill exclusively
+     */
+    public record StartLessonQuizRequest(
+            @Size(max = 20) List<@Min(1) Long> retryEntryIds) {
     }
 
     /**

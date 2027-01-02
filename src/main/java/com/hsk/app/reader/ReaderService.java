@@ -6,9 +6,11 @@ import com.hsk.app.reader.ReaderModels.IPlusOneSentenceDto;
 import com.hsk.app.reader.ReaderModels.MiningCandidateDto;
 import com.hsk.app.reader.ReaderModels.ReadabilitySummary;
 import com.hsk.app.reader.ReaderModels.ReaderTokenDto;
+import com.hsk.app.reader.ReaderModels.SpottedGrammarDto;
 import com.hsk.app.reader.ReaderRepository.CedictGloss;
 import com.hsk.app.reader.ReaderRepository.CorpusPhraseRow;
 import com.hsk.app.reader.ReaderRepository.HskLexiconEntry;
+import com.hsk.app.reader.ReaderRepository.LessonGrammarRow;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -39,6 +41,36 @@ public class ReaderService {
     private static final ObjectMapper TOKEN_MAPPER = new ObjectMapper();
 
     /**
+     * Generic noun placeholders excluded from standalone single-cue grammar matching.
+     */
+    private static final Set<String> GRAMMAR_STOP_WORDS = Set.of(
+            "一点", "东西", "时候", "地方", "朋友", "问题", "学校", "中国",
+            "今天", "明天", "昨天", "早饭", "午饭", "晚饭", "火车", "飞机",
+            "汽车", "足球", "篮球", "咖啡", "时间", "爸爸", "妈妈", "老师",
+            "学生", "工作", "公司", "电脑", "手机", "自行车", "出租车");
+
+    /**
+     * High-value paired Mandarin correlative grammar cues matched in order within 35 characters.
+     */
+    private static final List<List<String>> KNOWN_CORRELATIVES = List.of(
+            List.of("虽然", "但是"),
+            List.of("因为", "所以"),
+            List.of("不仅", "而且"),
+            List.of("不但", "而且"),
+            List.of("如果", "就"),
+            List.of("只要", "就"),
+            List.of("只有", "才"),
+            List.of("无论", "都"),
+            List.of("不管", "都"),
+            List.of("一边", "一边"),
+            List.of("既然", "就"),
+            List.of("即使", "也"),
+            List.of("哪怕", "也"),
+            List.of("尽管", "还是"),
+            List.of("越", "越"),
+            List.of("既", "又"));
+
+    /**
      * Repository backing lexicon loading, fallback glosses, and SRS status queries.
      */
     private final ReaderRepository repository;
@@ -47,6 +79,11 @@ public class ReaderService {
      * Lazily initialized in-memory HSK and CC-CEDICT word cache for fast segmentation.
      */
     private volatile LexiconCache lexiconCache;
+
+    /**
+     * Lazily compiled immutable grammar-pattern rules loaded from bundled HSK 1–9 lessons.
+     */
+    private volatile List<CompiledGrammarRule> grammarRulesCache;
 
     /**
      * Constructs the reader service.
@@ -170,6 +207,7 @@ public class ReaderService {
         List<IPlusOneSentenceDto> iPlusOneSentences = extractIPlusOneSentences(tokens);
         List<MiningCandidateDto> miningCandidates = buildMiningCandidates(tokens, iPlusOneSentences);
 
+        List<SpottedGrammarDto> spottedGrammar = spotGrammarPatterns(normalized);
         return new AnalyzeTextResponse(
                 hanCharCount,
                 totalWordTokens,
@@ -177,7 +215,8 @@ public class ReaderService {
                 List.copyOf(tokens),
                 readability,
                 iPlusOneSentences,
-                miningCandidates);
+                miningCandidates,
+                spottedGrammar);
     }
 
     /**
@@ -628,6 +667,226 @@ public class ReaderService {
      * @param cjk whether the segment is a CJK word token
      */
     private record RawSegment(String text, boolean cjk) {
+    }
+
+    /**
+     * Spots up to 8 bundled HSK 1–9 grammar notes matching the analyzed Chinese passage without
+     * calling any external API or LLM.
+     *
+     * @param text normalized Chinese passage
+     * @return deduplicated, ranked spotted grammar hits
+     */
+    private List<SpottedGrammarDto> spotGrammarPatterns(String text) {
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        List<CompiledGrammarRule> rules = getOrLoadGrammarRules();
+        if (rules.isEmpty()) {
+            return List.of();
+        }
+        List<ScoredGrammarHit> hits = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
+
+        for (CompiledGrammarRule rule : rules) {
+            String matchedCue = matchGrammarRule(text, rule);
+            if (matchedCue != null) {
+                int score = (rule.pairFirst() != null ? 100 : 0)
+                        + matchedCue.length() * 10
+                        + rule.hskLevel();
+                hits.add(new ScoredGrammarHit(
+                        score,
+                        new SpottedGrammarDto(
+                                rule.lessonId(),
+                                rule.hskLevel(),
+                                rule.lessonTitle(),
+                                rule.title(),
+                                rule.pattern(),
+                                rule.explanation(),
+                                matchedCue)));
+            }
+        }
+
+        List<SpottedGrammarDto> deduped = new ArrayList<>();
+        for (ScoredGrammarHit hit : hits.stream()
+                .sorted(Comparator.comparingInt(ScoredGrammarHit::score).reversed())
+                .toList()) {
+            String titleKey = hit.dto().title().trim().toLowerCase(java.util.Locale.ROOT);
+            if (seenKeys.add(titleKey)) {
+                deduped.add(hit.dto());
+                if (deduped.size() >= 8) {
+                    break;
+                }
+            }
+        }
+        return deduped;
+    }
+
+    /**
+     * Tests one compiled grammar rule against passage text.
+     *
+     * @param text normalized passage
+     * @param rule compiled grammar rule
+     * @return matched cue string or {@code null}
+     */
+    private String matchGrammarRule(String text, CompiledGrammarRule rule) {
+        if (rule.pairFirst() != null && rule.pairSecond() != null) {
+            int startIdx = text.indexOf(rule.pairFirst());
+            while (startIdx >= 0) {
+                int searchFrom = startIdx + rule.pairFirst().length();
+                int endIdx = text.indexOf(rule.pairSecond(), searchFrom);
+                if (endIdx >= 0 && (endIdx - searchFrom) <= 35) {
+                    return rule.pairFirst() + "…" + rule.pairSecond();
+                }
+                startIdx = text.indexOf(rule.pairFirst(), searchFrom);
+            }
+        }
+        for (String cue : rule.singleCues()) {
+            if (text.contains(cue)) {
+                return cue;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Returns cached compiled grammar rules, loading lazily from SQLite on first call.
+     *
+     * @return immutable list of compiled rules
+     */
+    private List<CompiledGrammarRule> getOrLoadGrammarRules() {
+        List<CompiledGrammarRule> cached = grammarRulesCache;
+        if (cached != null) {
+            return cached;
+        }
+        synchronized (this) {
+            if (grammarRulesCache != null) {
+                return grammarRulesCache;
+            }
+            List<LessonGrammarRow> rows = repository.loadAllLessonGrammarNotes();
+            List<CompiledGrammarRule> compiled = new ArrayList<>();
+            for (LessonGrammarRow row : rows) {
+                if (row.grammarNotesJson().isBlank()) {
+                    continue;
+                }
+                try {
+                    List<Map<String, Object>> notes = TOKEN_MAPPER.readValue(
+                            row.grammarNotesJson(), new TypeReference<>() {
+                            });
+                    if (notes == null) {
+                        continue;
+                    }
+                    for (Map<String, Object> note : notes) {
+                        CompiledGrammarRule rule = compileGrammarNote(row, note);
+                        if (rule != null) {
+                            compiled.add(rule);
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                    // Skip malformed grammar JSON defensively.
+                }
+            }
+            grammarRulesCache = List.copyOf(compiled);
+            return grammarRulesCache;
+        }
+    }
+
+    /**
+     * Compiles a single lesson grammar note into paired correlative or multi-character CJK cues.
+     *
+     * @param row owning lesson projection
+     * @param note raw grammar note map
+     * @return compiled rule, or {@code null} when no high-signal CJK cues can be extracted
+     */
+    private CompiledGrammarRule compileGrammarNote(LessonGrammarRow row, Map<String, Object> note) {
+        String title = String.valueOf(note.getOrDefault("title", "")).trim();
+        String pattern = String.valueOf(note.getOrDefault("pattern", "")).trim();
+        String explanation = String.valueOf(note.getOrDefault("explanation", "")).trim();
+        if (title.isEmpty() || pattern.isEmpty()) {
+            return null;
+        }
+        String combined = pattern + " " + title;
+        String pairFirst = null;
+        String pairSecond = null;
+        for (List<String> pair : KNOWN_CORRELATIVES) {
+            if (combined.contains(pair.get(0)) && combined.contains(pair.get(1))) {
+                if (pair.get(0).equals(pair.get(1))) {
+                    int first = combined.indexOf(pair.get(0));
+                    if (first >= 0 && combined.indexOf(pair.get(1), first + pair.get(0).length()) >= 0) {
+                        pairFirst = pair.get(0);
+                        pairSecond = pair.get(1);
+                        break;
+                    }
+                } else {
+                    pairFirst = pair.get(0);
+                    pairSecond = pair.get(1);
+                    break;
+                }
+            }
+        }
+
+        Set<String> singleCues = new LinkedHashSet<>();
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("[\\u4E00-\\u9FFF]{2,5}").matcher(pattern);
+        while (m.find()) {
+            String tok = m.group();
+            if (!GRAMMAR_STOP_WORDS.contains(tok)
+                    && (pairFirst == null || (!tok.equals(pairFirst) && !tok.equals(pairSecond)))) {
+                singleCues.add(tok);
+            }
+        }
+        if (singleCues.isEmpty() && pairFirst == null) {
+            if (pattern.contains("比") && pattern.contains("A") && pattern.contains("B")) {
+                singleCues.add("比");
+            } else if (pattern.contains("离") && pattern.contains("A") && pattern.contains("B")) {
+                singleCues.add("离");
+            }
+        }
+        if (pairFirst == null && singleCues.isEmpty()) {
+            return null;
+        }
+        return new CompiledGrammarRule(
+                row.lessonId(),
+                row.hskLevel(),
+                row.lessonTitle(),
+                title,
+                pattern,
+                explanation,
+                pairFirst,
+                pairSecond,
+                List.copyOf(singleCues));
+    }
+
+    /**
+     * Compiled offline grammar pattern rule extracted from bundled lessons.
+     *
+     * @param lessonId owning lesson primary key
+     * @param hskLevel HSK level ({@code 1..7})
+     * @param lessonTitle owning lesson title
+     * @param title grammar topic title
+     * @param pattern structural formula
+     * @param explanation explanation text
+     * @param pairFirst optional first correlative marker
+     * @param pairSecond optional second correlative marker
+     * @param singleCues multi-character CJK cue tokens
+     */
+    private record CompiledGrammarRule(
+            long lessonId,
+            int hskLevel,
+            String lessonTitle,
+            String title,
+            String pattern,
+            String explanation,
+            String pairFirst,
+            String pairSecond,
+            List<String> singleCues) {
+    }
+
+    /**
+     * Scored grammar hit used to rank matched patterns.
+     *
+     * @param score ranking weight
+     * @param dto client-facing grammar hit DTO
+     */
+    private record ScoredGrammarHit(int score, SpottedGrammarDto dto) {
     }
 
     /**

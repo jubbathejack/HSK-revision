@@ -15,8 +15,10 @@ import com.hsk.app.progress.ProgressModels.BackupToneReferenceSyllable;
 import com.hsk.app.progress.ProgressModels.BackupUserSettings;
 import com.hsk.app.progress.ProgressModels.BackupWordList;
 import com.hsk.app.progress.ProgressModels.BackupWordListEntry;
+import com.hsk.app.progress.ProgressModels.LearnerPreferencesDto;
 import com.hsk.app.progress.ProgressModels.LessonLevelProgressDto;
 import com.hsk.app.progress.ProgressModels.LevelMasteryDto;
+import com.hsk.app.progress.ProgressModels.UpdateLearnerPreferencesRequest;
 import com.hsk.app.progress.ProgressModels.WeakItemDto;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -196,11 +198,37 @@ public class ProgressRepository {
     }
 
     /**
-     * Computes consecutive UTC study streak ending today (or yesterday if no study yet today).
+     * Snapshot of active-profile streak length and earned streak-freeze usage.
      *
-     * @return streak length in days
+     * @param streakDays consecutive UTC study days including any single-day freeze bridges
+     * @param freezesAvailable remaining earned streak freezes ({@code 0..2})
+     * @param protectedByFreeze whether the active streak is currently bridged by a freeze near today
+     * @param freezesUsedDates ISO-8601 UTC dates bridged by streak freezes
+     */
+    public record StreakStatus(
+            int streakDays,
+            int freezesAvailable,
+            boolean protectedByFreeze,
+            List<String> freezesUsedDates) {
+    }
+
+    /**
+     * Computes consecutive UTC study days for the active profile with earned streak-freeze bridging.
+     *
+     * @return consecutive streak length in days
      */
     public int computeCurrentStreakDays() {
+        return computeStreakStatus().streakDays();
+    }
+
+    /**
+     * Computes full streak and earned streak-freeze state across flashcards, handwriting, quizzes,
+     * lessons, and speech attempts. Profiles start with 1 freeze and earn 1 additional freeze per
+     * 7 cumulative active study days (capped at 2 available).
+     *
+     * @return streak status snapshot
+     */
+    public StreakStatus computeStreakStatus() {
         long profileId = ProfileContext.currentProfileId();
         Set<LocalDate> activeDates = new HashSet<>();
         jdbcTemplate.query(
@@ -229,14 +257,80 @@ public class ProgressRepository {
                 profileId,
                 profileId);
 
+        Set<LocalDate> usedFreezeDates = loadUsedFreezeDates(profileId);
+        int earnedTotal = Math.min(2, 1 + (activeDates.size() / 7));
+        int remainingFreezes = Math.max(0, Math.min(2, earnedTotal - usedFreezeDates.size()));
+
         LocalDate today = LocalDate.now(ZoneOffset.UTC);
         LocalDate cursor = activeDates.contains(today) ? today : today.minusDays(1);
         int streak = 0;
-        while (activeDates.contains(cursor)) {
-            streak++;
-            cursor = cursor.minusDays(1);
+        boolean protectedByFreeze = false;
+        Set<LocalDate> effectiveUsed = new LinkedHashSet<>(usedFreezeDates);
+
+        while (true) {
+            if (activeDates.contains(cursor)) {
+                streak++;
+                cursor = cursor.minusDays(1);
+                continue;
+            }
+            LocalDate prevDay = cursor.minusDays(1);
+            boolean canBridge = activeDates.contains(prevDay)
+                    && (effectiveUsed.contains(cursor) || remainingFreezes > 0);
+            if (canBridge) {
+                if (!effectiveUsed.contains(cursor)) {
+                    remainingFreezes--;
+                    effectiveUsed.add(cursor);
+                }
+                if (cursor.equals(today.minusDays(1)) || cursor.equals(today.minusDays(2))) {
+                    protectedByFreeze = true;
+                }
+                streak++;
+                cursor = prevDay;
+                continue;
+            }
+            break;
         }
-        return streak;
+
+        List<String> usedStrings = effectiveUsed.stream()
+                .map(LocalDate::toString)
+                .sorted()
+                .toList();
+        return new StreakStatus(streak, remainingFreezes, protectedByFreeze, usedStrings);
+    }
+
+    /**
+     * Loads previously persisted streak-freeze dates for the given profile.
+     *
+     * @param profileId profile primary key
+     * @return set of valid ISO-8601 UTC dates
+     */
+    private Set<LocalDate> loadUsedFreezeDates(long profileId) {
+        List<String> rows = jdbcTemplate.queryForList(
+                "SELECT streak_freezes_used_json FROM user_settings WHERE profile_id = ?",
+                String.class,
+                profileId);
+        if (rows.isEmpty() || rows.get(0) == null || rows.get(0).isBlank()) {
+            return Set.of();
+        }
+        try {
+            List<String> raw = objectMapper.readValue(rows.get(0), new TypeReference<>() {
+            });
+            Set<LocalDate> parsed = new LinkedHashSet<>();
+            if (raw != null) {
+                for (String s : raw) {
+                    if (s != null && s.length() == 10) {
+                        try {
+                            parsed.add(LocalDate.parse(s));
+                        } catch (DateTimeParseException ignored) {
+                            // Ignore malformed date tokens defensively.
+                        }
+                    }
+                }
+            }
+            return parsed;
+        } catch (RuntimeException ignored) {
+            return Set.of();
+        }
     }
 
     /**
@@ -936,7 +1030,105 @@ public class ProgressRepository {
     }
 
     /**
-     * Exports saved per-profile SRS study settings (including default facets and desired retention),
+     * Loads onboarding, goal, exam date, and streak-freeze preferences for the active profile.
+     *
+     * @return learner preferences DTO with safe defaults when no settings row exists
+     */
+    public LearnerPreferencesDto loadLearnerPreferences() {
+        long profileId = ProfileContext.currentProfileId();
+        StreakStatus streak = computeStreakStatus();
+        List<LearnerPreferencesDto> rows = jdbcTemplate.query(
+                "SELECT onboarding_completed, target_hsk_level, target_exam_date, daily_minutes_goal, "
+                        + "streak_freezes_used_json FROM user_settings WHERE profile_id = ?",
+                (rs, rowNum) -> {
+                    int usedCount = 0;
+                    String usedJson = rs.getString("streak_freezes_used_json");
+                    if (usedJson != null && !usedJson.isBlank()) {
+                        try {
+                            List<String> list = objectMapper.readValue(usedJson, new TypeReference<>() {
+                            });
+                            usedCount = list == null ? 0 : list.size();
+                        } catch (RuntimeException ignored) {
+                            usedCount = 0;
+                        }
+                    }
+                    int rawLevel = rs.getInt("target_hsk_level");
+                    int targetLevel = rs.wasNull() ? 1 : Math.clamp(rawLevel, 1, 7);
+                    int rawMinutes = rs.getInt("daily_minutes_goal");
+                    int minutesGoal = rs.wasNull() ? 15 : Math.clamp(rawMinutes, 5, 120);
+                    String examDate = rs.getString("target_exam_date");
+                    return new LearnerPreferencesDto(
+                            rs.getInt("onboarding_completed") != 0,
+                            targetLevel,
+                            (examDate == null || examDate.isBlank()) ? null : examDate.trim(),
+                            minutesGoal,
+                            streak.freezesAvailable(),
+                            Math.max(usedCount, streak.freezesUsedDates().size()));
+                },
+                profileId);
+        if (rows.isEmpty()) {
+            return new LearnerPreferencesDto(false, 1, null, 15, streak.freezesAvailable(),
+                    streak.freezesUsedDates().size());
+        }
+        return rows.get(0);
+    }
+
+    /**
+     * Upserts onboarding completion, target HSK level, optional exam date, and daily minutes goal
+     * for the active profile while preserving existing SRS scheduler settings.
+     *
+     * @param req validated update payload
+     * @return updated learner preferences DTO
+     */
+    public LearnerPreferencesDto upsertLearnerPreferences(UpdateLearnerPreferencesRequest req) {
+        long profileId = ProfileContext.currentProfileId();
+        LearnerPreferencesDto existing = loadLearnerPreferences();
+        boolean onboardingCompleted = req.onboardingCompleted() != null
+                ? req.onboardingCompleted()
+                : existing.onboardingCompleted();
+        int targetHskLevel = req.targetHskLevel() != null
+                ? Math.clamp(req.targetHskLevel(), 1, 7)
+                : existing.targetHskLevel();
+        String targetExamDate = existing.targetExamDate();
+        if (req.targetExamDate() != null) {
+            String trimmed = req.targetExamDate().trim();
+            if (trimmed.isEmpty()) {
+                targetExamDate = null;
+            } else {
+                try {
+                    targetExamDate = LocalDate.parse(trimmed).toString();
+                } catch (DateTimeParseException ignored) {
+                    targetExamDate = existing.targetExamDate();
+                }
+            }
+        }
+        int dailyMinutesGoal = req.dailyMinutesGoal() != null
+                ? Math.clamp(req.dailyMinutesGoal(), 5, 120)
+                : existing.dailyMinutesGoal();
+        String updatedAt = Instant.now().toString();
+
+        jdbcTemplate.update(
+                "INSERT INTO user_settings "
+                        + "(profile_id, onboarding_completed, target_hsk_level, target_exam_date, "
+                        + "daily_minutes_goal, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?) "
+                        + "ON CONFLICT(profile_id) DO UPDATE SET "
+                        + "onboarding_completed = excluded.onboarding_completed, "
+                        + "target_hsk_level = excluded.target_hsk_level, "
+                        + "target_exam_date = excluded.target_exam_date, "
+                        + "daily_minutes_goal = excluded.daily_minutes_goal, "
+                        + "updated_at = excluded.updated_at",
+                profileId,
+                onboardingCompleted ? 1 : 0,
+                targetHskLevel,
+                targetExamDate,
+                dailyMinutesGoal,
+                updatedAt);
+        return loadLearnerPreferences();
+    }
+
+    /**
+     * Exports the active profile's SRS and learner goal settings for portable JSON backups,
      * or {@code null} if no settings row exists yet for the active profile.
      *
      * @return portable user settings backup record, or {@code null}
@@ -945,13 +1137,33 @@ public class ProgressRepository {
         List<BackupUserSettings> rows = jdbcTemplate.query(
                 "SELECT daily_new_limit, daily_review_limit, preferred_scheduler, leech_threshold, "
                         + "rollover_hour, timezone_offset_minutes, default_facets_json, "
-                        + "desired_retention, updated_at "
+                        + "desired_retention, onboarding_completed, target_hsk_level, "
+                        + "target_exam_date, daily_minutes_goal, streak_freezes_available, "
+                        + "streak_freezes_used_json, updated_at "
                         + "FROM user_settings WHERE profile_id = ?",
                 (rs, rowNum) -> {
                     double rawRetention = rs.getDouble("desired_retention");
                     Double retention = rs.wasNull() || !Double.isFinite(rawRetention)
                             ? 0.90
                             : Math.clamp(rawRetention, 0.70, 0.97);
+                    List<String> usedDates = List.of();
+                    String usedJson = rs.getString("streak_freezes_used_json");
+                    if (usedJson != null && !usedJson.isBlank()) {
+                        try {
+                            List<String> parsed = objectMapper.readValue(usedJson, new TypeReference<>() {
+                            });
+                            usedDates = parsed == null ? List.of() : parsed;
+                        } catch (RuntimeException ignored) {
+                            usedDates = List.of();
+                        }
+                    }
+                    String examDate = rs.getString("target_exam_date");
+                    int rawTarget = rs.getInt("target_hsk_level");
+                    int targetLevel = rs.wasNull() ? 1 : Math.clamp(rawTarget, 1, 7);
+                    int rawMins = rs.getInt("daily_minutes_goal");
+                    int minsGoal = rs.wasNull() ? 15 : Math.clamp(rawMins, 5, 120);
+                    int rawFreezes = rs.getInt("streak_freezes_available");
+                    int freezes = rs.wasNull() ? 1 : Math.clamp(rawFreezes, 0, 2);
                     return new BackupUserSettings(
                             rs.getInt("daily_new_limit"),
                             rs.getInt("daily_review_limit"),
@@ -961,14 +1173,20 @@ public class ProgressRepository {
                             rs.getInt("rollover_hour"),
                             rs.getInt("timezone_offset_minutes"),
                             parseFacetListJson(rs.getString("default_facets_json"), List.of("recognition")),
-                            retention);
+                            retention,
+                            rs.getInt("onboarding_completed") != 0,
+                            targetLevel,
+                            (examDate == null || examDate.isBlank()) ? null : examDate.trim(),
+                            minsGoal,
+                            freezes,
+                            usedDates);
                 },
                 ProfileContext.currentProfileId());
         return rows.isEmpty() ? null : rows.get(0);
     }
 
     /**
-     * Upserts restored SRS study settings for the active learner profile.
+     * Upserts restored SRS study and learner goal settings for the active learner profile.
      *
      * @param settings backup user settings record
      * @return number of affected rows
@@ -986,12 +1204,36 @@ public class ProgressRepository {
         double desiredRetention = settings.desiredRetention() == null || !Double.isFinite(settings.desiredRetention())
                 ? 0.90
                 : Math.clamp(settings.desiredRetention(), 0.70, 0.97);
+        int onboardingCompleted = Boolean.TRUE.equals(settings.onboardingCompleted()) ? 1 : 0;
+        int targetHskLevel = settings.targetHskLevel() == null
+                ? 1
+                : Math.clamp(settings.targetHskLevel(), 1, 7);
+        String targetExamDate = null;
+        if (settings.targetExamDate() != null && !settings.targetExamDate().isBlank()) {
+            try {
+                targetExamDate = LocalDate.parse(settings.targetExamDate().trim()).toString();
+            } catch (DateTimeParseException ignored) {
+                targetExamDate = null;
+            }
+        }
+        int dailyMinutesGoal = settings.dailyMinutesGoal() == null
+                ? 15
+                : Math.clamp(settings.dailyMinutesGoal(), 5, 120);
+        int freezesAvailable = settings.streakFreezesAvailable() == null
+                ? 1
+                : Math.clamp(settings.streakFreezesAvailable(), 0, 2);
+        String freezesUsedJson = "[]";
+        if (settings.streakFreezesUsed() != null && !settings.streakFreezesUsed().isEmpty()) {
+            freezesUsedJson = objectMapper.writeValueAsString(settings.streakFreezesUsed());
+        }
         return jdbcTemplate.update(
                 "INSERT INTO user_settings "
                         + "(profile_id, daily_new_limit, daily_review_limit, preferred_scheduler, "
                         + "leech_threshold, rollover_hour, timezone_offset_minutes, "
-                        + "default_facets_json, desired_retention, updated_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                        + "default_facets_json, desired_retention, onboarding_completed, "
+                        + "target_hsk_level, target_exam_date, daily_minutes_goal, "
+                        + "streak_freezes_available, streak_freezes_used_json, updated_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                         + "ON CONFLICT(profile_id) DO UPDATE SET "
                         + "daily_new_limit = excluded.daily_new_limit, "
                         + "daily_review_limit = excluded.daily_review_limit, "
@@ -1001,6 +1243,12 @@ public class ProgressRepository {
                         + "timezone_offset_minutes = excluded.timezone_offset_minutes, "
                         + "default_facets_json = excluded.default_facets_json, "
                         + "desired_retention = excluded.desired_retention, "
+                        + "onboarding_completed = excluded.onboarding_completed, "
+                        + "target_hsk_level = excluded.target_hsk_level, "
+                        + "target_exam_date = excluded.target_exam_date, "
+                        + "daily_minutes_goal = excluded.daily_minutes_goal, "
+                        + "streak_freezes_available = excluded.streak_freezes_available, "
+                        + "streak_freezes_used_json = excluded.streak_freezes_used_json, "
                         + "updated_at = excluded.updated_at",
                 ProfileContext.currentProfileId(),
                 Math.clamp(settings.dailyNewLimit(), 0, 200),
@@ -1011,6 +1259,12 @@ public class ProgressRepository {
                 tzOffset,
                 defaultFacetsJson,
                 desiredRetention,
+                onboardingCompleted,
+                targetHskLevel,
+                targetExamDate,
+                dailyMinutesGoal,
+                freezesAvailable,
+                freezesUsedJson,
                 updatedAt);
     }
 

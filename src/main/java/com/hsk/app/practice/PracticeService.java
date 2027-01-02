@@ -67,7 +67,7 @@ public class PracticeService {
             "sentence_reorder");
 
     /**
-     * Ordered question types cycled in lesson checkpoint quizzes (unchanged from core curriculum flow).
+     * Ordered question types cycled in lesson checkpoint quizzes (with optional audio listening upgrade).
      */
     private static final List<String> LESSON_CHECKPOINT_TYPES = List.of(
             "hanzi_to_meaning",
@@ -327,26 +327,71 @@ public class PracticeService {
      */
     @Transactional
     public QuizSessionDto startLessonQuiz(long lessonId, int hskLevel, List<Long> entryIds, int count) {
+        return startLessonQuiz(lessonId, hskLevel, entryIds, count, List.of());
+    }
+
+    /**
+     * Starts a lesson-scoped checkpoint quiz, optionally restricted to {@code retryEntryIds}
+     * intersected with the lesson's entries for targeted missed-item remediation.
+     *
+     * @param lessonId owning lesson ID
+     * @param hskLevel HSK level of the lesson
+     * @param entryIds lesson vocabulary entry IDs
+     * @param count requested question count (clamped to {@code 1..15})
+     * @param retryEntryIds optional subset of lesson entry IDs to retry exclusively
+     * @return created lesson checkpoint session and questions
+     */
+    @Transactional
+    public QuizSessionDto startLessonQuiz(
+            long lessonId,
+            int hskLevel,
+            List<Long> entryIds,
+            int count,
+            List<Long> retryEntryIds) {
         int boundedCount = Math.clamp(count, 1, 15);
-        List<QuizCandidate> candidates = new ArrayList<>(repository.findCandidatesByIds(entryIds));
+        List<Long> targetIds = entryIds;
+        if (retryEntryIds != null && !retryEntryIds.isEmpty()) {
+            Set<Long> allowed = new HashSet<>(entryIds);
+            List<Long> filtered = retryEntryIds.stream()
+                    .filter(allowed::contains)
+                    .distinct()
+                    .toList();
+            if (!filtered.isEmpty()) {
+                targetIds = filtered;
+            }
+        }
+        List<QuizCandidate> candidates = new ArrayList<>(repository.findCandidatesByIds(targetIds));
         Collections.shuffle(candidates, ThreadLocalRandom.current());
 
         List<QuizQuestionDto> questions = new ArrayList<>(boundedCount);
+        List<String> expectedAnswers = new ArrayList<>(boundedCount);
+        Set<String> seenReorderSentences = new HashSet<>();
         int idx = 0;
         for (QuizCandidate candidate : candidates) {
             if (questions.size() >= boundedCount) {
                 break;
             }
             String qType = LESSON_CHECKPOINT_TYPES.get(idx % LESSON_CHECKPOINT_TYPES.size());
-            QuizQuestionDto q = buildQuestion(candidate, qType, hskLevel);
-            if (q != null) {
-                questions.add(q);
+            if ("meaning_to_hanzi".equals(qType)
+                    && candidate.audioClipKey() != null
+                    && !candidate.audioClipKey().isBlank()
+                    && (idx % 2 == 1)) {
+                qType = "listening";
+            }
+            BuiltQuizItem item = buildQuizItem(
+                    candidate, qType, hskLevel, false, seenReorderSentences);
+            if (item == null) {
+                item = buildQuizItem(candidate, "hanzi_to_meaning", hskLevel, false, seenReorderSentences);
+            }
+            if (item != null) {
+                questions.add(item.question());
+                expectedAnswers.add(item.expectedAnswer());
                 idx++;
             }
         }
 
         long sessionId = repository.createSession(hskLevel, "lesson_checkpoint", questions.size(), lessonId);
-        repository.saveSessionQuestions(sessionId, questions);
+        repository.saveSessionQuestions(sessionId, questions, expectedAnswers);
         return new QuizSessionDto(sessionId, hskLevel, "lesson_checkpoint", questions);
     }
 
