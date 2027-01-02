@@ -324,6 +324,22 @@ export function createLessonsController(deps) {
           el('span', {}, [`${lesson.wordCount} words · ${lesson.newCharCount} new chars`]),
           el('span', {}, [metaRight]),
         ]),
+        prog.status !== 'completed'
+          ? el('div', { className: 'lesson-card-actions' }, [
+            el('button', {
+              type: 'button',
+              className: 'btn secondary small',
+              onClick: async (ev) => {
+                ev.stopPropagation();
+                await openLesson(lesson.id);
+                if (state.activeLesson && state.activeLesson.id === lesson.id) {
+                  state.activeStep = 4;
+                  startCheckpointQuiz(state.activeLesson);
+                }
+              },
+            }, ['Test Out']),
+          ])
+          : null,
       ]);
       card.addEventListener('keydown', (ev) => {
         if (ev.key === 'Enter' || ev.key === ' ') {
@@ -793,13 +809,86 @@ export function createLessonsController(deps) {
 
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
       el('button', { className: 'btn secondary', onClick: backToDirectory }, ['← All Lessons']),
-      el('button', {
-        className: 'btn primary',
-        onClick: () => goToStep(1),
-      }, ['Start Vocabulary →']),
+      el('div', { className: 'toolbar-actions' }, [
+        lesson.progress?.status !== 'completed'
+          ? el('button', {
+            type: 'button',
+            className: 'btn secondary',
+            onClick: () => {
+              state.activeStep = 4;
+              startCheckpointQuiz(lesson);
+            },
+          }, ['Test Out'])
+          : null,
+        el('button', {
+          className: 'btn primary',
+          onClick: () => goToStep(1),
+        }, ['Start Vocabulary →']),
+      ]),
     ]));
 
     return container;
+  }
+
+  /**
+   * Builds a lightweight client-side active-recall quick check card (up to 3 questions)
+   * directly from bundled lesson entries, grammar examples, or phrases.
+   * @param {string} title
+   * @param {Array<{ prompt: string, promptLang?: string, answer: string, options: string[], optLang?: string }>} questions
+   * @returns {HTMLElement | null}
+   */
+  function buildMicroQuickCheckCard(title, questions) {
+    if (!questions || questions.length === 0) return null;
+    const scorePill = el('span', { className: 'pill' }, [`0 / ${questions.length} checked`]);
+    let answered = 0;
+    let correct = 0;
+
+    const qBlocks = questions.map((q, qi) => {
+      const fb = el('div', { className: 'micro-quiz-fb muted', 'aria-live': 'polite' });
+      const opts = q.options.map((opt) => el('button', {
+        type: 'button',
+        className: 'btn secondary small micro-quiz-opt',
+        lang: q.optLang || undefined,
+        onClick: () => {
+          opts.forEach((b) => { b.disabled = true; });
+          const isOk = opt === q.answer;
+          answered += 1;
+          if (isOk) {
+            correct += 1;
+            fb.className = 'micro-quiz-fb ok-text';
+            fb.textContent = '✓ Correct!';
+          } else {
+            fb.className = 'micro-quiz-fb bad-text';
+            fb.textContent = `✗ Answer: ${q.answer}`;
+          }
+          opts.forEach((b, bi) => {
+            if (q.options[bi] === q.answer) b.classList.add('placement-opt-correct');
+            else if (q.options[bi] === opt && !isOk) b.classList.add('placement-opt-wrong');
+          });
+          scorePill.textContent = `${correct} / ${answered} correct`;
+          if (answered === questions.length && correct === questions.length) {
+            scorePill.classList.add('status-completed');
+          }
+        },
+      }, [opt]));
+
+      return el('div', { className: 'micro-quiz-item' }, [
+        el('div', { className: 'micro-quiz-prompt' }, [
+          el('span', { className: 'muted' }, [`Q${qi + 1}. `]),
+          el('span', { lang: q.promptLang || undefined }, [q.prompt]),
+        ]),
+        el('div', { className: 'micro-quiz-options' }, opts),
+        fb,
+      ]);
+    });
+
+    return el('details', { className: 'card micro-quiz-card', open: true }, [
+      el('summary', { className: 'micro-quiz-summary' }, [
+        el('span', {}, [title]),
+        scorePill,
+      ]),
+      el('div', { className: 'micro-quiz-list' }, qBlocks),
+    ]);
   }
 
   function renderVocabularyStep(lesson) {
@@ -858,6 +947,27 @@ export function createLessonsController(deps) {
     }
     container.appendChild(grid);
 
+    if (entries.length >= 2) {
+      const vocabQuestions = entries.slice(0, 3).map((entry, idx) => {
+        const primary = entry.readings?.[0] || {};
+        const answer = primary.fullDefinition || primary.definition || primary.pinyinTone || entry.simplified;
+        const distractors = entries
+          .filter((_, di) => di !== idx)
+          .map((e) => e.readings?.[0]?.fullDefinition || e.readings?.[0]?.definition || '')
+          .filter((d) => d && d !== answer)
+          .slice(0, 3);
+        const options = [answer, ...distractors].sort((a, b) => a.localeCompare(b));
+        return {
+          prompt: entry.simplified,
+          promptLang: 'zh-Hans',
+          answer,
+          options,
+        };
+      });
+      const vQuiz = buildMicroQuickCheckCard('Quick Check: Recall Vocabulary (3 Qs)', vocabQuestions);
+      if (vQuiz) container.appendChild(vQuiz);
+    }
+
     const recCb = el('input', { type: 'checkbox' });
     recCb.checked = true;
     const recallCb = el('input', { type: 'checkbox' });
@@ -865,6 +975,23 @@ export function createLessonsController(deps) {
     const dictationCb = el('input', { type: 'checkbox' });
     const listenCb = el('input', { type: 'checkbox' });
     const speakCb = el('input', { type: 'checkbox' });
+    const clozeCb = el('input', { type: 'checkbox' });
+    const toneDrawCb = el('input', { type: 'checkbox' });
+
+    apiRequest('/api/flashcards/settings')
+      .then((settings) => {
+        const defaults = Array.isArray(settings?.defaultFacets) ? settings.defaultFacets : [];
+        if (defaults.length === 0) return;
+        recCb.checked = defaults.includes('recognition');
+        recallCb.checked = defaults.includes('recall');
+        hwCb.checked = defaults.includes('handwriting');
+        dictationCb.checked = defaults.includes('dictation');
+        listenCb.checked = defaults.includes('listening');
+        speakCb.checked = defaults.includes('speaking');
+        clozeCb.checked = defaults.includes('cloze');
+        toneDrawCb.checked = defaults.includes('tone_draw');
+      })
+      .catch(() => {});
 
     const enrollFeedback = el('div', {
       className: state.enrollFeedbackText
@@ -881,7 +1008,7 @@ export function createLessonsController(deps) {
       ]),
       el('div', { className: 'lesson-enroll-body' }, [
         el('p', { className: 'muted' }, [
-          `Add all ${entries.length} vocabulary items from this lesson to your SM-2 flashcard queue.`,
+          `Add all ${entries.length} vocabulary items from this lesson to your spaced-repetition queue (pre-filled from your default facets).`,
         ]),
         el('div', { className: 'enroll-checkbox-row' }, [
           el('label', { className: 'checkbox-label' }, [recCb, 'Recognition (Hanzi → Meaning)']),
@@ -890,6 +1017,8 @@ export function createLessonsController(deps) {
           el('label', { className: 'checkbox-label' }, [dictationCb, 'Dictation (听写: Audio → Write)']),
           el('label', { className: 'checkbox-label' }, [listenCb, 'Listening (Audio → Meaning)']),
           el('label', { className: 'checkbox-label' }, [speakCb, 'Speaking (Say Word & Tones)']),
+          el('label', { className: 'checkbox-label' }, [clozeCb, '1T Cloze (Sentence)']),
+          el('label', { className: 'checkbox-label' }, [toneDrawCb, 'Tone Draw (Contours)']),
         ]),
         el('div', { className: 'toolbar-actions' }, [
           el('button', {
@@ -903,6 +1032,8 @@ export function createLessonsController(deps) {
               if (dictationCb.checked) cardTypes.push('dictation');
               if (listenCb.checked) cardTypes.push('listening');
               if (speakCb.checked) cardTypes.push('speaking');
+              if (clozeCb.checked) cardTypes.push('cloze');
+              if (toneDrawCb.checked) cardTypes.push('tone_draw');
               if (cardTypes.length === 0) {
                 state.enrollFeedbackOk = false;
                 state.enrollFeedbackText = 'Select at least one flashcard mode.';
@@ -998,6 +1129,43 @@ export function createLessonsController(deps) {
       ...(lesson.phrases || []).map((p) => renderPhraseElement(p, { scope: 'lessons' })),
     ]);
     container.appendChild(phrasesCard);
+
+    const gSources = [
+      ...(lesson.grammarNotes || []).flatMap((n) => (n.examples || []).map((ex) => ({
+        chinese: ex.chinese,
+        english: ex.english,
+      }))),
+      ...(lesson.phrases || []).map((p) => ({
+        chinese: p.chineseText,
+        english: p.englishTranslation,
+      })),
+    ].filter((item) => item.chinese && item.english);
+    if (gSources.length >= 2) {
+      const uniqueSources = [];
+      const seen = new Set();
+      for (const s of gSources) {
+        if (!seen.has(s.chinese)) {
+          seen.add(s.chinese);
+          uniqueSources.push(s);
+        }
+      }
+      const gQuestions = uniqueSources.slice(0, 3).map((item, idx) => {
+        const distractors = uniqueSources
+          .filter((_, di) => di !== idx)
+          .map((s) => s.english)
+          .filter((e) => e && e !== item.english)
+          .slice(0, 3);
+        const options = [item.english, ...distractors].sort((a, b) => a.localeCompare(b));
+        return {
+          prompt: item.chinese,
+          promptLang: 'zh-Hans',
+          answer: item.english,
+          options,
+        };
+      });
+      const gQuiz = buildMicroQuickCheckCard('Quick Check: Grammar & Phrases', gQuestions);
+      if (gQuiz) container.appendChild(gQuiz);
+    }
 
     container.appendChild(el('div', { className: 'lesson-footer-nav' }, [
       el('button', { type: 'button', className: 'btn secondary', onClick: () => goToStep(1) }, ['← Vocabulary']),
@@ -1484,14 +1652,16 @@ export function createLessonsController(deps) {
     return null;
   }
 
-  async function startCheckpointQuiz(lesson) {
+  async function startCheckpointQuiz(lesson, retryEntryIds = null) {
     try {
       state.quizResult = null;
       state.quizAnswers = [];
       state.quizIndex = 0;
-      state.quizSession = await apiRequest(`/api/lessons/${lesson.id}/quiz/start`, {
-        method: 'POST',
-      });
+      const reqOpts = { method: 'POST' };
+      if (Array.isArray(retryEntryIds) && retryEntryIds.length > 0) {
+        reqOpts.body = JSON.stringify({ retryEntryIds });
+      }
+      state.quizSession = await apiRequest(`/api/lessons/${lesson.id}/quiz/start`, reqOpts);
       renderPlayer();
     } catch (err) {
       openModal('Quiz Error', makeTextEl('p', 'muted', err?.message || 'Could not start checkpoint quiz.'));
@@ -1555,21 +1725,39 @@ export function createLessonsController(deps) {
         ]);
       }));
 
+      const missedEntryIds = Array.from(new Set(
+        (qr.results || [])
+          .filter((r) => !r.correct && r.entryId)
+          .map((r) => Number(r.entryId))
+          .filter((id) => Number.isFinite(id) && id > 0),
+      ));
+
       const actions = el('div', { className: 'toolbar-actions lesson-quiz-actions' }, [
+        missedEntryIds.length > 0
+          ? el('button', {
+            type: 'button',
+            className: 'btn primary',
+            onClick: () => startCheckpointQuiz(lesson, missedEntryIds),
+          }, [`Drill Missed Items Only (${missedEntryIds.length})`])
+          : null,
         el('button', {
-          className: 'btn primary',
+          className: missedEntryIds.length > 0 ? 'btn secondary' : 'btn primary',
           onClick: () => startCheckpointQuiz(lesson),
         }, ['Retake Checkpoint Quiz']),
         el('button', {
           className: 'btn secondary',
           onClick: async () => {
             try {
+              const srsSettings = await apiRequest('/api/flashcards/settings').catch(() => null);
+              const cardTypes = Array.isArray(srsSettings?.defaultFacets) && srsSettings.defaultFacets.length > 0
+                ? srsSettings.defaultFacets
+                : ['recognition'];
               const enrollRes = await apiRequest(`/api/lessons/${lesson.id}/enroll-srs`, {
                 method: 'POST',
-                body: JSON.stringify({ cardTypes: ['recognition'] }),
+                body: JSON.stringify({ cardTypes }),
               });
               enrollBanner.className = 'feedback-banner ok';
-              enrollBanner.textContent = `Enrolled ${enrollRes.enrolledCount} new recognition flashcard(s) from this lesson.`;
+              enrollBanner.textContent = `Enrolled ${enrollRes.enrolledCount} new flashcard(s) across ${cardTypes.join(', ')}.`;
             } catch (err) {
               enrollBanner.className = 'feedback-banner bad';
               enrollBanner.textContent = err.message;

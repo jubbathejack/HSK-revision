@@ -1179,4 +1179,77 @@ dialog.canvas-settings-dialog {
     flex: 1 1 auto;
     min-height: 44px;
   }
+
+  /* Phase 2D: mobile dialog, session summary, placement, and micro-quiz ergonomics */
+  dialog.onboarding-dialog,
+  dialog.placement-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: 90dvh;
+    border-radius: 16px;
+  }
+
+  .onboarding-dialog-header,
+  .placement-dialog-header {
+    padding: 14px 16px;
+  }
+
+  .onboarding-body,
+  .placement-body {
+    padding: 14px 16px 16px;
+    max-height: calc(90dvh - 68px);
+  }
+
+  .onboarding-date-input {
+    max-width: none;
+  }
+
+  .onboarding-footer,
+  .placement-actions,
+  .summary-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    width: 100%;
+  }
+
+  .onboarding-footer .btn,
+  .placement-actions .btn,
+  .summary-actions .btn {
+    min-height: 44px;
+    width: 100%;
+  }
+
+  .placement-option-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .placement-breakdown-row {
+    grid-template-columns: 74px minmax(0, 1fr) 44px;
+  }
+
+  .summary-stats-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+
+  .summary-missed-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .micro-quiz-options {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .micro-quiz-opt {
+    width: 100%;
+    min-height: 44px;
+  }
+
+  .reader-grammar-item .btn {
+    min-height: 44px;
+    width: auto;
+    white-space: nowrap;
+  }
 }
+

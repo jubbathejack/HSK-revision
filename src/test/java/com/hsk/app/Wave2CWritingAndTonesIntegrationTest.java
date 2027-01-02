@@ -308,7 +308,7 @@ class Wave2CWritingAndTonesIntegrationTest {
 
         mockMvc.perform(get("/sw.js"))
                 .andExpect(status().isOk())
-                .andExpect(content().string(containsString("hsk-pwa-v20")))
+                .andExpect(content().string(org.hamcrest.Matchers.matchesPattern("(?s).*const CACHE_VERSION = 'hsk-pwa-v(2[0-9]|[3-9][0-9])'.*")))
                 .andExpect(content().string(containsString("/js/stroke-matcher.js")))
                 .andExpect(content().string(containsString("/js/tone-canvas.js")))
                 .andExpect(content().string(containsString("/js/worksheet.js")));

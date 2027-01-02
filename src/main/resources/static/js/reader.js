@@ -55,6 +55,7 @@ export function createReaderController({
   showWordLookupModal,
   onPracticeWrite,
   onNotify,
+  onOpenLesson,
 }) {
   let rootEl = null;
   let initialized = false;
@@ -338,6 +339,36 @@ export function createReaderController({
     ]);
 
     summaryHost.appendChild(controlsCard);
+
+    const spottedGrammar = Array.isArray(lastAnalysis.spottedGrammar) ? lastAnalysis.spottedGrammar : [];
+    if (spottedGrammar.length > 0) {
+      const grammarItems = spottedGrammar.map((g) => el('div', { className: 'reader-grammar-item' }, [
+        el('div', { className: 'reader-grammar-header' }, [
+          el('div', { className: 'pill-row reader-grammar-pills' }, [
+            el('span', { className: 'pill' }, [`HSK ${formatHskLevel(g.hskLevel)}`]),
+            el('span', { className: 'pill reader-i1-pill', lang: 'zh-Hans' }, [g.matchedCue]),
+          ]),
+          typeof onOpenLesson === 'function'
+            ? el('button', {
+              type: 'button',
+              className: 'btn secondary small reader-grammar-open-btn',
+              onClick: () => onOpenLesson(g.lessonId),
+            }, ['Open Lesson →'])
+            : null,
+        ]),
+        el('strong', { className: 'reader-grammar-title' }, [g.title]),
+        el('div', { className: 'grammar-pattern reader-grammar-pattern', lang: 'zh-Hans' }, [g.pattern]),
+        g.explanation ? el('p', { className: 'muted reader-grammar-explanation' }, [g.explanation]) : null,
+      ]));
+
+      summaryHost.appendChild(el('details', { className: 'card reader-grammar-card' }, [
+        el('summary', { className: 'reader-grammar-summary' }, [
+          `Grammar Patterns Spotted (${spottedGrammar.length})`,
+        ]),
+        el('div', { className: 'reader-grammar-list' }, grammarItems),
+      ]));
+    }
+
     renderTokensOnly();
     renderMiningPanel();
   }

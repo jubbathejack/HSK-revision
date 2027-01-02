@@ -24,9 +24,12 @@ import {
   getAutoAdvanceDelayMs,
 } from './multi-char-writer.js';
 import { createNotesWidget, openAllNotesModal } from './notes.js';
+import { maybeShowFirstRunOnboarding, openOnboardingDialog } from './onboarding.js';
+import { openPlacementDialog } from './placement.js';
 import { createProfilesController } from './profiles.js';
 import { initPwa } from './pwa.js';
 import { createReaderController } from './reader.js';
+import { renderSessionSummaryCard } from './session-summary.js';
 import { playRejectThud, playStrokeSnap } from './sfx.js';
 import { createSpeechPracticeWidget, getSpeechCapabilities } from './speech.js';
 import { bindFlashcardShortcuts, createSrsControlsController } from './srs-controls.js';
@@ -1509,7 +1512,35 @@ const srsState = {
   revealCurrentCard: null,
   suggestedRating: null,
   submittingReview: false,
+  sessionStats: {
+    reviewed: 0,
+    correct: 0,
+    startedAt: Date.now(),
+    promotions: [],
+    missedCards: [],
+  },
+  lastPlanMeta: {
+    streakDays: 0,
+    streakFreezesAvailable: 0,
+  },
 };
+
+const MASTERY_TIER_RANK = {
+  seen: 0,
+  learning: 1,
+  familiar: 2,
+  mastered: 3,
+};
+
+function resetSessionStats() {
+  srsState.sessionStats = {
+    reviewed: 0,
+    correct: 0,
+    startedAt: Date.now(),
+    promotions: [],
+    missedCards: [],
+  };
+}
 
 function pauseFlashcardTimer() {
   if (srsState.pausedAt === null) {
@@ -1623,6 +1654,7 @@ async function loadFlashcardSession() {
   srsState.index = 0;
   srsState.revealed = false;
   srsState.activeCard = null;
+  resetSessionStats();
   srsState.activeAudioClipKey = null;
   srsState.revealCurrentCard = null;
   renderCurrentFlashcard();
@@ -1689,6 +1721,25 @@ async function renderCurrentFlashcard() {
           }, ['Load More Cards']),
         ]),
       ]));
+      return;
+    }
+    if (srsState.sessionStats.reviewed > 0) {
+      stage.appendChild(renderSessionSummaryCard(el, {
+        stats: srsState.sessionStats,
+        streakDays: srsState.lastPlanMeta.streakDays,
+        streakFreezesAvailable: srsState.lastPlanMeta.streakFreezesAvailable,
+        canUndo: srsState.canUndo,
+        onUndo: undoLastFlashcardReview,
+        onLoadMore: loadFlashcardSession,
+        onDrillMissed: (cards) => {
+          srsState.queue = cards.slice();
+          srsState.relearnQueue = [];
+          srsState.index = 0;
+          srsState.revealed = false;
+          resetSessionStats();
+          renderCurrentFlashcard();
+        },
+      }));
       return;
     }
     stage.appendChild(el('div', { className: 'card flashcard' }, [
@@ -2157,9 +2208,21 @@ async function undoLastFlashcardReview() {
       return;
     }
     const restoredCard = srsState.lastReviewedCard;
+    const undoneRating = srsState.lastReviewedRating;
     srsState.canUndo = false;
     srsState.lastReviewedCard = null;
     srsState.lastReviewedRating = null;
+    if (srsState.sessionStats.reviewed > 0) {
+      srsState.sessionStats.reviewed -= 1;
+    }
+    if (undoneRating != null && undoneRating >= 3 && srsState.sessionStats.correct > 0) {
+      srsState.sessionStats.correct -= 1;
+    }
+    if (restoredCard && undoneRating === 1) {
+      srsState.sessionStats.missedCards = srsState.sessionStats.missedCards.filter(
+        (c) => c.cardId !== restoredCard.cardId,
+      );
+    }
     if (restoredCard) {
       srsState.relearnQueue = srsState.relearnQueue.filter((c) => c.cardId !== restoredCard.cardId);
       const insertAt = Math.max(0, srsState.index - 1);
@@ -2221,6 +2284,36 @@ async function submitCardReview(cardId, rating) {
       srsState.lastReviewedCard = reviewedCard;
       srsState.lastReviewedRating = rating;
       srsState.canUndo = true;
+      srsState.sessionStats.reviewed += 1;
+      if (rating >= 3) {
+        srsState.sessionStats.correct += 1;
+      }
+      if (rating === 1) {
+        const exists = srsState.sessionStats.missedCards.some(
+          (c) => Number(c.cardId) === Number(reviewedCard.cardId),
+        );
+        if (!exists) {
+          srsState.sessionStats.missedCards.push(reviewedCard);
+        }
+      }
+      const nextTier = reviewRes?.wordMasteryTier;
+      const prevTier = reviewedCard.wordMasteryTier;
+      if (
+        nextTier
+        && prevTier
+        && (MASTERY_TIER_RANK[nextTier] ?? -1) > (MASTERY_TIER_RANK[prevTier] ?? -1)
+      ) {
+        const alreadyLogged = srsState.sessionStats.promotions.some(
+          (p) => p.simplified === reviewedCard.simplified,
+        );
+        if (!alreadyLogged) {
+          srsState.sessionStats.promotions.push({
+            simplified: reviewedCard.simplified,
+            fromTier: prevTier,
+            toTier: nextTier,
+          });
+        }
+      }
     }
 
     if (reviewRes && reviewRes.siblingsBuried > 0 && reviewedCard) {
@@ -3354,6 +3447,10 @@ const readerController = createReaderController({
   openEntryDetailModal,
   showWordLookupModal,
   onPracticeWrite: (ch) => openCharacterInHandwriting(ch),
+  onOpenLesson: (lessonId) => {
+    switchTab('learn');
+    lessonsController.openLesson(lessonId);
+  },
   onNotify: showToast,
 });
 
@@ -3450,6 +3547,41 @@ const todayController = createTodayController({
     }
   },
   onOpenDictionary: () => dictDrawer.open(),
+  onOpenOnboarding: (prefs) => openOnboardingDialog({
+    apiRequest,
+    formatHskLevel,
+    currentPrefs: prefs,
+    onSaved: () => todayController.loadAndRender(),
+    onLaunchPlacement: () => openPlacementDialog({
+      apiRequest,
+      formatHskLevel,
+      onApplied: () => todayController.loadAndRender(),
+    }),
+  }),
+  onOpenPlacement: () => openPlacementDialog({
+    apiRequest,
+    formatHskLevel,
+    onApplied: () => todayController.loadAndRender(),
+  }),
+  onPlanLoaded: (plan, summary) => {
+    srsState.lastPlanMeta = {
+      streakDays: Number(plan.streakDays || 0),
+      streakFreezesAvailable: Number(plan.streakFreezesAvailable || 0),
+    };
+    maybeShowFirstRunOnboarding({
+      profileKey: String(profilesController?.getActiveProfile?.()?.id || 'default'),
+      plan,
+      summary,
+      apiRequest,
+      formatHskLevel,
+      onSaved: () => todayController.loadAndRender(),
+      onLaunchPlacement: () => openPlacementDialog({
+        apiRequest,
+        formatHskLevel,
+        onApplied: () => todayController.loadAndRender(),
+      }),
+    });
+  },
 });
 
 const lessonsController = createLessonsController({
@@ -3663,6 +3795,7 @@ async function handleProfileChanged() {
   srsState.activeCard = null;
   srsState.activeAudioClipKey = null;
   srsState.revealCurrentCard = null;
+  resetSessionStats();
 
   if (quizState.activeWriter) {
     quizState.activeWriter.dispose();

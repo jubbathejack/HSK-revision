@@ -302,6 +302,38 @@ public class ReaderRepository {
     }
 
     /**
+     * Loads bundled HSK 1–9 lesson grammar note JSON payloads for offline grammar pattern spotting.
+     *
+     * @return ordered list of lesson grammar projections
+     */
+    public List<LessonGrammarRow> loadAllLessonGrammarNotes() {
+        return jdbcTemplate.query(
+                "SELECT id, hsk_level, title, grammar_notes_json "
+                        + "FROM lessons WHERE grammar_notes_json IS NOT NULL "
+                        + "ORDER BY hsk_level ASC, lesson_number ASC",
+                (rs, rowNum) -> new LessonGrammarRow(
+                        rs.getLong("id"),
+                        rs.getInt("hsk_level"),
+                        safeString(rs.getString("title")),
+                        safeString(rs.getString("grammar_notes_json"))));
+    }
+
+    /**
+     * Minimal lesson grammar projection used by the offline grammar spotter.
+     *
+     * @param lessonId owning lesson primary key
+     * @param hskLevel HSK level ({@code 1..7})
+     * @param lessonTitle lesson title
+     * @param grammarNotesJson raw JSON array of lesson grammar notes
+     */
+    public record LessonGrammarRow(
+            long lessonId,
+            int hskLevel,
+            String lessonTitle,
+            String grammarNotesJson) {
+    }
+
+    /**
      * Example corpus sentence row projected for {@code i+1} reading feed matching.
      *
      * @param id phrase primary key

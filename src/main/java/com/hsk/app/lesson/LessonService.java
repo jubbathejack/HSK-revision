@@ -202,14 +202,30 @@ public class LessonService {
      */
     @Transactional
     public Optional<QuizSessionDto> startCheckpointQuiz(long lessonId) {
+        return startCheckpointQuiz(lessonId, List.of());
+    }
+
+    /**
+     * Starts a checkpoint quiz scoped to a lesson's vocabulary entries, optionally restricted to
+     * {@code retryEntryIds} for targeted missed-item remediation.
+     *
+     * @param lessonId lesson primary key
+     * @param retryEntryIds optional subset of entry IDs to retry exclusively
+     * @return optional quiz session DTO, empty if the lesson does not exist
+     */
+    @Transactional
+    public Optional<QuizSessionDto> startCheckpointQuiz(long lessonId, List<Long> retryEntryIds) {
         Optional<LessonHeader> maybeHeader = lessonRepository.findLessonHeader(lessonId);
         if (maybeHeader.isEmpty()) {
             return Optional.empty();
         }
         List<Long> entryIds = lessonRepository.findLessonEntryIds(lessonId);
-        int questionCount = Math.clamp(entryIds.size(), 5, 10);
+        List<Long> retry = retryEntryIds == null ? List.of() : retryEntryIds;
+        int questionCount = retry.isEmpty()
+                ? Math.clamp(entryIds.size(), 5, 10)
+                : Math.clamp(retry.size(), 1, 15);
         QuizSessionDto session = practiceService.startLessonQuiz(
-                lessonId, maybeHeader.get().hskLevel(), entryIds, questionCount);
+                lessonId, maybeHeader.get().hskLevel(), entryIds, questionCount, retry);
         return Optional.of(session);
     }
 

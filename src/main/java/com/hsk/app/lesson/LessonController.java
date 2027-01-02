@@ -103,14 +103,21 @@ public class LessonController {
     }
 
     /**
-     * Starts a checkpoint quiz scoped to a lesson's vocabulary entries.
+     * Starts a checkpoint quiz scoped to a lesson's vocabulary entries, optionally restricted to
+     * {@code retryEntryIds} for missed-item remediation.
      *
      * @param id lesson primary key
+     * @param request optional retry payload
      * @return started checkpoint quiz session or HTTP 404 if lesson is not found
      */
     @PostMapping("/{id}/quiz/start")
-    public ResponseEntity<QuizSessionDto> startCheckpointQuiz(@PathVariable @Min(1) long id) {
-        return lessonService.startCheckpointQuiz(id)
+    public ResponseEntity<QuizSessionDto> startCheckpointQuiz(
+            @PathVariable @Min(1) long id,
+            @RequestBody(required = false) @Valid LessonModels.StartLessonQuizRequest request) {
+        java.util.List<Long> retryIds = request == null || request.retryEntryIds() == null
+                ? java.util.List.of()
+                : request.retryEntryIds();
+        return lessonService.startCheckpointQuiz(id, retryIds)
                 .map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.notFound().build());
     }

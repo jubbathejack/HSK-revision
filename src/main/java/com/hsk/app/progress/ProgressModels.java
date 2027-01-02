@@ -168,6 +168,41 @@ public final class ProgressModels {
     }
 
     /**
+     * Learner onboarding, target goal, and earned streak-freeze preferences for the active profile.
+     *
+     * @param onboardingCompleted whether the learner completed or skipped initial onboarding
+     * @param targetHskLevel target HSK 3.0 level ({@code 1..7}, where {@code 7} represents HSK 7–9)
+     * @param targetExamDate optional ISO-8601 date ({@code YYYY-MM-DD}) of a target exam, or {@code null}
+     * @param dailyMinutesGoal desired daily study time target in minutes ({@code 5..120})
+     * @param streakFreezesAvailable earned streak freezes ready to protect a missed day ({@code 0..2})
+     * @param streakFreezesUsedCount number of streak freezes historically used by this profile
+     */
+    public record LearnerPreferencesDto(
+            boolean onboardingCompleted,
+            int targetHskLevel,
+            String targetExamDate,
+            int dailyMinutesGoal,
+            int streakFreezesAvailable,
+            int streakFreezesUsedCount) {
+    }
+
+    /**
+     * Request payload updating onboarding completion, target HSK level, optional exam date, and
+     * daily study minutes goal for the active profile.
+     *
+     * @param onboardingCompleted optional onboarding completion flag
+     * @param targetHskLevel optional target HSK level ({@code 1..7})
+     * @param targetExamDate optional ISO-8601 target exam date ({@code YYYY-MM-DD}), blank clears it
+     * @param dailyMinutesGoal optional daily study goal in minutes ({@code 5..120})
+     */
+    public record UpdateLearnerPreferencesRequest(
+            Boolean onboardingCompleted,
+            @Min(1) @Max(7) Integer targetHskLevel,
+            @Size(max = 16) String targetExamDate,
+            @Min(5) @Max(120) Integer dailyMinutesGoal) {
+    }
+
+    /**
      * Personalized daily study plan summary computed dynamically for the active learner profile.
      *
      * @param dateUtc current UTC date in {@code YYYY-MM-DD} format
@@ -180,6 +215,12 @@ public final class ProgressModels {
      * @param estimatedMinutesRemaining total estimated minutes across incomplete steps
      * @param recommendedLevel recommended HSK level derived from the active or next lesson
      * @param steps ordered list of daily study plan steps
+     * @param targetHskLevel learner's configured target HSK level ({@code 1..7})
+     * @param targetExamDate optional configured exam date ({@code YYYY-MM-DD})
+     * @param dailyMinutesGoal configured daily study goal in minutes
+     * @param onboardingCompleted whether initial onboarding has been completed or skipped
+     * @param streakFreezesAvailable earned streak freezes currently available ({@code 0..2})
+     * @param streakProtectedByFreeze whether the active streak is currently bridged by a streak freeze
      */
     public record DailyPlanResponse(
             String dateUtc,
@@ -191,7 +232,43 @@ public final class ProgressModels {
             int totalSteps,
             int estimatedMinutesRemaining,
             int recommendedLevel,
-            List<DailyPlanStepDto> steps) {
+            List<DailyPlanStepDto> steps,
+            int targetHskLevel,
+            String targetExamDate,
+            int dailyMinutesGoal,
+            boolean onboardingCompleted,
+            int streakFreezesAvailable,
+            boolean streakProtectedByFreeze) {
+
+        /**
+         * Backward-compatible constructor omitting Phase 2D goal and streak-freeze fields.
+         *
+         * @param dateUtc current UTC date
+         * @param streakDays consecutive UTC study streak length
+         * @param reviewsToday reviews logged today
+         * @param dailyReviewLimit configured daily review limit
+         * @param dueNowCount cards due now
+         * @param completedSteps completed step count
+         * @param totalSteps total step count
+         * @param estimatedMinutesRemaining remaining estimated minutes
+         * @param recommendedLevel recommended HSK level
+         * @param steps daily plan step list
+         */
+        public DailyPlanResponse(
+                String dateUtc,
+                int streakDays,
+                long reviewsToday,
+                int dailyReviewLimit,
+                long dueNowCount,
+                int completedSteps,
+                int totalSteps,
+                int estimatedMinutesRemaining,
+                int recommendedLevel,
+                List<DailyPlanStepDto> steps) {
+            this(dateUtc, streakDays, reviewsToday, dailyReviewLimit, dueNowCount,
+                    completedSteps, totalSteps, estimatedMinutesRemaining, recommendedLevel, steps,
+                    Math.max(1, recommendedLevel), null, 15, false, 1, false);
+        }
     }
 
     /**
@@ -523,6 +600,12 @@ public final class ProgressModels {
      * @param timezoneOffsetMinutes optional client timezone offset in minutes ({@code -720..840})
      * @param defaultFacets optional default facets enrolled for newly added words
      * @param desiredRetention optional FSRS target recall retention probability ({@code 0.70..0.97})
+     * @param onboardingCompleted optional onboarding completion flag
+     * @param targetHskLevel optional target HSK level ({@code 1..7})
+     * @param targetExamDate optional ISO-8601 target exam date ({@code YYYY-MM-DD})
+     * @param dailyMinutesGoal optional daily study goal in minutes ({@code 5..120})
+     * @param streakFreezesAvailable optional available streak freeze count ({@code 0..2})
+     * @param streakFreezesUsed optional list of UTC dates bridged by a streak freeze
      */
     public record BackupUserSettings(
             @Min(0) @Max(200) int dailyNewLimit,
@@ -533,11 +616,17 @@ public final class ProgressModels {
             @Min(0) @Max(6) Integer rolloverHour,
             @Min(-720) @Max(840) Integer timezoneOffsetMinutes,
             @Size(max = 10) List<@NotBlank @Pattern(regexp = "recognition|recall|handwriting|dictation|listening|speaking|cloze|tone_draw") String> defaultFacets,
-            @DecimalMin("0.70") @DecimalMax("0.97") Double desiredRetention) {
+            @DecimalMin("0.70") @DecimalMax("0.97") Double desiredRetention,
+            Boolean onboardingCompleted,
+            @Min(1) @Max(7) Integer targetHskLevel,
+            @Size(max = 16) String targetExamDate,
+            @Min(5) @Max(120) Integer dailyMinutesGoal,
+            @Min(0) @Max(2) Integer streakFreezesAvailable,
+            @Size(max = 64) List<@Size(max = 16) String> streakFreezesUsed) {
 
         /**
          * Backward-compatible constructor omitting rollover hour, timezone offset, default facets,
-         * and desired retention.
+         * desired retention, and Phase 2D preferences.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -552,11 +641,11 @@ public final class ProgressModels {
                 int leechThreshold,
                 String updatedAt) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    updatedAt, null, null, null, null);
+                    updatedAt, null, null, null, null, null, null, null, null, null, null);
         }
 
         /**
-         * Backward-compatible constructor omitting default facets and desired retention.
+         * Backward-compatible constructor omitting default facets, desired retention, and Phase 2D preferences.
          *
          * @param dailyNewLimit daily new-card cap
          * @param dailyReviewLimit daily review cap
@@ -575,7 +664,36 @@ public final class ProgressModels {
                 Integer rolloverHour,
                 Integer timezoneOffsetMinutes) {
             this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
-                    updatedAt, rolloverHour, timezoneOffsetMinutes, null, null);
+                    updatedAt, rolloverHour, timezoneOffsetMinutes, null, null,
+                    null, null, null, null, null, null);
+        }
+
+        /**
+         * Backward-compatible constructor omitting Phase 2D onboarding, goal, and streak-freeze fields.
+         *
+         * @param dailyNewLimit daily new-card cap
+         * @param dailyReviewLimit daily review cap
+         * @param preferredScheduler preferred scheduling algorithm
+         * @param leechThreshold leech lapse threshold
+         * @param updatedAt optional ISO-8601 UTC update timestamp
+         * @param rolloverHour optional local daily rollover hour
+         * @param timezoneOffsetMinutes optional client timezone offset in minutes
+         * @param defaultFacets optional default facets list
+         * @param desiredRetention optional FSRS desired retention probability
+         */
+        public BackupUserSettings(
+                int dailyNewLimit,
+                int dailyReviewLimit,
+                String preferredScheduler,
+                int leechThreshold,
+                String updatedAt,
+                Integer rolloverHour,
+                Integer timezoneOffsetMinutes,
+                List<String> defaultFacets,
+                Double desiredRetention) {
+            this(dailyNewLimit, dailyReviewLimit, preferredScheduler, leechThreshold,
+                    updatedAt, rolloverHour, timezoneOffsetMinutes, defaultFacets, desiredRetention,
+                    null, null, null, null, null, null);
         }
     }
 

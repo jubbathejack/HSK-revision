@@ -24,6 +24,9 @@ export function createTodayController({
   onDailyPlanAction,
   onSwitchTab,
   onOpenDictionary,
+  onOpenOnboarding,
+  onOpenPlacement,
+  onPlanLoaded,
 }) {
   let rootEl = null;
   let loadedOnce = false;
@@ -91,11 +94,14 @@ export function createTodayController({
     clearNode(rootEl);
 
     const streakDays = Number(plan?.streakDays ?? summary?.currentStreakDays ?? 0);
+    const freezesAvailable = Number(plan?.streakFreezesAvailable ?? 0);
+    const streakProtected = Boolean(plan?.streakProtectedByFreeze);
+    const targetExamDate = plan?.targetExamDate || null;
     const dueNow = Number(plan?.dueNowCount ?? summary?.dueNowCount ?? 0);
     const completedSteps = Number(plan?.completedSteps ?? 0);
     const totalSteps = Number(plan?.totalSteps ?? 4);
     const estMinutes = Number(plan?.estimatedMinutesRemaining ?? 0);
-    const recLevel = Math.max(1, Math.min(7, Number(plan?.recommendedLevel || 1)));
+    const recLevel = Math.max(1, Math.min(7, Number(plan?.targetHskLevel || plan?.recommendedLevel || 1)));
     const steps = Array.isArray(plan?.steps) ? plan.steps : [];
     const nextStep = steps.find((s) => !s.completed) || null;
     const allDone = totalSteps > 0 && completedSteps >= totalSteps;
@@ -124,9 +130,37 @@ export function createTodayController({
       onClick: () => onOpenDictionary(),
     }, ['Search Dictionary']);
 
+    const goalsBtn = typeof onOpenOnboarding === 'function'
+      ? el('button', {
+        type: 'button',
+        className: 'btn secondary',
+        onClick: () => onOpenOnboarding({
+          targetHskLevel: recLevel,
+          targetExamDate,
+          dailyMinutesGoal: Number(plan?.dailyMinutesGoal || 15),
+        }),
+      }, ['Goals & Placement'])
+      : null;
+
     const streakLabel = `${streakDays} ${streakDays === 1 ? 'day' : 'days'} streak`;
     const dueLabel = `${dueNow} due now`;
     const timeLabel = estMinutes > 0 ? `~${estMinutes} min left` : 'All caught up';
+
+    const heroPills = [
+      el('span', { className: 'pill' }, [streakLabel]),
+      streakProtected
+        ? el('span', { className: 'pill streak-freeze-pill' }, ['❄ Streak protected'])
+        : (freezesAvailable > 0
+          ? el('span', { className: 'pill streak-freeze-pill' }, [
+            `❄ ${freezesAvailable} ${freezesAvailable === 1 ? 'freeze' : 'freezes'} ready`,
+          ])
+          : null),
+      el('span', { className: 'pill' }, [dueLabel]),
+      targetExamDate
+        ? el('span', { className: 'pill' }, [`Exam: ${targetExamDate}`])
+        : null,
+      el('span', { className: `pill${allDone ? ' status-completed' : ''}` }, [timeLabel]),
+    ];
 
     const heroCard = el('section', {
       className: 'card today-hero-card',
@@ -134,21 +168,22 @@ export function createTodayController({
     }, [
       buildGoalRing(completedSteps, totalSteps),
       el('div', { className: 'today-hero-content' }, [
-        el('span', { className: 'today-eyebrow' }, ['Today · HSK 3.0 Studio']),
+        el('span', { className: 'today-eyebrow' }, [`Today · HSK ${formatHskLevel(recLevel)} Focus`]),
         el('h2', { className: 'today-heading' }, [headingText]),
-        el('div', { className: 'pill-row today-pills' }, [
-          el('span', { className: 'pill' }, [streakLabel]),
-          el('span', { className: 'pill' }, [dueLabel]),
-          el('span', { className: `pill${allDone ? ' status-completed' : ''}` }, [timeLabel]),
-        ]),
+        el('div', { className: 'pill-row today-pills' }, heroPills),
         el('div', { className: 'today-hero-actions' }, [
           primaryBtn,
           dictBtn,
+          goalsBtn,
         ]),
       ]),
     ]);
 
     const shell = el('div', { className: 'today-shell' }, [heroCard]);
+
+    if (typeof onPlanLoaded === 'function' && plan) {
+      onPlanLoaded(plan, summary);
+    }
 
     if (steps.length > 0) {
       const remaining = Math.max(0, totalSteps - completedSteps);
