@@ -149,6 +149,7 @@
             <div class="toolbar-actions">
               <button id="srs-enroll-btn" type="button" class="btn secondary">Enroll Level</button>
               <button id="srs-refresh-btn" type="button" class="btn primary">Start / Refresh</button>
+              <button id="srs-cram-btn" type="button" class="btn secondary">Cram Mode</button>
               <button id="srs-zen-btn" type="button" class="btn secondary">Zen Focus</button>
               <button id="srs-settings-btn" type="button" class="btn secondary">SRS Settings</button>
               <button id="srs-manage-btn" type="button" class="btn secondary">Manage Cards</button>
@@ -348,6 +349,7 @@
               <option value="7">Level 7–9</option>
             </select>
             <button id="phrase-search-btn" type="button" class="btn primary">Filter</button>
+            <button id="phrase-commute-btn" type="button" class="btn secondary">▶ Commute Play</button>
             <button id="phrase-calibrate-btn" type="button" class="btn secondary">Tone Calibration</button>
           </div>
           <p class="muted tip-line">Tip: Tap any Chinese word inside a phrase to inspect its offline dictionary entry and stroke order.</p>
@@ -361,6 +363,7 @@
         <div class="card progress-quick-tools">
           <span class="progress-quick-tools-label">Quick Tools</span>
           <div class="progress-quick-tools-actions">
+            <button id="progress-interop-btn" type="button" class="btn secondary small">Import / Export</button>
             <button id="progress-wordlists-btn" type="button" class="btn secondary small">Word Lists</button>
             <button id="progress-notes-btn" type="button" class="btn secondary small">All Notes</button>
             <button id="progress-calibration-btn" type="button" class="btn secondary small">Tone Calibration</button>
@@ -473,6 +476,7 @@
   </div>
 
   <aside id="lookup-sheet" class="lookup-sheet hidden" role="region" aria-label="Word Lookup"></aside>
+  <aside id="audio-mini-player" class="audio-mini-player hidden" role="region" aria-label="Audio Mini-Player"></aside>
   <div id="toast-container" class="toast-container" role="region" aria-label="Notifications" aria-live="polite"></div>
 
   <script type="module" src="/js/app.js"></script>

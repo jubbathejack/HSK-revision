@@ -1,6 +1,7 @@
 package com.hsk.app.progress;
 
 import com.hsk.app.progress.ProgressAnalyticsModels.DueForecastDayDto;
+import com.hsk.app.progress.ProgressAnalyticsModels.ExamReadinessDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.HandwritingMasteryDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.HeatmapDayDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.MockExamHistoryDto;
@@ -58,6 +59,7 @@ public class ProgressAnalyticsService {
         List<ToneAccuracyDto> toneMastery = repository.loadToneMastery();
         HandwritingMasteryDto handwritingMastery = repository.loadHandwritingMastery();
         List<MockExamHistoryDto> recentMockExams = repository.loadRecentMockExams();
+        ExamReadinessDto examReadiness = repository.loadExamReadiness();
 
         return new ProgressAnalyticsResponse(
                 days,
@@ -65,7 +67,18 @@ public class ProgressAnalyticsService {
                 dueForecast,
                 toneMastery,
                 handwritingMastery,
-                recentMockExams);
+                recentMockExams,
+                examReadiness);
+    }
+
+    /**
+     * Computes target-level exam readiness velocity and 5-axis skill radar metrics for the active
+     * learner profile.
+     *
+     * @return {@link ExamReadinessDto} snapshot
+     */
+    public ExamReadinessDto getExamReadiness() {
+        return repository.loadExamReadiness();
     }
 
     /**

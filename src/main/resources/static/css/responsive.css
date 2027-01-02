@@ -1251,5 +1251,83 @@ dialog.canvas-settings-dialog {
     width: auto;
     white-space: nowrap;
   }
+
+  /* Phase 2E: mobile mini-player, readiness/radar, merged levels, and interop dialog */
+  .audio-mini-player {
+    left: 10px;
+    right: 10px;
+    transform: none;
+    width: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom));
+    padding: 8px 10px;
+  }
+
+  body.has-mini-player .main-content {
+    padding-bottom: 180px;
+  }
+
+  .mini-player-inner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .mini-player-controls {
+    justify-content: space-between;
+    gap: 4px;
+  }
+
+  .mini-player-btn {
+    flex: 1 1 auto;
+    min-width: 40px;
+    min-height: 44px;
+    padding: 0 6px;
+  }
+
+  .mini-player-pill-btn {
+    font-size: 0.74rem;
+    padding: 0 8px;
+  }
+
+  .readiness-radar-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .merged-level-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .radar-legend-row {
+    grid-template-columns: 76px minmax(0, 1fr) auto;
+    font-size: 0.78rem;
+  }
+
+  dialog.interop-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: 90dvh;
+    border-radius: 16px;
+  }
+
+  .interop-body {
+    padding: 12px 16px 16px;
+    max-height: calc(90dvh - 118px);
+  }
+
+  .interop-tabs {
+    padding: 10px 16px 0;
+  }
+
+  .interop-footer {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+    width: 100%;
+  }
+
+  .interop-footer .btn {
+    width: 100%;
+    min-height: 44px;
+  }
 }
+
 

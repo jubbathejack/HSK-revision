@@ -107,6 +107,7 @@ function parseErrorMessage(err, fallback = 'Request failed') {
  * @param {(entryId: number) => void} [options.openEntryDetail]
  * @param {(list: {id: number, name: string}) => void} [options.onStudyList]
  * @param {(list: {id: number, name: string}) => void} [options.onQuizList]
+ * @param {(list: {id: number, name: string}) => void} [options.onCramList]
  * @param {(lists: Array<any>) => void} [options.onListsChanged]
  */
 export function createWordListsController({
@@ -115,6 +116,7 @@ export function createWordListsController({
   openEntryDetail = null,
   onStudyList = null,
   onQuizList = null,
+  onCramList = null,
   onListsChanged = null,
 } = {}) {
   let cachedLists = null;
@@ -598,6 +600,17 @@ export function createWordListsController({
           onQuizList(detail);
         },
       }, ['Quiz List']));
+    }
+    if (typeof onCramList === 'function') {
+      topActions.appendChild(el('button', {
+        type: 'button',
+        className: 'btn secondary small',
+        disabled: !detail.items || detail.items.length === 0,
+        onClick: () => {
+          closeModal();
+          onCramList(detail);
+        },
+      }, ['Cram List']));
     }
 
     stack.appendChild(el('div', { className: 'card wordlist-detail-header' }, [

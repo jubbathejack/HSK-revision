@@ -4,6 +4,7 @@ import com.hsk.app.srs.FsrsScheduler.FsrsCardState;
 import com.hsk.app.srs.SrsModels.BatchEnrollRequest;
 import com.hsk.app.srs.SrsModels.CardManageListResponse;
 import com.hsk.app.srs.SrsModels.CardStatusResponse;
+import com.hsk.app.srs.SrsModels.CramSessionResponse;
 import com.hsk.app.srs.SrsModels.EnrollRequest;
 import com.hsk.app.srs.SrsModels.EnrollResponse;
 import com.hsk.app.srs.SrsModels.FacetCardSummaryDto;
@@ -401,6 +402,55 @@ public class SrsService {
                 settings.dailyReviewLimit(),
                 reviewsDoneToday,
                 newStudiedToday);
+    }
+
+    /**
+     * Returns hydrated cards for a read-only off-schedule Cram Mode session without enrolling cards,
+     * modifying SRS schedules, or writing review logs.
+     *
+     * @param level optional HSK level filter ({@code 0} for all levels, or {@code 1..7})
+     * @param lessonId optional lesson primary key scope
+     * @param listId optional profile-owned custom word list primary key scope
+     * @param cardType requested cram card mode (defaults to {@code recognition})
+     * @param limit optional maximum card count (clamped to {@code 1..100}, default {@code 25})
+     * @return {@link CramSessionResponse} containing hydrated cards
+     */
+    @Transactional(readOnly = true)
+    public CramSessionResponse getCramSession(
+            int level,
+            Long lessonId,
+            Long listId,
+            String cardType,
+            Integer limit) {
+        if (listId != null && !repository.wordListExistsForProfile(listId)) {
+            throw new SrsNotFoundException("Word list not found: " + listId);
+        }
+        String safeType = normalizeCardType(cardType, "recognition");
+        if ("all".equals(safeType)) {
+            safeType = "recognition";
+        }
+        int safeLimit = limit == null ? 25 : Math.clamp(limit, 1, 100);
+        int safeLevel = level == 0 ? 0 : Math.clamp(level, 1, 7);
+        UserSettingsRow settings = repository.findUserSettings();
+        List<FlashcardItem> cards = repository.findCramCards(
+                safeLevel, lessonId, listId, safeType, safeLimit, settings.leechThreshold());
+
+        String sourceLabel;
+        if (lessonId != null) {
+            sourceLabel = repository.findLessonTitle(lessonId)
+                    .orElse("Lesson #" + lessonId);
+        } else if (listId != null) {
+            sourceLabel = repository.findWordListName(listId)
+                    .orElse("Word List #" + listId);
+        } else if (safeLevel >= 7) {
+            sourceLabel = "HSK 7–9";
+        } else if (safeLevel >= 1) {
+            sourceLabel = "HSK " + safeLevel;
+        } else {
+            sourceLabel = "All HSK 1–9";
+        }
+
+        return new CramSessionResponse(sourceLabel, safeType, cards.size(), cards);
     }
 
     /**

@@ -1,5 +1,6 @@
 package com.hsk.app.progress;
 
+import com.hsk.app.progress.ProgressAnalyticsModels.ExamReadinessDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.ProgressAnalyticsResponse;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -8,7 +9,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * REST controller exposing extended learner progress analytics (study heatmap, 7-day due forecast,
- * per-tone accuracy, distinct Hanzi mastery, and recent timed mock HSK exams).
+ * per-tone accuracy, distinct Hanzi mastery, recent timed mock HSK exams, and exam readiness).
  */
 @RestController
 @RequestMapping("/api/progress")
@@ -39,5 +40,16 @@ public class ProgressAnalyticsController {
     public ProgressAnalyticsResponse analytics(
             @RequestParam(name = "days", required = false, defaultValue = "90") Integer days) {
         return analyticsService.getAnalytics(days);
+    }
+
+    /**
+     * Returns target-level exam readiness velocity, projected ready date, and 5-axis skill radar
+     * metrics for the active learner profile.
+     *
+     * @return exam readiness snapshot
+     */
+    @GetMapping("/readiness")
+    public ExamReadinessDto readiness() {
+        return analyticsService.getExamReadiness();
     }
 }

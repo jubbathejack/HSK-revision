@@ -2,15 +2,20 @@ package com.hsk.app.progress;
 
 import com.hsk.app.profile.ProfileContext;
 import com.hsk.app.progress.ProgressAnalyticsModels.DueForecastDayDto;
+import com.hsk.app.progress.ProgressAnalyticsModels.ExamReadinessDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.HandwritingMasteryDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.HeatmapDayDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.LevelHandwritingDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.MockExamHistoryDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.SectionScoreDto;
+import com.hsk.app.progress.ProgressAnalyticsModels.SkillAxisDto;
 import com.hsk.app.progress.ProgressAnalyticsModels.ToneAccuracyDto;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeParseException;
 import java.time.format.TextStyle;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -433,6 +438,322 @@ public class ProgressAnalyticsRepository {
             return "Tomorrow";
         }
         return day.getDayOfWeek().getDisplayName(TextStyle.SHORT, Locale.ENGLISH);
+    }
+
+    /**
+     * Loads target-level exam readiness percentage, rolling 14d/30d study velocity, projected ready
+     * date, target exam daily pacing, and 5-axis skill radar metrics for the active learner profile.
+     *
+     * @return immutable {@link ExamReadinessDto} snapshot
+     */
+    public ExamReadinessDto loadExamReadiness() {
+        long profileId = ProfileContext.currentProfileId();
+        TargetPrefs prefs = loadTargetPrefs(profileId);
+        int targetLevel = Math.clamp(prefs.targetHskLevel(), 1, 7);
+        String targetLabel = targetLevel >= 7 ? "HSK 7–9" : "HSK " + targetLevel;
+
+        long totalTargetWords = queryCount(
+                "SELECT COUNT(*) FROM hsk_entries WHERE hsk_level = ?", targetLevel);
+        long masteredTargetWords = queryCount(
+                "SELECT COUNT(DISTINCT sc.entry_id) FROM srs_cards sc "
+                        + "INNER JOIN hsk_entries e ON e.id = sc.entry_id "
+                        + "WHERE sc.profile_id = ? AND e.hsk_level = ? "
+                        + "AND (sc.interval_days >= 14 OR sc.repetitions >= 3)",
+                profileId, targetLevel);
+        long learningTargetWords = queryCount(
+                "SELECT COUNT(DISTINCT sc.entry_id) FROM srs_cards sc "
+                        + "INNER JOIN hsk_entries e ON e.id = sc.entry_id "
+                        + "WHERE sc.profile_id = ? AND e.hsk_level = ? "
+                        + "AND sc.state != 'new' "
+                        + "AND NOT (sc.interval_days >= 14 OR sc.repetitions >= 3) "
+                        + "AND sc.entry_id NOT IN ("
+                        + "  SELECT sc2.entry_id FROM srs_cards sc2 "
+                        + "  WHERE sc2.profile_id = ? AND (sc2.interval_days >= 14 OR sc2.repetitions >= 3)"
+                        + ")",
+                profileId, targetLevel, profileId);
+
+        long totalTargetLessons = queryCount(
+                "SELECT COUNT(*) FROM lessons WHERE hsk_level = ?", targetLevel);
+        long completedTargetLessons = queryCount(
+                "SELECT COUNT(*) FROM lesson_progress lp "
+                        + "INNER JOIN lessons l ON l.id = lp.lesson_id "
+                        + "WHERE lp.profile_id = ? AND l.hsk_level = ? AND lp.status = 'completed'",
+                profileId, targetLevel);
+
+        long totalTargetChars = queryCount(
+                "SELECT COUNT(*) FROM hanzi_characters WHERE first_hsk_level = ?", targetLevel);
+        long passedTargetChars = queryCount(
+                "SELECT COUNT(DISTINCT ha.char_utf8) FROM handwriting_attempts ha "
+                        + "INNER JOIN hanzi_characters hc ON hc.char_utf8 = ha.char_utf8 "
+                        + "WHERE ha.profile_id = ? AND hc.first_hsk_level = ? AND ha.passed = 1",
+                profileId, targetLevel);
+
+        Instant now = Instant.now();
+        LocalDate todayUtc = LocalDate.ofInstant(now, ZoneOffset.UTC);
+        String cutoff14d = todayUtc.minusDays(14).atStartOfDay(ZoneOffset.UTC).toInstant().toString();
+        String cutoff30d = todayUtc.minusDays(30).atStartOfDay(ZoneOffset.UTC).toInstant().toString();
+
+        long reviews14d = queryCount(
+                "SELECT COUNT(*) FROM review_logs WHERE profile_id = ? AND reviewed_at >= ?",
+                profileId, cutoff14d);
+        long mastered14d = queryCount(
+                "SELECT COUNT(DISTINCT entry_id) FROM srs_cards "
+                        + "WHERE profile_id = ? AND (interval_days >= 14 OR repetitions >= 3) "
+                        + "AND last_reviewed_at >= ?",
+                profileId, cutoff14d);
+        long mastered30d = queryCount(
+                "SELECT COUNT(DISTINCT entry_id) FROM srs_cards "
+                        + "WHERE profile_id = ? AND (interval_days >= 14 OR repetitions >= 3) "
+                        + "AND last_reviewed_at >= ?",
+                profileId, cutoff30d);
+        long passedWords14d = queryCount(
+                "SELECT COUNT(DISTINCT sc.entry_id) FROM review_logs rl "
+                        + "INNER JOIN srs_cards sc ON sc.id = rl.card_id "
+                        + "WHERE rl.profile_id = ? AND rl.rating >= 3 AND rl.reviewed_at >= ?",
+                profileId, cutoff14d);
+        long lessons30d = queryCount(
+                "SELECT COUNT(*) FROM lesson_progress "
+                        + "WHERE profile_id = ? AND status = 'completed' AND completed_at >= ?",
+                profileId, cutoff30d);
+
+        double reviewsPerDay14d = roundTwoDecimals(reviews14d / 14.0);
+        double wordsMasteredPerDay14d = roundTwoDecimals(mastered14d / 14.0);
+        double wordsMasteredPerDay30d = roundTwoDecimals(mastered30d / 30.0);
+        double lessonsPerWeek30d = roundTwoDecimals(lessons30d / (30.0 / 7.0));
+
+        int readingScore = clampPct(
+                (masteredTargetWords + 0.5 * learningTargetWords) * 100.0 / Math.max(1L, totalTargetWords));
+        SkillAxisDto readingAxis = new SkillAxisDto(
+                "recognition",
+                "Reading",
+                readingScore,
+                masteredTargetWords + "/" + totalTargetWords + " words mastered");
+
+        SkillAxisDto listeningAxis = computeListeningAxis(profileId);
+        int writingScore = clampPct(passedTargetChars * 100.0 / Math.max(1L, totalTargetChars));
+        SkillAxisDto writingAxis = new SkillAxisDto(
+                "writing",
+                "Writing",
+                writingScore,
+                passedTargetChars + "/" + totalTargetChars + " chars passed");
+        SkillAxisDto speakingAxis = computeSpeakingAxis(profileId);
+        int lessonsScore = clampPct(completedTargetLessons * 100.0 / Math.max(1L, totalTargetLessons));
+        SkillAxisDto lessonsAxis = new SkillAxisDto(
+                "lessons",
+                "Curriculum",
+                lessonsScore,
+                completedTargetLessons + "/" + totalTargetLessons + " lessons done");
+
+        double listenSpeakAvg = (listeningAxis.score() + speakingAxis.score()) / 2.0;
+        int readinessPct = targetLevel == 1
+                ? clampPct(readingScore * 0.60 + lessonsScore * 0.30 + listenSpeakAvg * 0.10)
+                : clampPct(readingScore * 0.50 + lessonsScore * 0.25 + writingScore * 0.15 + listenSpeakAvg * 0.10);
+
+        double effectivePace = wordsMasteredPerDay30d > 0.0
+                ? wordsMasteredPerDay30d
+                : (wordsMasteredPerDay14d > 0.0 ? wordsMasteredPerDay14d : (passedWords14d / 14.0) * 0.5);
+        long remainingWords = Math.max(0L, Math.round(totalTargetWords * 0.90) - masteredTargetWords);
+        String estimatedReadyDate;
+        if (remainingWords == 0L) {
+            estimatedReadyDate = todayUtc.toString();
+        } else if (effectivePace > 0.05) {
+            long daysNeeded = Math.min(3650L, (long) Math.ceil(remainingWords / effectivePace));
+            estimatedReadyDate = todayUtc.plusDays(daysNeeded).toString();
+        } else {
+            estimatedReadyDate = null;
+        }
+
+        Integer requiredPerDay = null;
+        if (prefs.targetExamDate() != null && remainingWords > 0L) {
+            try {
+                LocalDate examDate = LocalDate.parse(prefs.targetExamDate());
+                long daysUntilExam = ChronoUnit.DAYS.between(todayUtc, examDate);
+                if (daysUntilExam > 0L) {
+                    requiredPerDay = (int) Math.ceil((double) remainingWords / daysUntilExam);
+                }
+            } catch (DateTimeParseException ignored) {
+                requiredPerDay = null;
+            }
+        }
+
+        String summaryText = buildReadinessSummary(targetLabel, readinessPct, estimatedReadyDate, requiredPerDay);
+        List<SkillAxisDto> radar = List.of(
+                readingAxis, listeningAxis, writingAxis, speakingAxis, lessonsAxis);
+
+        return new ExamReadinessDto(
+                targetLevel,
+                targetLabel,
+                prefs.targetExamDate(),
+                readinessPct,
+                totalTargetWords,
+                masteredTargetWords,
+                learningTargetWords,
+                totalTargetLessons,
+                completedTargetLessons,
+                wordsMasteredPerDay14d,
+                wordsMasteredPerDay30d,
+                reviewsPerDay14d,
+                lessonsPerWeek30d,
+                estimatedReadyDate,
+                requiredPerDay,
+                summaryText,
+                radar);
+    }
+
+    /**
+     * Minimal projection of target level and optional target exam date from {@code user_settings}.
+     *
+     * @param targetHskLevel target HSK level ({@code 1..7})
+     * @param targetExamDate optional ISO-8601 target exam date
+     */
+    private record TargetPrefs(int targetHskLevel, String targetExamDate) {
+    }
+
+    /**
+     * Loads target HSK level and optional target exam date for the active profile.
+     *
+     * @param profileId active profile primary key
+     * @return target preference projection
+     */
+    private TargetPrefs loadTargetPrefs(long profileId) {
+        List<TargetPrefs> rows = jdbcTemplate.query(
+                "SELECT COALESCE(target_hsk_level, 1) AS lvl, target_exam_date "
+                        + "FROM user_settings WHERE profile_id = ?",
+                (rs, rowNum) -> {
+                    String rawDate = rs.getString("target_exam_date");
+                    String safeDate = (rawDate == null || rawDate.isBlank()) ? null : rawDate.trim();
+                    return new TargetPrefs(rs.getInt("lvl"), safeDate);
+                },
+                profileId);
+        return rows.isEmpty() ? new TargetPrefs(1, null) : rows.get(0);
+    }
+
+    /**
+     * Computes the Listening radar axis from listening SRS reviews and listening/dictation quiz answers.
+     *
+     * @param profileId active profile primary key
+     * @return Listening {@link SkillAxisDto}
+     */
+    private SkillAxisDto computeListeningAxis(long profileId) {
+        long srsTotal = queryCount(
+                "SELECT COUNT(*) FROM review_logs rl "
+                        + "INNER JOIN srs_cards sc ON sc.id = rl.card_id "
+                        + "WHERE rl.profile_id = ? AND sc.card_type = 'listening'",
+                profileId);
+        long srsPass = queryCount(
+                "SELECT COUNT(*) FROM review_logs rl "
+                        + "INNER JOIN srs_cards sc ON sc.id = rl.card_id "
+                        + "WHERE rl.profile_id = ? AND sc.card_type = 'listening' AND rl.rating >= 3",
+                profileId);
+        long quizTotal = queryCount(
+                "SELECT COUNT(*) FROM quiz_answers qa "
+                        + "INNER JOIN quiz_sessions qs ON qs.id = qa.session_id "
+                        + "WHERE qs.profile_id = ? AND qa.question_type IN ('listening', 'dictation')",
+                profileId);
+        long quizPass = queryCount(
+                "SELECT COUNT(*) FROM quiz_answers qa "
+                        + "INNER JOIN quiz_sessions qs ON qs.id = qa.session_id "
+                        + "WHERE qs.profile_id = ? AND qa.question_type IN ('listening', 'dictation') "
+                        + "AND qa.is_correct = 1",
+                profileId);
+        long total = srsTotal + quizTotal;
+        if (total <= 0L) {
+            return new SkillAxisDto("listening", "Listening", 0, "Not tested yet");
+        }
+        int score = clampPct((srsPass + quizPass) * 100.0 / total);
+        return new SkillAxisDto("listening", "Listening", score, (srsPass + quizPass) + "/" + total + " correct");
+    }
+
+    /**
+     * Computes the Speaking radar axis from speech tone scores, falling back to tone/tone-draw
+     * review accuracy when no recorded speech evaluations exist.
+     *
+     * @param profileId active profile primary key
+     * @return Speaking {@link SkillAxisDto}
+     */
+    private SkillAxisDto computeSpeakingAxis(long profileId) {
+        long speechCount = queryCount(
+                "SELECT COUNT(*) FROM speech_attempts WHERE profile_id = ?", profileId);
+        if (speechCount > 0L) {
+            Double avgTone = jdbcTemplate.queryForObject(
+                    "SELECT COALESCE(AVG(tone_score), 0.0) FROM speech_attempts WHERE profile_id = ?",
+                    Double.class,
+                    profileId);
+            int score = clampPct((avgTone == null ? 0.0 : avgTone) * 100.0);
+            return new SkillAxisDto("speaking", "Speaking", score, speechCount + " speaking reps");
+        }
+        long toneTotal = queryCount(
+                "SELECT COUNT(*) FROM review_logs rl "
+                        + "INNER JOIN srs_cards sc ON sc.id = rl.card_id "
+                        + "WHERE rl.profile_id = ? AND sc.card_type = 'tone_draw'",
+                profileId);
+        long tonePass = queryCount(
+                "SELECT COUNT(*) FROM review_logs rl "
+                        + "INNER JOIN srs_cards sc ON sc.id = rl.card_id "
+                        + "WHERE rl.profile_id = ? AND sc.card_type = 'tone_draw' AND rl.rating >= 3",
+                profileId);
+        if (toneTotal <= 0L) {
+            return new SkillAxisDto("speaking", "Speaking", 0, "Not tested yet");
+        }
+        int score = clampPct(tonePass * 100.0 / toneTotal);
+        return new SkillAxisDto("speaking", "Speaking", score, tonePass + "/" + toneTotal + " tone draws");
+    }
+
+    /**
+     * Executes a single scalar COUNT query returning {@code 0L} on null.
+     *
+     * @param sql parameterized SQL query
+     * @param args query parameters
+     * @return non-negative count
+     */
+    private long queryCount(String sql, Object... args) {
+        Long value = jdbcTemplate.queryForObject(sql, Long.class, args);
+        return value == null ? 0L : value;
+    }
+
+    /**
+     * Builds a calm human-readable summary string for the Exam Readiness card.
+     *
+     * @param targetLabel display label for target level
+     * @param readinessPct readiness percentage ({@code 0..100})
+     * @param estimatedReadyDate projected ready date or {@code null}
+     * @param requiredPerDay optional daily mastery target for a future exam date
+     * @return concise summary sentence
+     */
+    private String buildReadinessSummary(
+            String targetLabel,
+            int readinessPct,
+            String estimatedReadyDate,
+            Integer requiredPerDay) {
+        if (estimatedReadyDate == null) {
+            return targetLabel + " Readiness: " + readinessPct
+                    + "% · Review consistently to unlock your estimated ready date.";
+        }
+        String base = targetLabel + " Readiness: " + readinessPct + "% · Est. ready " + estimatedReadyDate;
+        if (requiredPerDay != null && requiredPerDay > 0) {
+            return base + " · Target pace: ~" + requiredPerDay + " new/day";
+        }
+        return base;
+    }
+
+    /**
+     * Clamps a percentage calculation into integer range {@code 0..100}.
+     *
+     * @param pct raw percentage value
+     * @return rounded percentage in {@code 0..100}
+     */
+    private int clampPct(double pct) {
+        return (int) Math.clamp(Math.round(pct), 0L, 100L);
+    }
+
+    /**
+     * Rounds a floating-point velocity metric to two decimal places.
+     *
+     * @param value input velocity value
+     * @return rounded value
+     */
+    private double roundTwoDecimals(double value) {
+        return Math.round(value * 100.0) / 100.0;
     }
 
     /**

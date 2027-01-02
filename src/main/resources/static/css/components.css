@@ -3673,3 +3673,211 @@ dialog.placement-dialog::backdrop {
   display: none;
 }
 
+/* =========================================================================
+   Phase 2E: Persistent Audio Mini-Player Dock & Interop Modal Dialog
+   ========================================================================= */
+
+.audio-mini-player {
+  position: fixed;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 14px;
+  z-index: 38;
+  width: min(760px, calc(100vw - 24px));
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+  padding: 10px 14px;
+}
+
+.audio-mini-player.hidden {
+  display: none;
+}
+
+body.has-mini-player .main-content {
+  padding-bottom: 108px;
+}
+
+.mini-player-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.mini-player-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.mini-player-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.mini-player-title {
+  font-family: var(--font-hanzi);
+  font-size: 0.98rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-player-count {
+  flex-shrink: 0;
+  font-size: 0.72rem;
+}
+
+.mini-player-sub {
+  font-size: 0.8rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mini-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.mini-player-btn {
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 10px;
+}
+
+.mini-player-pill-btn {
+  font-size: 0.8rem;
+  white-space: nowrap;
+}
+
+dialog.interop-dialog {
+  width: min(600px, calc(100vw - 32px));
+  max-width: 600px;
+  max-height: min(90dvh, 820px);
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+dialog.interop-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.55);
+  backdrop-filter: blur(2px);
+}
+
+.interop-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 12px 20px 0;
+}
+
+.interop-tabs .btn {
+  min-height: 44px;
+}
+
+.interop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 20px 20px;
+  max-height: calc(min(90dvh, 820px) - 126px);
+  overflow-y: auto;
+}
+
+.interop-intro {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.45;
+}
+
+.interop-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.interop-field.hidden {
+  display: none;
+}
+
+.interop-textarea {
+  width: 100%;
+  min-height: 124px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.86rem;
+  line-height: 1.45;
+  resize: vertical;
+}
+
+.interop-file-input {
+  font-size: 0.88rem;
+}
+
+.interop-list-input {
+  max-width: none;
+}
+
+.interop-checks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.interop-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.interop-preview-box.hidden {
+  display: none;
+}
+
+.interop-preview-pills {
+  margin-left: 0;
+}
+
+.interop-sample-label {
+  font-size: 0.82rem;
+}
+
+.interop-sample-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.interop-footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+
+.interop-footer .btn {
+  min-height: 44px;
+}
+
+
